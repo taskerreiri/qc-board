@@ -21,7 +21,7 @@ import { CommentPins, CommentPopover, type CommentPopoverState } from './Comment
 import { ContextMenu, type MenuState } from './ContextMenu'
 import { FindBar } from './FindBar'
 import { Minimap } from './Minimap'
-import { LaserTrails } from './Laser'
+import { LaserTrails } from './LaserOverlay'
 import { CropOverlay } from './CropOverlay'
 import { exportPng } from './exportPng'
 import { useKeyboardShortcuts } from './useKeyboardShortcuts'

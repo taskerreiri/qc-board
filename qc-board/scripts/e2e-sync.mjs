@@ -30,7 +30,7 @@ const hookServer = createServer((req, res) => {
 })
 await new Promise((r) => hookServer.listen(3124, r))
 
-const server = spawn('npx', ['tsx', 'server/src/index.ts'], {
+const server = spawn('npx tsx server/src/index.ts', {
   env: {
     ...process.env,
     PORT: String(PORT),
@@ -43,7 +43,8 @@ const server = spawn('npx', ['tsx', 'server/src/index.ts'], {
     QC_BACKUP_INTERVAL_HOURS: '0'
   },
   stdio: ['ignore', 'pipe', 'inherit'],
-  detached: true
+  shell: true,
+  detached: process.platform !== 'win32'
 })
 server.stdout.on('data', (d) => process.stdout.write(`[server] ${d}`))
 
@@ -1048,10 +1049,16 @@ trailer << /Root 1 0 R >>
 } catch (e) {
   console.error('[e2e] FAILED', e)
 } finally {
-  try {
-    process.kill(-server.pid, 'SIGTERM')
-  } catch {
-    server.kill()
+  if (process.platform === 'win32') {
+    // shell:true 経由の子孫プロセス(npx→tsx→node)まで含めて終了する。server.kill() は直下の shell しか殺せず、
+    // ポート 3123 を握ったまま孤児化する(taskkill の /t でプロセスツリーごと落とす)。
+    spawnSync('taskkill', ['/pid', String(server.pid), '/t', '/f'])
+  } else {
+    try {
+      process.kill(-server.pid, 'SIGTERM')
+    } catch {
+      server.kill()
+    }
   }
   hookServer.close()
 }
