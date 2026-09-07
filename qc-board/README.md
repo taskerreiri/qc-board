@@ -126,6 +126,16 @@ npm run backup       # data/ を backups/<日時>/ にコピー(14 世代保持)
 
 詳しい導入手順(Windows サービス化、HTTPS、バックアップ、更新)は `docs/deploy.md`。
 
+## セキュリティと機能の裏取り
+
+- **セキュリティ設計**: `docs/security.md`(社内審査への提出を想定。認証・入力検証・通信・データ保護・監査・残課題)
+- **機能一覧**: `docs/functional-coverage.md`(E2E 173 項目から自動生成。`npm run docs:coverage` で更新)
+
+```
+npm run test:security   # 上の設計どおりに守れているかを攻撃側の動きで検証(25 項目)
+npm run test:e2e        # 2 ブラウザで同時編集・権限・埋め込みを検証(173 項目)
+```
+
 ```bash
 npm install
 npm run build        # dist/client を生成

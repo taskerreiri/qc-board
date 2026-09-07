@@ -9,6 +9,7 @@ import { Kintone } from './kintone'
 import { backup } from './maintenance'
 import { Notifier } from './notify'
 import { RoomManager } from './rooms'
+import { securityHeaders } from './security'
 import { adminRoutes } from './routes/admin'
 import { authRoutes } from './routes/auth'
 import { roomRoutes } from './routes/rooms'
@@ -62,6 +63,8 @@ if (AUTO_ARCHIVE_DAYS > 0) {
 const app = express()
 app.disable('x-powered-by')
 if (BEHIND_HTTPS_PROXY) app.set('trust proxy', 1)
+// CSP などのセキュリティヘッダ。前段(Caddy)が居ない社内 LAN 構成でも効くよう、アプリ自身が付ける
+app.use(securityHeaders(BEHIND_HTTPS_PROXY))
 // 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要、内容は最小限)
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, version: VERSION, rooms: rooms.openCount() })

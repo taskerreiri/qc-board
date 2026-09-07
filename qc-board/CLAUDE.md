@@ -53,7 +53,8 @@ server/src/
 shared/shapes.ts      図形定義・状態遷移ルール・CSV/kintone 変換(client と server で共有)
 standalone/qc-board.html   バニラ JS の単一ファイル版(デモ用。本体とは別実装)
 deploy/               Dockerfile 用 Compose・Caddyfile・CloudFormation
-docs/                 concept.md(構想と決定事項)/ deploy.md(社内LAN)/ aws.md(AWS)
+docs/                 concept.md(構想と決定事項)/ deploy.md(社内LAN)/ aws.md(AWS)/
+                      security.md(セキュリティ設計・審査提出用)/ functional-coverage.md(機能一覧・自動生成)
 ```
 
 ## 設計上、壊してはいけない前提
@@ -78,6 +79,7 @@ docs/                 concept.md(構想と決定事項)/ deploy.md(社内LAN)/ a
   既存システムと同じアカウントに相乗りする前提で、VPC/サブネットは明示指定・資源名はスタック名由来・全資源に `Project` タグ。
 - HTTPS の前段を置くときは `QC_BEHIND_HTTPS_PROXY=1`(Cookie に Secure、trust proxy)。死活監視は `GET /api/health`。
 - CI が `main` への push ごとに `ghcr.io/reiri0135678/qc-board:latest` を公開している。
+- 社内セキュリティ審査に出すものは `docs/security.md`。記載内容は `npm run test:security` で再実行して裏が取れる。
 
 ## まだ決まっていないこと(ユーザーへの確認が必要)
 
@@ -88,7 +90,8 @@ docs/                 concept.md(構想と決定事項)/ deploy.md(社内LAN)/ a
 3. **通知の届け先**。Teams / Slack のどちらか、どの事象で送るか。Webhook URL は未取得
 4. **kintone の実環境**。アプリ ID・フィールドコード・API トークン(今はモック)
 5. **Mission Bridge への埋め込み**。Electron のバージョン、ログインユーザーの取り出し方、埋め込む画面の位置
-6. **AWS の具体値**。VPC / パブリックサブネット / ドメイン名 / 許可 IP。品質データをクラウドに置いてよいかの社内確認も未了
+6. **AWS の具体値**。VPC / パブリックサブネット / ドメイン名 / 許可 IP
+   (品質データのクラウド持ち出しは「フロントエンドの作り込みと管理体制を示せれば通る」との確認済み。→ `docs/security.md`)
 
 ## 経緯を早く掴むには
 

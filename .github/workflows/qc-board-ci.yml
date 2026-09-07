@@ -41,6 +41,8 @@ jobs:
         env:
           SCRATCH_DIR: ${{ runner.temp }}
           SHOT_DIR: ${{ runner.temp }}
+      - name: セキュリティ対策の検証(ヘッダ/アップロード/総当たり)
+        run: npm run test:security
       - name: Screenshots
         if: always()
         uses: actions/upload-artifact@v5
