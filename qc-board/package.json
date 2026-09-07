@@ -1,6 +1,6 @@
 {
   "name": "qc-board",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "品質管理室 検査依頼デジタル化アプリ(多人数同時編集ホワイトボード)",
   "private": true,
   "type": "module",
@@ -11,7 +11,9 @@
     "build": "vite build",
     "start": "tsx server/src/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
-    "test:e2e": "node scripts/e2e-sync.mjs"
+    "test:e2e": "node scripts/e2e-sync.mjs",
+    "test:security": "node scripts/verify-hardening.mjs",
+    "docs:coverage": "node scripts/gen-coverage.mjs"
   },
   "dependencies": {
     "express": "^5.2.1",
