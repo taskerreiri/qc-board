@@ -29,18 +29,19 @@ import {
  * - 在席: awareness(名前・色・カーソル・選択)
  */
 
-import type { Camera, Collaborator, EditorOptions, EditorSnapshot, Point, Style, ToolId } from './types'
+import type { Camera, Collaborator, EditorOptions, EditorSnapshot, Point, SlipView, Style, ToolId } from './types'
 import { boundsOf, resolveArrow, shapeBounds, type Rect } from './geometry'
 import { deleteColPatch, deleteRowPatch, insertColPatch, insertRowPatch, setCellPatch } from './tableOps'
 import { cropPatch, uncropPatch } from './imageCrop'
 import { LaserPublisher } from './laser'
 import { remapShapes } from './clone'
 import { newGroupId, newId } from './ids'
-import { isHidden, visibleShapes } from './hidden'
+import { isHidden, isNested, visibleShapes } from './hidden'
+import { loadSlipView, saveSlipView } from './slipView'
 
 export { newId } from './ids'
 
-export type { Camera, Collaborator, ConnectionStatus, EditorOptions, EditorSnapshot, Point, Style, ToolId } from './types'
+export type { Camera, Collaborator, ConnectionStatus, EditorOptions, EditorSnapshot, Point, SlipView, Style, ToolId } from './types'
 
 const LOCAL = Symbol('local')
 const MIN_SCALE = 0.1
@@ -91,6 +92,7 @@ export class BoardEditor {
       currentPage: DEFAULT_PAGE,
       comments: [],
       showResolved: false,
+      slipView: loadSlipView(),
       following: null,
       editingCell: null,
       cropping: null,
@@ -257,6 +259,13 @@ export class BoardEditor {
   }
   setShowResolved(v: boolean): void {
     this.patch({ showResolved: v })
+  }
+
+  /** 検査連絡票の表示モードを切り替える。文書には保存せず、この端末だけに効く */
+  setSlipView(v: SlipView): void {
+    if (this.snapshot.slipView === v) return
+    saveSlipView(v)
+    this.patch({ slipView: v })
   }
 
   private rebuildCollaborators(): void {
@@ -797,7 +806,7 @@ export class BoardEditor {
     this.setCamera({ scale, x: w / 2 - (b.x + b.w / 2) * scale, y: h / 2 - (b.y + b.h / 2) * scale })
   }
   zoomToFit(): void {
-    const b = boundsOf(visibleShapes(this.snapshot.shapes))
+    const b = boundsOf(visibleShapes(this.snapshot.shapes, this.snapshot.slipView))
     // 左のツールバー・右のパネル分を余白に含める
     if (b) this.zoomToBounds(b, 140)
   }
@@ -848,7 +857,7 @@ export class BoardEditor {
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i]!
       if (exclude.includes(s.id) || s.type === 'arrow' || s.type === 'draw' || s.type === 'frame') continue
-      if (isHidden(s)) continue
+      if (isHidden(s) || isNested(s, this.snapshot.slipView)) continue
       const b = shapeBounds(s)
       if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) return s
     }

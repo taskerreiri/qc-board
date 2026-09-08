@@ -186,8 +186,52 @@ const refOk = await a.evaluate((src) => {
 }, copied.srcSlip)
 ok('複製した明細行は新しい連絡票を指す', refOk.ok, `新=${refOk.newLines} 行 / 元=${refOk.oldLines} 行`)
 
-// ---- ⑥ 検索とミニマップ --------------------------------------------------
-head('⑥ 検索')
+// ---- ⑥ 表示モード A/B -----------------------------------------------------
+head('⑥ 表示モード: データは 1 つ、見せ方は利用者ごと')
+const viewOf = (p) => p.evaluate(() => window.__qcEditor.getSnapshot().slipView)
+const countAll = (p) => p.evaluate(() => window.__qcEditor.getShapes().length)
+const countDrawn = (p) => p.evaluate(() => {
+  const e = window.__qcEditor
+  const v = e.getSnapshot().slipView
+  return e.getShapes().filter((s) => !(v === 'A' && s.type === 'inspection-line' && s.slipId)).length
+})
+
+ok('既定は A（紙に忠実）', (await viewOf(a)) === 'A', await viewOf(a))
+await a.waitForSelector('[data-testid="slip-view-toggle"]')
+const allBefore = await countAll(a)
+const drawnA = await countDrawn(a)
+await a.click('[data-testid="slip-view-toggle"]')
+await sleep(400)
+ok('切り替えで B になる', (await viewOf(a)) === 'B', await viewOf(a))
+const allAfter = await countAll(a)
+const drawnB = await countDrawn(a)
+ok('図形の数は変わらない（保存されるデータは同一）', allBefore === allAfter, `${allBefore} → ${allAfter}`)
+ok('A では明細を単独で描かない / B では描く', drawnB > drawnA, `A=${drawnA} 個 / B=${drawnB} 個`)
+
+// 相手には伝わらない（利用者ごとの設定）
+ok('相手の表示モードは変わらない', (await viewOf(b)) === 'A', await viewOf(b))
+
+// リロードしても保たれる
+await a.reload()
+await a.waitForFunction(() => !!window.__qcEditor)
+await sleep(600)
+ok('再読み込みしても保たれる', (await viewOf(a)) === 'B', await viewOf(a))
+
+// 当たり判定も連動する（A では明細を掴めない）
+await a.click('[data-testid="slip-view-toggle"]')
+await sleep(400)
+ok('A に戻せる', (await viewOf(a)) === 'A')
+const pickA = await a.evaluate(() => {
+  const e = window.__qcEditor
+  const line = e.getShapes().find((s) => s.type === 'inspection-line' && s.slipId && !s.voided)
+  if (!line) return 'no-line'
+  const hit = e.shapeAt({ x: line.x + 10, y: line.y + 10 })
+  return hit ? hit.type : 'none'
+})
+ok('A モードでは明細を単独で掴めない', pickA !== 'inspection-line', String(pickA))
+
+// ---- ⑦ 検索とミニマップ --------------------------------------------------
+head('⑦ 検索')
 await a.click('.board', { position: { x: 5, y: 5 } })
 await a.keyboard.press('Control+f')
 await a.fill('[data-testid="find-input"]', 'F4-COPY-A')

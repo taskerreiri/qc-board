@@ -1,5 +1,8 @@
 import type { CommentThread, GeoKind, LineDash, PageInfo, Shape, TextAlign } from '@shared/shapes'
 
+/** 検査連絡票の表示モード */
+export type SlipView = 'A' | 'B'
+
 /** エディタの公開型。BoardEditor と UI 部品が共有する */
 export type ToolId =
   | 'select'
@@ -69,6 +72,11 @@ export interface EditorSnapshot {
   currentPage: string
   comments: CommentThread[]
   showResolved: boolean
+  /**
+   * 検査連絡票の見せ方。A = 紙に忠実(明細は連絡票の中に表として描く) / B = 部材単位(明細も 1 枚のカード)。
+   * 利用者ごとの設定で、Yjs 文書には保存しない。同じボードを別のモードで見られる。
+   */
+  slipView: SlipView
   /** 追従中の相手(clientId) */
   following: number | null
   /** 編集中のセル(表) */

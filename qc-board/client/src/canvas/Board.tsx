@@ -28,7 +28,7 @@ import { useKeyboardShortcuts } from './useKeyboardShortcuts'
 import { useImageImport } from './useImageImport'
 import { usePinchZoom } from './usePinchZoom'
 import { saveTemplate } from '../api'
-import { isHidden, visibleShapes } from './hidden'
+import { isHidden, isNested, visibleShapes } from './hidden'
 
 export type BoardStatus = 'connecting' | 'online' | 'offline'
 
@@ -220,7 +220,7 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
           const cur = editor.getShape(shape.id)
           if (cur) {
             const moving = shapeBounds({ ...cur, x: s0.x + dx, y: s0.y + dy } as Shape)
-            const snapR = snapTo(moving, editor.getShapes().filter((o) => !start.has(o.id) && !isHidden(o)), 8 / editor.getSnapshot().camera.scale)
+            const snapR = snapTo(moving, editor.getShapes().filter((o) => !start.has(o.id) && !isHidden(o) && !isNested(o, snap.slipView)), 8 / editor.getSnapshot().camera.scale)
             dx += snapR.dx
             dy += snapR.dy
             node.x(s0.x + dx)
@@ -472,7 +472,7 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
   const doExport = (scope: 'page' | 'selection') => {
     const layer = layerRef.current
     if (!layer) return Promise.resolve()
-    const shapes = scope === 'selection' ? editor.getSelectedShapes() : visibleShapes(snap.shapes)
+    const shapes = scope === 'selection' ? editor.getSelectedShapes() : visibleShapes(snap.shapes, snap.slipView)
     return exportPng(editor, layer, shapes, size, scope === 'selection' ? '選択範囲' : 'ボード')
   }
   ;(window as unknown as { __qcExport?: typeof doExport }).__qcExport = doExport
@@ -537,7 +537,7 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
       >
         <Layer ref={layerRef}>
           {snap.shapes
-            .filter((s) => !isHidden(s))
+            .filter((s) => !isHidden(s) && !isNested(s, snap.slipView))
             .map((s) => (
               <ShapeView key={s.id} shape={s} draggable={snap.tool === 'select' && !snap.readonly && !panning && !s.locked} handlers={handlers} />
             ))}
