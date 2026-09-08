@@ -34,6 +34,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - name: 純粋関数の単体検証(欠陥の重み・日付境界・図形の既定値・複製)
+        run: npm run test:unit
+      - name: 検査連絡票のサーバー側検証(採番・アーカイブ・削除ログ)
+        run: npm run test:slip
       - name: Chromium for E2E
         run: npx playwright-core install --with-deps chromium
       - name: E2E
@@ -41,8 +45,14 @@ jobs:
         env:
           SCRATCH_DIR: ${{ runner.temp }}
           SHOT_DIR: ${{ runner.temp }}
+      - name: 検査連絡票(様式-4)のブラウザ検証
+        run: npm run test:slip-ui
+        env:
+          SHOT_DIR: ${{ runner.temp }}
       - name: セキュリティ対策の検証(ヘッダ/アップロード/総当たり)
         run: npm run test:security
+      - name: 単一ファイル版の動作確認
+        run: node scripts/smoke-standalone.mjs
       - name: Screenshots
         if: always()
         uses: actions/upload-artifact@v5

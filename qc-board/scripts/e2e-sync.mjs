@@ -1011,6 +1011,35 @@ trailer << /Root 1 0 R >>
     await ctx.close()
   }
 
+  // ---- 検査連絡票(様式-4)を混ぜても依頼カードの経路が変わらない ----------
+  // 連絡票は依頼カードと別の型・別の採番系列で、一覧・CSV・kintone・集計には出さない
+  // (docs/inspection-forms.md §8)。ここが崩れると既存の件数がすべてずれるので毎回確かめる。
+  {
+    const rooms = await (await fetch(`${BASE}/api/rooms`, { headers: { cookie: await cookieOf(a) } })).json()
+    const reqUrl = `${BASE}/api/rooms/${rooms[0].id}/requests`
+    const before = await (await fetch(reqUrl, { headers: { cookie: await cookieOf(a) } })).json()
+    await a.click('[data-testid="tab-list"]')
+    await a.waitForSelector('[data-testid="sheet-row"]')
+    const rowsBefore = await a.locator('[data-testid="sheet-row"]').count()
+
+    await a.evaluate(() => {
+      const e = window.__qcEditor
+      const s = e.createShape({ type: 'inspection-slip', x: 2600, y: 2600, formType: '4', projectName: 'E2E-連絡票' })
+      e.createShape({ type: 'inspection-line', slipId: s.id, order: 0, x: 3000, y: 2600, memberNo: 'E2E-部材', d_CR: 1 })
+    })
+    await a.waitForTimeout(1500)
+
+    const after = await (await fetch(reqUrl, { headers: { cookie: await cookieOf(a) } })).json()
+    ok(`連絡票は依頼一覧 API に出ない (${before.length} 件のまま)`, after.length === before.length)
+    ok('連絡票は一覧の行を増やさない', (await a.locator('[data-testid="sheet-row"]').count()) === rowsBefore)
+    const [dl2] = await Promise.all([a.waitForEvent('download'), a.click('[data-testid="sheet-csv"]')])
+    const csv2 = readFileSync(await dl2.path(), 'utf8')
+    ok('連絡票は CSV にも出ない', !csv2.includes('E2E-連絡票') && !csv2.includes('E2E-部材'))
+    ok('依頼カードの受付番号は QC- のまま(連絡票は QC4- で別系列)', after.every((r) => !r.no || r.no.startsWith('QC-')), after.map((r) => r.no).filter(Boolean).slice(0, 3).join(','))
+    const slipNo = await waitFor(() => a.evaluate(() => window.__qcEditor.getShapes().find((s) => s.type === 'inspection-slip' && s.projectName === 'E2E-連絡票')?.no || null))
+    ok(`連絡票には別系列の番号が振られる (${slipNo})`, /^QC4-\d{4}-\d{4}$/.test(String(slipNo)))
+  }
+
   for (const p of [a, b]) {
     await p.evaluate(() => {
       window.__qcEditor.selectNone()

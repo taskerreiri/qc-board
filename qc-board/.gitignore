@@ -8,3 +8,6 @@ config/kintone.json
 config/notify.json
 backups/
 deploy/.env
+
+# 検証で書き出す目視用スクリーンショット(SHOT_DIR 未指定のとき)
+slip-a-mode.png

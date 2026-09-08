@@ -59,16 +59,38 @@ export function judgmentToResult(j: Judgment): '未判定' | '合格' | '不合�
  * 丸を付けない運用がありうるので、未記入('')を含む 3 状態で持つ。
  */
 export const SAFETY_ITEMS_F4 = [
-  { key: 's_scaffold', label: '足場上の整理・足場の結束及び状況', choices: ['良', '否'] },
-  { key: 's_lap', label: 'ラップ作業の有無(緊急)', choices: ['有', '無'] },
-  { key: 's_light', label: '照明の有無', choices: ['有', '無'] },
-  { key: 's_around', label: '周辺情報', choices: ['良', '否'] },
-  { key: 's_fall', label: '落下物(バラ材等)', choices: ['有', '無'] },
-  { key: 's_changed', label: '検査依頼後、反転等の検査箇所の状況変化', choices: ['有', '無'] },
-  { key: 's_sheet', label: '検査箇所状況変化後の確認シートの添付', choices: ['有', '無'] },
+  { key: 's_scaffold', label: '足場上の整理・足場の結束及び状況', choices: ['良', '否'], caution: '否' },
+  { key: 's_lap', label: 'ラップ作業の有無(緊急)', choices: ['有', '無'], caution: '有' },
+  { key: 's_light', label: '照明の有無', choices: ['有', '無'], caution: '無' },
+  { key: 's_around', label: '周辺情報', choices: ['良', '否'], caution: '否' },
+  { key: 's_fall', label: '落下物(バラ材等)', choices: ['有', '無'], caution: '有' },
+  { key: 's_changed', label: '検査依頼後、反転等の検査箇所の状況変化', choices: ['有', '無'], caution: '有' },
+  { key: 's_sheet', label: '検査箇所状況変化後の確認シートの添付', choices: ['有', '無'], caution: '無' },
 ] as const
 
 export type SafetyKeyF4 = (typeof SAFETY_ITEMS_F4)[number]['key']
+
+/**
+ * 安全情報から出す注意書き。**送信は妨げない**(帳票にも禁止とは書かれていないため)。
+ *
+ * `caution` はどちらの選択肢が注意側かという表示上の目印で、
+ * 帳票の項目文そのものから読み取れる範囲に留めている(例: 照明が「無」なら注意)。
+ * 唯一の組み合わせ判定が「状況変化あり + 確認シート無し」で、これは帳票の
+ * 項目名(「検査箇所状況変化"後"の確認シートの添付」)が明示している依存関係。
+ */
+export function safetyAlerts(s: Partial<Record<SafetyKeyF4, string>>): string[] {
+  const out: string[] = []
+  for (const it of SAFETY_ITEMS_F4) {
+    if (s[it.key] === it.caution) out.push(`${it.label}: ${it.caution}`)
+  }
+  if (s.s_changed === '有' && s.s_sheet === '無') out.push('状況が変化していますが確認シートが添付されていません')
+  return out
+}
+
+/** 7 項目のうち記入済みの数 */
+export function safetyFilledCount(s: Partial<Record<SafetyKeyF4, string>>): number {
+  return SAFETY_ITEMS_F4.filter((it) => !!s[it.key]).length
+}
 
 // ---- 欠陥コード ----------------------------------------------------------
 

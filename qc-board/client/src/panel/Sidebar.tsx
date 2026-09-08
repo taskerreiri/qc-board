@@ -1,9 +1,11 @@
 import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
-import type { RequestCardShape } from '@shared/shapes'
+import type { InspectionLineShape, InspectionSlipShape, RequestCardShape } from '@shared/shapes'
 import type { BoardEditor as Editor } from '../canvas/editor'
-import { addCardAtCenter, addSlipAtCenter, focusShape, updateCard, useCards, useImages, useSingleSelection } from './useCards'
+import { addCardAtCenter, addSlipAtCenter, focusShape, updateCard, useCards, useImages, useSingleSelection, useSlips } from './useCards'
 import { CardEditor } from './CardEditor'
+import { LineEditor } from './LineEditor'
+import { SlipEditor } from './SlipEditor'
 
 /**
  * 左サイドバー: 選択中の依頼カードの編集フォーム + 図面・写真の一覧。
@@ -11,14 +13,20 @@ import { CardEditor } from './CardEditor'
  */
 export function Sidebar({ editor, roomId, readonly }: { editor: Editor; roomId: string; readonly: boolean }): JSX.Element {
   const cards = useCards(editor)
+  const slips = useSlips(editor)
   const images = useImages(editor)
   const selected = useSingleSelection(editor)
   // 「図面を紐付け」モード中のカード id。選択がカードから外れてもフォームを固定する
   const [linkingFor, setLinkingFor] = useState<string | null>(null)
 
   const linkingCard = linkingFor ? cards.find((c) => c.id === linkingFor) ?? null : null
-  const card: RequestCardShape | null =
-    linkingCard ?? (selected?.type === 'request-card' ? (selected as RequestCardShape) : null)
+  // 素キャストにせず type で絞る。キャストのままだと連絡票を選んだときに
+  // CardEditor が p.linkedShapeIds.map(...) で throw し、エラー境界が無いので
+  // サイドバーが丸ごと消える
+  const card: RequestCardShape | null = linkingCard ?? (selected?.type === 'request-card' ? selected : null)
+  const slip: InspectionSlipShape | null = !card && selected?.type === 'inspection-slip' ? selected : null
+  const line: InspectionLineShape | null = !card && selected?.type === 'inspection-line' ? selected : null
+  const lineSlip: InspectionSlipShape | null = line ? slips.find((s) => s.id === line.slipId) ?? null : null
 
   const link = (cardId: string, imageId: string) => {
     const c = editor.getShape<RequestCardShape>(cardId)
@@ -59,6 +67,17 @@ export function Sidebar({ editor, roomId, readonly }: { editor: Editor; roomId: 
           onCancelLink={() => setLinkingFor(null)}
           onUnlink={(imgId) => unlink(card.id, imgId)}
         />
+      ) : slip ? (
+        <SlipEditor editor={editor} roomId={roomId} slip={slip} readonly={readonly} />
+      ) : line ? (
+        <LineEditor
+          editor={editor}
+          roomId={roomId}
+          line={line}
+          slip={lineSlip}
+          readonly={readonly}
+          onBack={() => lineSlip && editor.select(lineSlip.id)}
+        />
       ) : (
         <div className="panel__head">
           <h2>依頼カード</h2>
@@ -74,7 +93,7 @@ export function Sidebar({ editor, roomId, readonly }: { editor: Editor; roomId: 
           )}
         </div>
       )}
-      {!card && <p className="muted">キャンバス上のカードを選ぶと、ここで編集できます。</p>}
+      {!card && !slip && !line && <p className="muted">キャンバス上のカードを選ぶと、ここで編集できます。</p>}
 
       <div className="panel__head">
         <h2>図面・写真</h2>

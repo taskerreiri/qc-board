@@ -10,6 +10,9 @@ import {
   deadlineFor,
   checkDeadline11,
   resolveDesiredDate,
+  SAFETY_ITEMS_F4,
+  safetyAlerts,
+  safetyFilledCount,
 } from '../shared/inspection'
 
 let pass = 0
@@ -99,6 +102,20 @@ ok('日付未入力なら判定しない（警告も出さない）', !unknown.k
 console.log('\n=== 年の補完（紙は月/日だけ）===')
 ok('依頼日の年を使う', resolveDesiredDate(9, 5, '2026-09-04') === '2026-09-05')
 ok('ゼロ埋めされる', resolveDesiredDate(1, 2, '2026-01-01') === '2026-01-02')
+
+console.log('\n=== 安全情報 ===')
+const ALL_SAFE = { s_scaffold: '良', s_light: '有', s_around: '良', s_lap: '無', s_fall: '無', s_changed: '無', s_sheet: '有' }
+ok('7 項目ある', SAFETY_ITEMS_F4.length === 7)
+ok('全項目で注意側の値が選択肢に含まれる', SAFETY_ITEMS_F4.every((it) => (it.choices as readonly string[]).includes(it.caution)))
+ok('未記入なら警告は出ない', safetyAlerts({}).length === 0)
+ok('未記入は 0 件', safetyFilledCount({}) === 0)
+ok('安全側だけなら警告は出ない', safetyAlerts(ALL_SAFE).length === 0, safetyAlerts(ALL_SAFE).join(' / '))
+ok('7 項目埋めれば 7 件', safetyFilledCount(ALL_SAFE) === 7)
+ok('足場が否なら警告', safetyAlerts({ s_scaffold: '否' }).some((m) => m.startsWith('足場上の整理')))
+ok('照明が無なら警告', safetyAlerts({ s_light: '無' }).some((m) => m.includes('照明')))
+const combo = safetyAlerts({ s_changed: '有', s_sheet: '無' })
+ok('状況変化ありで確認シート無しは組み合わせ警告が増える', combo.length === 3, combo.join(' / '))
+ok('確認シートがあれば組み合わせ警告は出ない', !safetyAlerts({ s_changed: '有', s_sheet: '有' }).some((m) => m.includes('添付されていません')))
 
 console.log(`\n結果: ${pass} 件成功 / ${fail} 件失敗`)
 process.exit(fail === 0 ? 0 : 1)

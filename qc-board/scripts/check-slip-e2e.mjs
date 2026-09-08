@@ -1,5 +1,5 @@
 // 検査連絡票(様式-4)の実ブラウザ検証。既存の e2e-sync.mjs とは別ファイルにして
-// 173 項目の並びと採番・アーカイブ件数に影響しないようにしている。
+// 178 項目の並びと採番・アーカイブ件数に影響しないようにしている。
 // 使い方: npm run test:slip-ui
 // 副作用: PORT=3116 に一時サーバー、TEMP 配下に data。終了時に消す。
 import { spawn, spawnSync } from 'node:child_process'
@@ -33,7 +33,7 @@ const waitFor = async (fn, ms = 8000) => {
 }
 
 mkdirSync(DATA, { recursive: true })
-for (const [n, r] of [['山田', 'member'], ['佐藤', 'member']]) {
+for (const [n, r] of [['山田', 'member'], ['佐藤', 'member'], ['閲覧', 'viewer']]) {
   spawnSync('node', ['scripts/add-user.mjs', n, PW, r], { env: { ...process.env, QC_USERS_FILE: USERS }, stdio: 'ignore' })
 }
 
@@ -294,8 +294,160 @@ const shot = `${SHOT}/slip-a-mode.png`
 copyFileSync(png, shot)
 console.log(`      [目視用] A モードの書き出し: ${shot}`)
 
-// ---- ⑧ 検索とミニマップ --------------------------------------------------
-head('⑧ 検索')
+// ---- ⑧ サイドバーの編集フォーム ------------------------------------------
+head('⑧ 編集フォーム: 連絡票・明細行')
+const sel1 = async (p) => p.evaluate(() => window.__qcEditor.getSnapshot().selection[0] ?? null)
+const shapeOf = (p, id) => p.evaluate((i) => window.__qcEditor.getShape(i), id)
+
+await a.evaluate((id) => window.__qcEditor.select(id), demo)
+await a.waitForSelector('[data-testid="slip-editor"]')
+ok('連絡票を選ぶと連絡票のフォームが出る', await a.locator('[data-testid="slip-editor"]').isVisible())
+ok('依頼カードのフォームは出ない（素キャストなら描画中に throw する）', (await a.locator('[data-testid="card-editor"]').count()) === 0)
+
+// ヘッダの入力が図形と相手に届く
+await a.fill('[data-testid="slip-editor"] [data-field="projectName"]', 'F4-フォーム入力')
+ok('入力欄の編集が図形に入る', !!(await waitFor(async () => (await shapeOf(a, demo)).projectName === 'F4-フォーム入力')))
+ok('入力欄の編集が相手にも届く', !!(await waitFor(() => b.evaluate((id) => window.__qcEditor.getShape(id)?.projectName === 'F4-フォーム入力', demo))))
+
+// 安全情報: 3 状態（未記入 / 良 / 否）
+ok('安全情報は未記入から始まる', (await shapeOf(a, demo)).s_scaffold === '')
+await a.click('[data-safety="s_scaffold:否"]')
+ok('チップを押すと値が入る', !!(await waitFor(async () => (await shapeOf(a, demo)).s_scaffold === '否')))
+ok('注意側を選ぶと警告が出る', await a.locator('[data-testid="safety-alerts"]').isVisible())
+await a.click('[data-safety="s_scaffold:否"]')
+ok('同じチップをもう一度押すと未記入に戻る', !!(await waitFor(async () => (await shapeOf(a, demo)).s_scaffold === '')))
+ok('未記入に戻ると警告も消える', (await a.locator('[data-testid="safety-alerts"]').count()) === 0)
+await a.click('[data-safety="s_changed:有"]')
+await a.click('[data-safety="s_sheet:無"]')
+const alertText = await waitFor(async () => (await a.locator('[data-testid="safety-alerts"]').textContent()) || null)
+ok('状況変化ありで確認シート無しは組み合わせ警告も出る', (alertText || '').includes('添付されていません'), (alertText || '').slice(0, 40))
+ok('記入数が数えられる', ((await a.locator('[data-testid="safety-filled"]').textContent()) || '').startsWith('2/7'))
+
+// 押印: 1 回の更新で名前（検査員は検査実施日も）が入る
+await a.click('[data-stamp="techBy"]')
+ok('押印すると自分の名前が入る', !!(await waitFor(async () => (await shapeOf(a, demo)).techBy === '山田')))
+const beforeStamp = await shapeOf(a, demo)
+ok('検査実施日はまだ空', beforeStamp.inspectedAt === '', beforeStamp.inspectedAt)
+await a.click('[data-stamp="qaInspector"]')
+const stamped = await waitFor(async () => {
+  const s = await shapeOf(a, demo)
+  return s.qaInspector === '山田' ? s : null
+})
+ok('検査員の押印で検査実施日も同時に入る', !!stamped && /^\d{4}-\d{2}-\d{2}$/.test(stamped.inspectedAt), stamped?.inspectedAt)
+
+// 締切（前日 11:00）は警告するが入力は止めない
+await a.fill('[data-testid="slip-editor"] [data-field="desiredDate"]', '2020-01-06')
+ok('締切を過ぎた希望日には警告が出る', !!(await waitFor(async () => (await a.locator('[data-testid="slip-deadline"]').count()) > 0)))
+ok('警告が出ても値は入る（送信は止めない）', (await shapeOf(a, demo)).desiredDate === '2020-01-06')
+
+// 明細の追加。表に収まらない行は「+N 行」と省略されてしまうので、
+// 高さが足りなくなったら連絡票が自動で伸びること（＝行が隠れないこと）まで見る
+const nLines = (p) => p.evaluate((id) => window.__qcEditor.getShapes().filter((s) => s.slipId === id).length, demo)
+// A モードの表の寸法（ShapeView / useCards と同じ値）
+const capacityOf = (h) => Math.floor((h - 134 - 16 - 20) / 22)
+const linesBefore = await nLines(a)
+const hBefore = (await shapeOf(a, demo)).h
+await a.click('[data-testid="add-line"]')
+await sleep(400)
+const linesAfter = await nLines(a)
+ok('「+ 行」で明細が 1 行増える', linesAfter === linesBefore + 1, `${linesBefore} → ${linesAfter}`)
+ok('追加した行が選ばれて明細のフォームに切り替わる', await a.locator('[data-testid="line-editor"]').isVisible())
+const h4 = (await shapeOf(a, demo)).h
+ok('まだ収まる高さなら伸ばさない（無駄に大きくしない）', h4 === hBefore && capacityOf(h4) >= linesAfter, `h=${h4} 収容=${capacityOf(h4)} 行=${linesAfter}`)
+// 行を足すと明細のフォームに切り替わるので、連絡票に戻してからもう 1 行足す
+await a.click('[data-testid="line-back"]')
+await a.waitForSelector('[data-testid="add-line"]')
+await a.click('[data-testid="add-line"]')
+await sleep(400)
+const n5 = await nLines(a)
+const h5 = (await shapeOf(a, demo)).h
+ok('収まらなくなったら連絡票の高さが伸びる', h5 > h4, `${h4} → ${h5}`)
+ok('伸びた後は全行が表に収まる', capacityOf(h5) >= n5, `収容=${capacityOf(h5)} 行=${n5}`)
+ok('高さの変更も相手に届く', !!(await waitFor(() => b.evaluate(([id, h]) => window.__qcEditor.getShape(id)?.h === h, [demo, h5]))))
+const newLine = await sel1(a)
+
+// 明細フォーム: 欠陥カウンタ
+await a.click(`[data-defect-add="UC"]`)
+await a.click(`[data-defect-add="UC"]`)
+await a.click(`[data-defect-add="CR"]`)
+ok('欠陥チップを押すと個数が増える', !!(await waitFor(async () => { const s = await shapeOf(a, newLine); return s.d_UC === 2 && s.d_CR === 1 })))
+const total = await a.locator('[data-testid="defect-total"]').textContent()
+ok('重み合計が表示される (UC2 + CR1 = 5)', (total || '').includes('5'), (total || '').slice(0, 20))
+await a.click(`[data-defect-sub="UC"]`)
+ok('− で 1 減る', !!(await waitFor(async () => (await shapeOf(a, newLine)).d_UC === 1)))
+ok('0 の欠陥には − が出ない', (await a.locator('[data-defect-sub="SL"]').count()) === 0)
+await a.click(`[data-defect-sub="CR"]`)
+ok('0 まで減らすと − が消える', !!(await waitFor(async () => (await a.locator('[data-defect-sub="CR"]').count()) === 0)))
+ok('0 未満にはならない', (await shapeOf(a, newLine)).d_CR === 0)
+
+// 判定と是正処置（名前と日付を 1 回で書く）
+await a.click('[data-testid="judgment-row"] [data-judgment="不適合"]')
+ok('判定を押すと入る', !!(await waitFor(async () => (await shapeOf(a, newLine)).judgment === '不適合')))
+await a.check('[data-testid="line-editor"] [data-field="corrected"]')
+const corrected = await waitFor(async () => { const s = await shapeOf(a, newLine); return s.corrected ? s : null })
+ok('是正処置のチェックで記入者と日付が同時に入る', !!corrected && corrected.correctedBy === '山田' && /^\d{4}-\d{2}-\d{2}$/.test(corrected.correctedAt), corrected ? `${corrected.correctedBy} / ${corrected.correctedAt}` : '')
+await a.uncheck('[data-testid="line-editor"] [data-field="corrected"]')
+const uncorrected = await waitFor(async () => { const s = await shapeOf(a, newLine); return s.corrected === false ? s : null })
+ok('チェックを外すと記入者と日付も消える', !!uncorrected && uncorrected.correctedBy === '' && uncorrected.correctedAt === '')
+
+// 行の取消は物理削除しない
+await a.click('[data-testid="line-void"]')
+ok('「この行を取消」で voided になる', !!(await waitFor(async () => (await shapeOf(a, newLine)).voided === true)))
+ok('取消しても図形は残る', !!(await shapeOf(a, newLine)))
+await a.click('[data-testid="line-restore"]')
+ok('取消は戻せる', !!(await waitFor(async () => (await shapeOf(a, newLine)).voided === false)))
+
+// 連絡票へ戻る導線と、明細一覧
+await a.click('[data-testid="line-back"]')
+ok('「連絡票へ」で親に戻れる', !!(await waitFor(async () => (await sel1(a)) === demo)))
+const listed = await a.locator('[data-testid="slip-lines"] [data-line]').count()
+ok('明細一覧に全行が並ぶ', listed === n5, `${listed} 行 / 図形 ${n5} 行`)
+await a.click(`[data-line="${newLine}"]`)
+ok('一覧から明細を開ける', !!(await waitFor(async () => (await sel1(a)) === newLine)))
+
+// 依頼カードは従来どおり（回帰）
+await a.evaluate(() => {
+  const e = window.__qcEditor
+  const c = e.createShape({ type: 'request-card', x: 200, y: 1600, title: 'F4-回帰確認' })
+  e.select(c.id)
+})
+await a.waitForSelector('[data-testid="card-editor"]')
+ok('依頼カードを選ぶと従来のフォームが出る', await a.locator('[data-testid="card-editor"]').isVisible())
+ok('連絡票のフォームは出ない', (await a.locator('[data-testid="slip-editor"]').count()) === 0)
+await a.fill('[data-testid="card-editor"] [data-field="title"]', 'F4-回帰確認2')
+ok('依頼カードの入力欄も従来どおり動く', !!(await waitFor(async () => {
+  const c = await a.evaluate(() => window.__qcEditor.getShapes().find((s) => s.type === 'request-card' && s.title.startsWith('F4-回帰確認')))
+  return c?.title === 'F4-回帰確認2'
+})))
+
+// 閲覧者は書けない（フォームを追加しても読み取り専用が保たれること）
+head('⑧-2 閲覧者は編集できない')
+await a.evaluate((id) => window.__qcEditor.select(id), demo)
+await a.waitForSelector('[data-testid="slip-editor"]')
+ok('編集できる利用者では押印ボタンが出ている', (await a.locator('[data-stamp="techBy"]').count()) === 1)
+
+const v = await login('閲覧')
+// 選択は byId に載っている図形しか通らないので、同期が届くまで待つ
+ok('閲覧者にも連絡票が同期される', !!(await waitFor(() => v.evaluate((id) => !!window.__qcEditor.getShape(id), demo))))
+await v.evaluate((id) => window.__qcEditor.select(id), demo)
+await v.waitForSelector('[data-testid="slip-editor"]')
+ok('閲覧者にも連絡票のフォームは見える', await v.locator('[data-testid="slip-editor"]').isVisible())
+ok('閲覧者には押印ボタンが出ない', (await v.locator('[data-stamp="techBy"]').count()) === 0)
+ok('閲覧者の入力欄は無効', await v.locator('[data-testid="slip-editor"] [data-field="projectName"]').isDisabled())
+ok('閲覧者には取消ボタンが出ない', (await v.locator('[data-testid="slip-cancel"]').count()) === 0)
+ok('閲覧者には「+ 行」が出ない', (await v.locator('[data-testid="add-line"]').count()) === 0)
+ok('閲覧者の安全情報チップは無効', await v.locator('[data-safety="s_scaffold:否"]').isDisabled())
+const beforeViewer = (await shapeOf(a, demo)).projectName
+await v.evaluate((id) => { try { window.__qcEditor.updateShape(id, { projectName: 'F4-閲覧者が書いた' }) } catch {} }, demo)
+await sleep(900)
+ok('閲覧者が API を直接叩いても書き込めない', (await shapeOf(a, demo)).projectName === beforeViewer, (await shapeOf(a, demo)).projectName)
+await v.evaluate((id) => window.__qcEditor.select(id), newLine)
+await v.waitForSelector('[data-testid="line-editor"]')
+ok('閲覧者には欠陥の + が無効', await v.locator('[data-defect-add="UC"]').isDisabled())
+ok('閲覧者には行の取消ボタンが出ない', (await v.locator('[data-testid="line-void"]').count()) === 0)
+
+// ---- ⑨ 検索とミニマップ --------------------------------------------------
+head('⑨ 検索')
 await a.click('.board', { position: { x: 5, y: 5 } })
 await a.keyboard.press('Control+f')
 await a.fill('[data-testid="find-input"]', 'F4-COPY-A')

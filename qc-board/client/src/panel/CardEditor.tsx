@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { PRIORITIES, REQUEST_STATUSES, RESULTS, canTransition, todayString, type ImageShape, type InspectionResult, type Priority, type RequestCardShape, type RequestStatus } from '@shared/shapes'
 import { fetchHistory, type HistoryEntry } from '../api'
 import type { BoardEditor as Editor } from '../canvas/editor'
+import { makeField } from './formFields'
 import { focusShape, updateCard } from './useCards'
 
 /** 依頼カードの編集フォーム(サイドバー)。図面の紐付け、検査結果、変更履歴もここ */
@@ -33,18 +34,8 @@ export function CardEditor({
     if (!showHistory) return
     fetchHistory(roomId, card.id).then(setHistory).catch(() => setHistory([]))
   }, [showHistory, roomId, card.id, card.updatedAt])
-  const field = (label: string, key: 'title' | 'dept' | 'partNo' | 'lot' | 'qty' | 'requester' | 'assignee', placeholder = '') => (
-    <label className="field">
-      <span>{label}</span>
-      <input
-        value={String(p[key])}
-        placeholder={placeholder}
-        disabled={readonly}
-        onChange={(e) => update({ [key]: e.target.value } as Partial<RequestCardShape>)}
-        data-field={key}
-      />
-    </label>
-  )
+  // 入力欄の生成は連絡票・明細行と共通(formFields.tsx)。DOM と data-field は従来どおり
+  const field = makeField(p, readonly, update)
   const linked = p.linkedShapeIds
     .map((id) => editor.getShape(id))
     .filter((s): s is ImageShape => !!s && s.type === 'image')
@@ -92,7 +83,7 @@ export function CardEditor({
       </label>
       {field('件名', 'title')}
       {field('依頼部門', 'dept')}
-      {field('品番', 'partNo', '例: A-1234')}
+      {field('品番', 'partNo', { placeholder: '例: A-1234' })}
       {field('ロット', 'lot')}
       {field('数量', 'qty')}
       {field('依頼者', 'requester')}

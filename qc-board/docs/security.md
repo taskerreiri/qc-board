@@ -186,10 +186,15 @@ Strict-Transport-Security: max-age=31536000   ← HTTPS 配信時のみ
 ```bash
 npm run typecheck      # 型検査(クライアント・サーバー)
 npm run test:security  # 本書の対策が効くことを攻撃側の動きで検証   25 項目
-npm run test:e2e       # 2 ブラウザで同時編集・権限・埋め込みを検証  173 項目
+npm run test:unit      # 純粋関数(重み計算・日付境界・複製)         80 項目
+npm run test:slip      # 検査連絡票のサーバー側(採番・権限)         19 項目
+npm run test:e2e       # 2 ブラウザで同時編集・権限・埋め込みを検証  178 項目
+npm run test:slip-ui   # 検査連絡票の帳票描画と編集フォーム(閲覧者の読み取り専用を含む)  90 項目
 node scripts/smoke-standalone.mjs   # 単一ファイル版                20 項目
 npm audit --omit=dev   # 依存の脆弱性
 ```
+
+合計 412 項目。
 
 **すべて CI(`.github/workflows/qc-board-ci.yml`)で毎回実行される。**
 `npm run test:security` が検証するもの:
