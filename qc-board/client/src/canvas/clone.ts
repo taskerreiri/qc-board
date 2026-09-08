@@ -24,10 +24,22 @@ export function remapShapes(shapes: Shape[], off: Point, opts: { resetCards: boo
       copy.startBind = copy.startBind && idMap.has(copy.startBind.id) ? { ...copy.startBind, id: idMap.get(copy.startBind.id)! } : null
       copy.endBind = copy.endBind && idMap.has(copy.endBind.id) ? { ...copy.endBind, id: idMap.get(copy.endBind.id)! } : null
     }
+    // 明細行の親への参照は resetCards に関係なく張り替える。
+    // ガードの中に入れると、雛形の挿入(resetCards:false)で貼り付けた行が
+    // 元の依頼票を指したままになる
+    if (copy.type === 'inspection-line' && copy.slipId) {
+      copy.slipId = idMap.get(copy.slipId) ?? copy.slipId
+    }
+    if (copy.type === 'inspection-slip' && opts.resetCards) {
+      copy.no = ''
+    }
     if (copy.type === 'request-card' && opts.resetCards) {
       copy.no = ''
       copy.kintoneRecordId = ''
-      copy.linkedShapeIds = copy.linkedShapeIds.map((x) => idMap.get(x) ?? x).filter((x) => idMap.has(x) || opts.exists(x))
+      // 絞り込みは「元の id」で行ってから張り替える。
+      // 先に map すると idMap(元 id がキー)に新しい id で問い合わせることになり、
+      // 一緒に複製した図面の紐付けが必ず落ちる
+      copy.linkedShapeIds = copy.linkedShapeIds.filter((x) => idMap.has(x) || opts.exists(x)).map((x) => idMap.get(x) ?? x)
     }
     return copy
   })

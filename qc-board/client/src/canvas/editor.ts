@@ -36,6 +36,7 @@ import { cropPatch, uncropPatch } from './imageCrop'
 import { LaserPublisher } from './laser'
 import { remapShapes } from './clone'
 import { newGroupId, newId } from './ids'
+import { isHidden, visibleShapes } from './hidden'
 
 export { newId } from './ids'
 
@@ -400,9 +401,22 @@ export class BoardEditor {
     ids = ids.filter((id) => !this.snapshot.byId.get(id)?.locked)
     if (ids.length === 0) return
     const cards = ids.filter((id) => this.snapshot.byId.get(id)?.type === 'request-card')
-    const others = ids.filter((id) => !cards.includes(id))
-    if (cards.length) {
-      this.updateShapes(cards.map((id) => ({ id, patch: { status: '取消' } as Partial<Shape> })))
+    // 検査連絡票とその明細も記録として残す。依頼票は status、明細は status を持たないので voided。
+    // 既存の cards の式は 1 文字も変えず、別に並べて足している(既存の取消の振る舞いを守るため)
+    const slips = ids.filter((id) => this.snapshot.byId.get(id)?.type === 'inspection-slip')
+    // 依頼票を取り消したら、その明細も同じ操作で取り消す(Ctrl+Z で親子まとめて戻る)
+    const cascaded = slips.length
+      ? this.snapshot.shapes.filter((s) => s.type === 'inspection-line' && slips.includes(s.slipId) && !s.voided).map((s) => s.id)
+      : []
+    const lines = [...new Set([...ids.filter((id) => this.snapshot.byId.get(id)?.type === 'inspection-line'), ...cascaded])]
+    const soft = [...cards, ...slips, ...lines]
+    const others = ids.filter((id) => !soft.includes(id))
+    if (cards.length || slips.length || lines.length) {
+      this.updateShapes([
+        ...cards.map((id) => ({ id, patch: { status: '取消' } as Partial<Shape> })),
+        ...slips.map((id) => ({ id, patch: { status: '取消' } as Partial<Shape> })),
+        ...lines.map((id) => ({ id, patch: { voided: true } as Partial<Shape> }))
+      ])
     }
     if (others.length === 0) {
       this.select(this.snapshot.selection.filter((id) => !ids.includes(id)))
@@ -772,7 +786,7 @@ export class BoardEditor {
     this.setCamera({ scale, x: w / 2 - (b.x + b.w / 2) * scale, y: h / 2 - (b.y + b.h / 2) * scale })
   }
   zoomToFit(): void {
-    const b = boundsOf(this.snapshot.shapes.filter((s) => !(s.type === 'request-card' && s.archived)))
+    const b = boundsOf(visibleShapes(this.snapshot.shapes))
     // 左のツールバー・右のパネル分を余白に含める
     if (b) this.zoomToBounds(b, 140)
   }
@@ -823,7 +837,7 @@ export class BoardEditor {
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i]!
       if (exclude.includes(s.id) || s.type === 'arrow' || s.type === 'draw' || s.type === 'frame') continue
-      if (s.type === 'request-card' && s.archived) continue
+      if (isHidden(s)) continue
       const b = shapeBounds(s)
       if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) return s
     }

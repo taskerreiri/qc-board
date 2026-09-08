@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 import type { BoardEditor } from './editor'
 import { shapeBounds } from './geometry'
 import { useEditorSnapshot } from './hooks'
+import { visibleShapes } from './hidden'
 
 const W = 180
 const H = 120
@@ -13,7 +14,7 @@ const COLOR: Record<string, string> = { 'request-card': '#d97757', 'inspection-s
 export function Minimap({ editor }: { editor: BoardEditor }): JSX.Element | null {
   const snap = useEditorSnapshot(editor)
   const ref = useRef<HTMLCanvasElement>(null)
-  const shapes = snap.shapes.filter((s) => !(s.type === 'request-card' && s.archived))
+  const shapes = visibleShapes(snap.shapes)
   const vp = editor.getViewport()
   const view = { x: -snap.camera.x / snap.camera.scale, y: -snap.camera.y / snap.camera.scale, w: vp.w / snap.camera.scale, h: vp.h / snap.camera.scale }
   // 図形全体と表示範囲を含む領域を縮尺の基準にする
