@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Konva from 'konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import { Layer, Line, Rect, Stage, Transformer } from 'react-konva'
-import { defaultsFor, shapesInFrame, tableSize, todayString, type ArrowShape, type DrawShape, type FrameShape, type ImageShape, type Shape, type TableShape } from '@shared/shapes'
+import { defaultsFor, shapesInFrame, tableSize, todayString, type ArrowShape, type DrawShape, type FrameShape, type ImageShape, type InspectionLineShape, type Shape, type TableShape } from '@shared/shapes'
 import { BoardEditor, newId } from './editor'
 import type { Point } from './types'
 import { bindingFor, resolveArrow, shapeBounds, snapTo } from './geometry'
@@ -160,18 +160,60 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
     return p ? editor.screenToPage(p) : null
   }, [editor])
 
+  /**
+   * A モード(帳票)で連絡票の中に描く明細行の索引。描画ループの中で毎回作ると
+   * 図形の数だけ全走査することになるので、ここで 1 回だけ作る。
+   * B モードでは作らない(明細は単独のカードとして描かれる)。
+   */
+  const linesBySlip = useMemo(() => {
+    const m = new Map<string, InspectionLineShape[]>()
+    if (snap.slipView !== 'A') return m
+    for (const s of snap.shapes) {
+      if (s.type !== 'inspection-line' || !s.slipId || isHidden(s)) continue
+      const arr = m.get(s.slipId)
+      arr ? arr.push(s) : m.set(s.slipId, [s])
+    }
+    // 行の並びは z(重なり順)ではなく order で決める。
+    // z は nextZ() 採番なので、2 人が同時に行を足すと端末ごとに順序が変わる
+    for (const arr of m.values()) arr.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+    return m
+  }, [snap.shapes, snap.slipView])
+
+  /**
+   * 実際に触れたノードから対象の図形を引き直す。
+   *
+   * 図形のイベントハンドラは最上位の Group に束縛されているため、渡ってくる shape は
+   * 常に最上位の図形になる。A モードの連絡票は中に明細行を描いており、
+   * 行の Group にも shapeId を付けてあるので、そちらが触れられていればそれを返す。
+   * 該当しなければ渡された shape をそのまま返すので、既存の型の振る舞いは変わらない。
+   */
+  const hitShape = useCallback(
+    (shape: Shape, node: Konva.Node | null): Shape => {
+      if (shape.type !== 'inspection-slip') return shape
+      const id = shapeIdOf(node)
+      if (!id || id === shape.id) return shape
+      const inner = editor.getShape(id)
+      return inner && inner.type === 'inspection-line' ? inner : shape
+    },
+    [editor]
+  )
+
   // ---- 図形イベント ------------------------------------------------------
   const handlers = useMemo<ShapeHandlers>(
     () => ({
       onPointerDown(shape, e) {
         if (snap.tool !== 'select' || spaceDown) return
         e.cancelBubble = true
+        // ハンドラは外側の Group に束縛されているので、shape は常に最上位の図形になる。
+        // A モードの連絡票は中に明細行を描いており、行の Group にも shapeId を付けてあるので、
+        // 実際に触れた位置から本当の対象を引き直す(表がセル座標を e.target から拾うのと同じ流儀)
+        const hit = hitShape(shape, e.target as Konva.Node)
         const additive = e.evt.shiftKey
         const sel = editor.getSnapshot().selection
         if (additive) {
-          editor.select(sel.includes(shape.id) ? sel.filter((x) => x !== shape.id) : [...sel, shape.id])
-        } else if (!sel.includes(shape.id)) {
-          editor.select(shape.id)
+          editor.select(sel.includes(hit.id) ? sel.filter((x) => x !== hit.id) : [...sel, hit.id])
+        } else if (!sel.includes(hit.id)) {
+          editor.select(hit.id)
         }
       },
       onDblClick(shape, e) {
@@ -274,7 +316,7 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
         editor.updateShape(shape.id, patch)
       }
     }),
-    [editor, snap.tool, snap.readonly, spaceDown]
+    [editor, snap.tool, snap.readonly, spaceDown, hitShape]
   )
 
   // ---- ステージのポインタ操作 --------------------------------------------
@@ -539,7 +581,13 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
           {snap.shapes
             .filter((s) => !isHidden(s) && !isNested(s, snap.slipView))
             .map((s) => (
-              <ShapeView key={s.id} shape={s} draggable={snap.tool === 'select' && !snap.readonly && !panning && !s.locked} handlers={handlers} />
+              <ShapeView
+                key={s.id}
+                shape={s}
+                lines={s.type === 'inspection-slip' ? linesBySlip.get(s.id) : undefined}
+                draggable={snap.tool === 'select' && !snap.readonly && !panning && !s.locked}
+                handlers={handlers}
+              />
             ))}
           {draft && <ShapeView shape={draft} draft draggable={false} />}
           <Transformer

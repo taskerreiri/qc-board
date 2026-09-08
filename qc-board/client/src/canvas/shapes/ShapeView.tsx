@@ -22,6 +22,12 @@ export interface ShapeViewProps {
   draft?: boolean
   draggable: boolean
   handlers?: ShapeHandlers
+  /**
+   * A モード(帳票)で連絡票の中に描く明細行(order 昇順)。
+   * ShapeView は 1 図形しか受け取らないので、「子を集めて中に描く」のはここでしか成立しない。
+   * B モードでは渡さない(明細は単独のカードとして別に描かれる)。
+   */
+  lines?: InspectionLineShape[]
 }
 
 const FONT = "'Yu Gothic UI', 'Hiragino Sans', 'Noto Sans JP', 'Segoe UI', system-ui, sans-serif"
@@ -29,7 +35,7 @@ const DISPLAY = "'Lora', 'Yu Mincho', 'Hiragino Mincho ProN', 'Noto Serif JP', G
 const STATUS_BG: Record<string, string> = { 未受付: '#e8e6dc', 受付: '#dfe9f2', 検査中: '#f6e4da', 保留: '#ebe4f0', 差戻し: '#f3dcd4', 完了: '#e4e9d9', 取消: '#e8e6dc' }
 
 /** 1 図形 = 1 Group。Group に shapeId 属性を付け、当たり判定から図形を逆引きする */
-export function ShapeView({ shape, draft, draggable, handlers }: ShapeViewProps): JSX.Element {
+export function ShapeView({ shape, draft, draggable, handlers, lines }: ShapeViewProps): JSX.Element {
   const common = {
     id: shape.id,
     shapeId: shape.id,
@@ -150,7 +156,7 @@ export function ShapeView({ shape, draft, draggable, handlers }: ShapeViewProps)
     case 'inspection-slip':
       return (
         <Group {...common}>
-          <SlipView shape={shape} />
+          <SlipView shape={shape} lines={lines} />
           <LockBadge shape={shape} />
         </Group>
       )
@@ -408,8 +414,12 @@ function CardView({ shape: s }: { shape: RequestCardShape }): JSX.Element {
  * (レイアウトエンジンが無いので、LockBadge の右上基準や当たり判定と噛み合わせるため)。
  * 明細表の描画はステップ 8 で足す。
  */
-function SlipView({ shape: s }: { shape: InspectionSlipShape }): JSX.Element {
+function SlipView({ shape: s, lines }: { shape: InspectionSlipShape; lines?: InspectionLineShape[] }): JSX.Element {
   const w = s.w
+  const rows = lines ?? []
+  // 図形の高さは必ず s.h のまま。描画だけ広げると、外接矩形(shapeBounds)が実際より小さくなり
+  // PNG 書き出し・全体表示・ミニマップから下がはみ出て切れる。
+  // 収まらない行は「+N 行」と示し、連絡票を縦に広げれば見えるようにする
   const h = s.h
   const badge = STATUS_BG[s.status] ?? '#e5e7eb'
   const cancelled = s.status === '取消'
@@ -440,7 +450,119 @@ function SlipView({ shape: s }: { shape: InspectionSlipShape }): JSX.Element {
       <Text text={[s.structure, s.block].filter(Boolean).join(' / ')} x={10} y={76} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
       <Text text={when ? `希望 ${when}` : ''} x={10} y={94} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
       <Text text={s.place} x={10} y={112} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
-      <Text text={s.reqTeam || s.reqBy ? `依頼元 ${[s.reqTeam, s.reqBy].filter(Boolean).join(' ')}` : ''} x={10} y={h - 20} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
+      {rows.length === 0 && (
+        <Text text={s.reqTeam || s.reqBy ? `依頼元 ${[s.reqTeam, s.reqBy].filter(Boolean).join(' ')}` : ''} x={10} y={h - 20} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
+      )}
+      {rows.length > 0 && <SlipLines rows={rows} w={w} h={h} />}
+    </>
+  )
+}
+
+// A モード(帳票)の明細表の寸法
+const SLIP_HEAD_H = 134
+const TABLE_HEAD_H = 20
+const ROW_H = 22
+const FOOT_H = 16
+/** 列: 区分 / 部材番号 / 検査長 / 欠陥 / 合計 / 判定 */
+const COLS: Array<{ label: string; w: number; align?: 'right' | 'center' }> = [
+  { label: '区分', w: 40, align: 'center' },
+  { label: '部材番号', w: 110 },
+  { label: '検査長', w: 52, align: 'right' },
+  { label: '欠陥', w: 44, align: 'right' },
+  { label: '合計', w: 44, align: 'right' },
+  { label: '判定', w: 60, align: 'center' }
+]
+
+/**
+ * 連絡票の中の明細表(A モード)。
+ *
+ * 必ず ShapeView が返す Group の中に描くこと。Layer の外に別コンポーネントで描くと
+ * exportPng の layer.toDataURL に含まれず、PNG 書き出しから静かに消える。
+ *
+ * 各行の Group には shapeId を付ける。shapeIdOf は親を遡って最初の shapeId を返すので、
+ * 付けないと行のクリックが全部 連絡票に吸われて明細を選べなくなる。
+ */
+function SlipLines({ rows, w, h }: { rows: InspectionLineShape[]; w: number; h: number }): JSX.Element {
+  const xs = [0]
+  for (const c of COLS) xs.push(xs[xs.length - 1]! + c.w)
+  const tableW = Math.min(w - 16, xs[xs.length - 1]!)
+  const y0 = SLIP_HEAD_H
+  // 連絡票の枠に収まる行数だけ描く
+  const capacity = Math.max(0, Math.floor((h - y0 - FOOT_H - TABLE_HEAD_H) / ROW_H))
+  const shown = rows.slice(0, capacity)
+  const hidden = rows.length - shown.length
+  const tableH = TABLE_HEAD_H + shown.length * ROW_H
+  const line = '#c5c1b2'
+  return (
+    <>
+      <Rect x={8} y={y0} width={tableW} height={tableH} fill="#ffffff" stroke={line} strokeWidth={1} listening={false} />
+      <Rect x={8} y={y0} width={tableW} height={TABLE_HEAD_H} fill="#f3f1ea" listening={false} />
+      {COLS.map((c, i) => (
+        <Text
+          key={`th${i}`}
+          x={8 + xs[i]! + 4}
+          y={y0 + 5}
+          width={c.w - 8}
+          align={c.align ?? 'left'}
+          text={c.label}
+          fontSize={9}
+          fontFamily={FONT}
+          fill="#6f6d64"
+          listening={false}
+        />
+      ))}
+      {xs.slice(1, -1).map((x, i) => (
+        <Line key={`v${i}`} points={[8 + x, y0, 8 + x, y0 + tableH]} stroke={line} strokeWidth={0.6} listening={false} />
+      ))}
+      {shown.map((_r, i) => (
+        <Line key={`h${i}`} points={[8, y0 + TABLE_HEAD_H + i * ROW_H, 8 + tableW, y0 + TABLE_HEAD_H + i * ROW_H]} stroke={line} strokeWidth={0.6} listening={false} />
+      ))}
+      {shown.map((r, i) => {
+        const ry = y0 + TABLE_HEAD_H + i * ROW_H
+        const n = defectCount(r)
+        const score = defectScore(r)
+        const ng = r.judgment === '不適合'
+        const cell = (idx: number, text: string, fill = '#141413') => (
+          <Text
+            key={`c${idx}`}
+            x={8 + xs[idx]! + 4}
+            y={ry + 5}
+            width={COLS[idx]!.w - 8}
+            align={COLS[idx]!.align ?? 'left'}
+            text={text}
+            fontSize={10}
+            fontFamily={FONT}
+            fill={fill}
+            ellipsis
+            wrap="none"
+            listening={false}
+          />
+        )
+        return (
+          // shapeId を付けて、この行だけを選べるようにする
+          <Group key={r.id} shapeId={r.id} opacity={r.voided ? 0.45 : 1}>
+            <Rect x={8} y={ry} width={tableW} height={ROW_H} fill={ng ? '#f9ecea' : 'rgba(0,0,0,0.001)'} />
+            {cell(0, r.kind, '#6f6d64')}
+            {cell(1, r.memberNo || '(未入力)', r.memberNo ? '#141413' : '#a8a496')}
+            {cell(2, r.inspectedLength)}
+            {cell(3, n ? String(n) : '', n ? '#b5462b' : '#6f6d64')}
+            {cell(4, n ? String(score) : '', n ? '#b5462b' : '#6f6d64')}
+            {cell(5, r.judgment === '未判定' ? '' : r.judgment, ng ? '#b5462b' : '#5f7a45')}
+            {r.voided && <Line points={[8, ry + ROW_H / 2, 8 + tableW, ry + ROW_H / 2]} stroke="#8a8578" strokeWidth={1} listening={false} />}
+          </Group>
+        )
+      })}
+      <Text
+        text={`${hidden ? `+${hidden} 行　` : ''}${rows.filter((r) => !r.voided).length} 行　合計 ${rows.filter((r) => !r.voided).reduce((n, r) => n + defectScore(r), 0).toFixed(1)}`}
+        x={8}
+        y={y0 + tableH + 4}
+        width={tableW}
+        align="right"
+        fontSize={9}
+        fontFamily={FONT}
+        fill="#6f6d64"
+        listening={false}
+      />
     </>
   )
 }

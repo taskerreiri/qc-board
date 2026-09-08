@@ -230,8 +230,72 @@ const pickA = await a.evaluate(() => {
 })
 ok('A モードでは明細を単独で掴めない', pickA !== 'inspection-line', String(pickA))
 
-// ---- ⑦ 検索とミニマップ --------------------------------------------------
-head('⑦ 検索')
+// ---- ⑦ A モードの明細表と PNG 書き出し ------------------------------------
+head('⑦ 明細表の描画と PNG 書き出し')
+// 検証用に、明細を 3 行持つ連絡票を作る
+const demo = await a.evaluate(() => {
+  const e = window.__qcEditor
+  const s = e.createShape({ type: 'inspection-slip', x: 200, y: 900, h: 260, formType: '4', projectName: 'F4-描画確認', structure: '主桁', block: 'B2', place: '第1工場', desiredDate: '2026-09-20', desiredTime: '09:00' })
+  const rows = [
+    { memberNo: 'F4-DRAW-1', inspectedLength: '3.5', judgment: '適合', d_KIZU: 1 },
+    { memberNo: 'F4-DRAW-2', inspectedLength: '2.0', judgment: '不適合', d_CR: 1, d_UC: 2 },
+    { memberNo: 'F4-DRAW-3', inspectedLength: '1.2', judgment: '未判定' },
+  ]
+  rows.forEach((r, i) => e.createShape({ type: 'inspection-line', slipId: s.id, order: i, x: 700, y: 900 + i * 110, ...r }))
+  return s.id
+})
+await sleep(800)
+await a.evaluate((id) => window.__qcEditor.zoomTo(id), demo)
+await sleep(600)
+
+// 行を直接クリックできること（shapeId を付けていないと連絡票に吸われる）。
+// shapeAt() は矢印の吸着用の幾何判定で A モードの明細を意図的に除外するため、
+// ここは Konva のヒットグラフを通る本物のクリックで測る
+const rowScreen = await a.evaluate((id) => {
+  const e = window.__qcEditor
+  const rows = e.getShapes().filter((s) => s.type === 'inspection-line' && s.slipId === id).sort((x, y) => x.order - y.order)
+  const slip = e.getShape(id)
+  // 明細表の 2 行目の中央（ヘッダ 134 + 表ヘッダ 20 + 行 22 × 1 + 11）
+  const p = e.pageToScreen({ x: slip.x + 60, y: slip.y + 134 + 20 + 22 + 11 })
+  return { p, second: rows[1]?.id ?? '', slipId: id }
+}, demo)
+// ヘッダは連絡票、各行はその明細が選ばれること
+for (const [label, dy, want] of [['ヘッダ', 60, 'inspection-slip'], ['行1', 165, 'F4-DRAW-1'], ['行2', 187, 'F4-DRAW-2'], ['行3', 209, 'F4-DRAW-3']]) {
+  const q = await a.evaluate(([id, dy]) => {
+    const e = window.__qcEditor
+    const s = e.getShape(id)
+    return e.pageToScreen({ x: s.x + 60, y: s.y + dy })
+  }, [demo, dy])
+  await a.mouse.click(box.x + q.x, box.y + q.y)
+  await sleep(250)
+  const cur = await a.evaluate(() => { const e = window.__qcEditor; const id = e.getSnapshot().selection[0]; const s = id ? e.getShape(id) : null; return s ? (s.memberNo || s.type) : 'なし' })
+  ok(`A モードで ${label} をクリックすると ${want} が選ばれる`, cur === want, cur)
+}
+await a.mouse.click(box.x + rowScreen.p.x, box.y + rowScreen.p.y)
+await sleep(400)
+const sel = await a.evaluate(() => window.__qcEditor.getSnapshot().selection)
+ok('A モードで明細表の行をクリックで選べる', sel.length === 1 && sel[0] !== rowScreen.slipId, `選択=${sel.length} 件`)
+ok('選んだのは 2 行目である（order 順に並んでいる）', sel[0] === rowScreen.second, sel[0] === rowScreen.second ? '' : `選択=${sel[0]} 期待=${rowScreen.second}`)
+ok('矢印の吸着先は連絡票のまま（明細には吸着しない）', await a.evaluate((id) => {
+  const e = window.__qcEditor
+  const slip = e.getShape(id)
+  const hit = e.shapeAt({ x: slip.x + 60, y: slip.y + 134 + 20 + 22 + 11 })
+  return hit?.type === 'inspection-slip'
+}, demo))
+
+// PNG 書き出しに明細表が含まれること（E2E では中身を検出できないので画像を保存して目視する）
+const SHOT = process.env.SHOT_DIR || '.'
+const [dl] = await Promise.all([a.waitForEvent('download'), a.evaluate(() => window.__qcExport('page'))])
+const png = await dl.path()
+const { readFileSync, copyFileSync, statSync } = await import('node:fs')
+const sig = readFileSync(png).subarray(0, 8).toString('hex')
+ok('PNG が書き出せる', sig === '89504e470d0a1a0a' && statSync(png).size > 2000, `${statSync(png).size} bytes`)
+const shot = `${SHOT}/slip-a-mode.png`
+copyFileSync(png, shot)
+console.log(`      [目視用] A モードの書き出し: ${shot}`)
+
+// ---- ⑧ 検索とミニマップ --------------------------------------------------
+head('⑧ 検索')
 await a.click('.board', { position: { x: 5, y: 5 } })
 await a.keyboard.press('Control+f')
 await a.fill('[data-testid="find-input"]', 'F4-COPY-A')

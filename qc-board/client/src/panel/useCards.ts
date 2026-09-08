@@ -54,6 +54,17 @@ export function addSlipAtCenter(editor: BoardEditor): void {
   editor.select(s.id)
 }
 
+/** A モード(帳票)の明細表の寸法。ShapeView の描画と揃える */
+const SLIP_HEAD_H = 134
+const TABLE_HEAD_H = 20
+const ROW_H = 22
+const FOOT_H = 16
+
+/** n 行がちょうど収まる連絡票の高さ */
+export function slipHeightFor(n: number): number {
+  return Math.max(SLIP_H, SLIP_HEAD_H + TABLE_HEAD_H + n * ROW_H + FOOT_H)
+}
+
 /** 明細行を 1 行足す。order は同じ連絡票の最大 + 1(同時追加でも行が消えない) */
 export function addLine(editor: BoardEditor, slip: InspectionSlipShape, siblings: InspectionLineShape[]): void {
   const order = siblings.reduce((m, l) => Math.max(m, l.order), -1) + 1
@@ -65,6 +76,11 @@ export function addLine(editor: BoardEditor, slip: InspectionSlipShape, siblings
     x: slip.x + slip.w + 16,
     y: slip.y + order * (LINE_H + 8)
   })
+  // 収まらない行は「+N 行」と示すだけで描かれないので、入るように連絡票を伸ばす。
+  // 描画側を伸ばすのではなく図形の高さを直すのは、外接矩形がずれると
+  // PNG 書き出し・全体表示・ミニマップから下が切れるため
+  const need = slipHeightFor(siblings.length + 1)
+  if (slip.h < need) editor.updateShape<InspectionSlipShape>(slip.id, { h: need })
   editor.select(s.id)
 }
 

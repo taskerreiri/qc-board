@@ -334,7 +334,8 @@ export const CARD_W = 220
 export const CARD_H = 148
 /** 検査連絡票のヘッダ。紙が A4 横なので依頼カードより横長にする */
 export const SLIP_W = 360
-export const SLIP_H = 200
+/** 見出し 134 + 表ヘッダ 20 + 4 行 × 22 + 脚注 16 。既定で 4 行入る */
+export const SLIP_H = 258
 /** 明細行(B モードで単独カードとして描くときの寸法) */
 export const LINE_W = 300
 export const LINE_H = 96
