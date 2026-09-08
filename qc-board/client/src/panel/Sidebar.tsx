@@ -2,7 +2,7 @@ import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
 import type { RequestCardShape } from '@shared/shapes'
 import type { BoardEditor as Editor } from '../canvas/editor'
-import { addCardAtCenter, focusShape, updateCard, useCards, useImages, useSingleSelection } from './useCards'
+import { addCardAtCenter, addSlipAtCenter, focusShape, updateCard, useCards, useImages, useSingleSelection } from './useCards'
 import { CardEditor } from './CardEditor'
 
 /**
@@ -63,9 +63,14 @@ export function Sidebar({ editor, roomId, readonly }: { editor: Editor; roomId: 
         <div className="panel__head">
           <h2>依頼カード</h2>
           {!readonly && (
-            <button className="btn btn--primary" onClick={addCard} data-testid="add-card">
-              + 依頼
-            </button>
+            <>
+              <button className="btn btn--primary" onClick={addCard} data-testid="add-card">
+                + 依頼
+              </button>
+              <button className="btn" onClick={() => addSlipAtCenter(editor)} data-testid="add-slip">
+                + 連絡票
+              </button>
+            </>
           )}
         </div>
       )}

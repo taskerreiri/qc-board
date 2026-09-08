@@ -23,6 +23,7 @@ const ITEMS: Item[] = [
   { id: 'table', label: '表', icon: '▦', key: 'B' },
   'sep',
   { id: 'request-card', label: '依頼', icon: '📋', key: 'C' },
+  { id: 'inspection-slip', label: '連絡票', icon: '🗒', key: 'I' },
   { id: 'comment', label: 'コメント', icon: '💬', key: 'M' },
   { id: 'laser', label: 'レーザー', icon: '🔴', key: 'P' }
 ]

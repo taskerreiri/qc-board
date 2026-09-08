@@ -1,9 +1,9 @@
-import { CARD_H, CARD_W, HIGHLIGHT_COLOR, defaultsFor, type DrawShape, type Shape } from '@shared/shapes'
+import { CARD_H, CARD_W, HIGHLIGHT_COLOR, SLIP_H, SLIP_W, defaultsFor, type DrawShape, type Shape } from '@shared/shapes'
 import type { Point, Style, ToolId } from './types'
 import { boundsOf } from './geometry'
 
 /** ドラッグで大きさを決めて作るツール */
-export const CREATE_TOOLS: ReadonlySet<ToolId> = new Set(['arrow', 'line', 'rect', 'ellipse', 'frame', 'request-card'])
+export const CREATE_TOOLS: ReadonlySet<ToolId> = new Set(['arrow', 'line', 'rect', 'ellipse', 'frame', 'request-card', 'inspection-slip'])
 
 /** 1 文字のショートカット → ツール */
 export const KEY_TOOLS: Record<string, ToolId> = {
@@ -21,6 +21,7 @@ export const KEY_TOOLS: Record<string, ToolId> = {
   f: 'frame',
   b: 'table',
   c: 'request-card',
+  i: 'inspection-slip',
   m: 'comment',
   p: 'laser'
 }
@@ -43,6 +44,10 @@ export function makeDraft(tool: ToolId, st: Style, a: Point, b: Point, id: strin
   if (tool === 'rect') return { ...defaultsFor('rect'), ...base, x, y, w, h, color: st.color, size: st.size, fill: st.fill, dash: st.dash, kind: st.geoKind } as Shape
   if (tool === 'ellipse') return { ...defaultsFor('ellipse'), ...base, x, y, w, h, color: st.color, size: st.size, fill: st.fill, dash: st.dash } as Shape
   if (tool === 'frame') return { ...defaultsFor('frame'), ...base, x, y, w: Math.max(200, w), h: Math.max(140, h) } as Shape
+  if (tool === 'inspection-slip') return { ...defaultsFor('inspection-slip'), ...base, x: a.x, y: a.y, w: Math.max(SLIP_W, w), h: Math.max(SLIP_H, h) } as Shape
+  // ここは if で守られていない最終フォールバック。CREATE_TOOLS にツールを足したら
+  // 必ずこの手前に分岐を挿すこと。忘れると新ツールのドラッグで依頼カードができ、
+  // 型検査も E2E も通ってしまう完全に無言の不具合になる
   return { ...defaultsFor('request-card'), ...base, x: a.x, y: a.y, w: Math.max(CARD_W, w), h: Math.max(CARD_H, h) } as Shape
 }
 

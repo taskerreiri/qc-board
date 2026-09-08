@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
     "test:unit": "node --import tsx scripts/check-inspection.mts && node --import tsx scripts/check-shapes.mts && node --import tsx scripts/check-clone.mts",
     "test:slip": "node scripts/check-server-slip.mjs",
+    "test:slip-ui": "node scripts/check-slip-e2e.mjs",
     "test:e2e": "node scripts/e2e-sync.mjs",
     "test:security": "node scripts/verify-hardening.mjs",
     "docs:coverage": "node scripts/gen-coverage.mjs"

@@ -394,7 +394,8 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
       const tool = snap.tool
       const d = makeDraft(tool, snap.style, g.start, end, g.id)
       // ほぼクリックだけなら既定サイズで置く
-      if (tool !== 'request-card' && Math.hypot(end.x - g.start.x, end.y - g.start.y) < 4) {
+      // 依頼カードと連絡票は既定サイズを持つので潰さない(120x80 にされると帳票が読めない)
+      if (tool !== 'request-card' && tool !== 'inspection-slip' && Math.hypot(end.x - g.start.x, end.y - g.start.y) < 4) {
         if (tool === 'arrow' || tool === 'line') (d as { dx: number; dy: number }).dx = 120
         else {
           d.w = 120
@@ -415,6 +416,10 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
       void _b
       void _u
       const created = editor.createShape({ ...rest, id } as Parameters<typeof editor.createShape>[0])
+      // 連絡票は明細が無いと何も書けないので、空の 1 行を添えて作る
+      if (created.type === 'inspection-slip') {
+        editor.createShape({ ...defaultsFor('inspection-line'), slipId: created.id, order: 0, x: created.x + created.w + 16, y: created.y } as Parameters<typeof editor.createShape>[0])
+      }
       editor.select(created.id)
       editor.setTool('select')
     } else if (g.kind === 'marquee') {

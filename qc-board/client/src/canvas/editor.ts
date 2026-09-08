@@ -605,6 +605,8 @@ export class BoardEditor {
 
   duplicate(ids: string[]): string[] {
     const created: string[] = []
+    /** 元の id → 複製後の id。親子の参照を張り替えるのに使う */
+    const idMap = new Map<string, string>()
     for (const id of ids) {
       const s = this.snapshot.byId.get(id)
       if (!s) continue
@@ -612,8 +614,17 @@ export class BoardEditor {
       void _id
       void _z
       const c = this.createShape({ ...rest, x: s.x + 20, y: s.y + 20 })
+      idMap.set(id, c.id)
       created.push(c.id)
     }
+    // 明細行の親への参照を張り替える。親も一緒に複製した場合だけで、
+    // 親を含めずに行だけ複製したときは元の連絡票に属したままにする(孤児を作らない)。
+    // この経路は remapShapes を通らないので、ここで面倒を見る必要がある
+    const rebind = created
+      .map((cid) => this.snapshot.byId.get(cid))
+      .filter((s): s is Shape & { type: 'inspection-line'; slipId: string } => !!s && s.type === 'inspection-line' && idMap.has(s.slipId))
+      .map((s) => ({ id: s.id, patch: { slipId: idMap.get(s.slipId)! } as Partial<Shape> }))
+    if (rebind.length) this.updateShapes(rebind)
     return created
   }
 

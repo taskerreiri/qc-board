@@ -16,6 +16,7 @@ export type ToolId =
   | 'frame'
   | 'table'
   | 'request-card'
+  | 'inspection-slip'
   | 'comment'
   | 'laser'
 
