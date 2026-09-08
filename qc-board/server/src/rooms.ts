@@ -68,7 +68,7 @@ export class Room {
     readonly id: string,
     private readonly file: string,
     private readonly logFile: string,
-    private readonly nextNumber: () => Promise<string>,
+    private readonly nextNumber: (series?: string) => Promise<string>,
     private readonly onHistory: (entries: HistoryEntry[]) => void
   ) {
     this.awareness.setLocalState(null)
@@ -92,11 +92,18 @@ export class Room {
             if (change.action === 'add') {
               const m = this.shapes.get(shapeId)
               const json = (m?.toJSON() ?? {}) as Record<string, unknown>
+              this.rememberMeta(shapeId, json)
               entries.push({ ts, user, shapeId, shapeType: json['type'] as Shape['type'], action: 'create', fields: json, no: json['no'] as string | undefined })
             } else if (change.action === 'delete') {
-              const old = change.oldValue as Y.Map<unknown> | undefined
-              const json = (old && typeof old.toJSON === 'function' ? old.toJSON() : {}) as Record<string, unknown>
-              entries.push({ ts, user, shapeId, shapeType: json['type'] as Shape['type'], action: 'delete', fields: {}, no: json['no'] as string | undefined })
+              // Yjs は削除済みの Y.Map の中身を返さない(toJSON も get も空)。
+              // したがって change.oldValue からは何も読めず、identity は影の索引から取る。
+              const meta = this.meta.get(shapeId) ?? {}
+              this.meta.delete(shapeId)
+              const keep: Record<string, unknown> = {}
+              // 明細行は no を持たないので、親への参照を残さないと
+              // 「どの依頼票の行だったか」が監査ログから永久に失われる
+              for (const k of ['slipId', 'formType', 'memberNo'] as const) if (meta[k]) keep[k] = meta[k]
+              entries.push({ ts, user, shapeId, shapeType: meta['type'] as Shape['type'], action: 'delete', fields: keep, no: meta['no'] as string | undefined })
             }
           })
         } else if (ev.target instanceof Y.Map && ev.target.parent === this.shapes) {
@@ -109,6 +116,7 @@ export class Room {
             fields[key] = m.get(key)
           })
           if (Object.keys(fields).length === 0) continue
+          this.rememberMeta(shapeId, fields)
           entries.push({ ts, user, shapeId, shapeType: m.get('type') as Shape['type'], action: 'update', fields, no: m.get('no') as string | undefined })
         }
       }
@@ -134,6 +142,25 @@ export class Room {
     )
   }
 
+  /**
+   * 図形の identity を控えておく影の索引。
+   *
+   * Yjs は削除済みの Y.Map の中身を返さない(toJSON も get も空)ため、
+   * 削除イベントの時点では「何が消えたのか」を文書から読めない。
+   * 監査ログに最低限の手掛かりを残すために、ここへ控えておく。
+   */
+  private readonly meta = new Map<string, Record<string, unknown>>()
+  private static readonly META_KEYS = ['type', 'no', 'slipId', 'formType', 'memberNo'] as const
+
+  private rememberMeta(shapeId: string, src: Record<string, unknown>): void {
+    let m = this.meta.get(shapeId)
+    if (!m) {
+      m = {}
+      this.meta.set(shapeId, m)
+    }
+    for (const k of Room.META_KEYS) if (k in src && src[k] !== undefined) m[k] = src[k]
+  }
+
   async load(): Promise<void> {
     if (!existsSync(this.file)) return
     try {
@@ -141,6 +168,8 @@ export class Room {
     } catch (err) {
       console.error(`[room] load failed ${this.id}`, err)
     }
+    // 読み込みは origin 'load' なので observeDeep が早期 return する。索引はここで作る
+    this.shapes.forEach((m, id) => this.rememberMeta(id, m.toJSON() as Record<string, unknown>))
   }
 
   get shapes(): Y.Map<Y.Map<unknown>> {
@@ -166,12 +195,19 @@ export class Room {
     try {
       while (this.numberingRequested) {
         this.numberingRequested = false
-        const pending: string[] = []
+        // 採番対象は明示的な許可リストに限る。型判定を緩めると draw/text/image まで対象になり、
+        // set → doc update → assignNumbers 再入 の無限ループとカウンタ暴走になる。
+        // `!m.get('no')` の条件は必ず残すこと。
+        const pending: Array<{ id: string; series: string }> = []
         this.shapes.forEach((m, id) => {
-          if (m.get('type') === 'request-card' && !m.get('no')) pending.push(id)
+          if (m.get('no')) return
+          const type = m.get('type')
+          if (type === 'request-card') pending.push({ id, series: 'QC' })
+          // 検査連絡票は様式ごとに別系列(様式-4 なら QC4-2026-0001)
+          else if (type === 'inspection-slip') pending.push({ id, series: `QC${String(m.get('formType') ?? '4')}` })
         })
-        for (const id of pending) {
-          const no = await this.nextNumber()
+        for (const { id, series } of pending) {
+          const no = await this.nextNumber(series)
           const m = this.shapes.get(id)
           if (m && !m.get('no')) this.doc.transact(() => m.set('no', no), { server: true, user: 'system' } satisfies ServerOrigin)
         }
@@ -221,18 +257,46 @@ export class Room {
   /** 完了・取消のまま days 日以上経ったカードをアーカイブする。返り値は件数 */
   autoArchive(days: number): number {
     const limit = Date.now() - days * 86400_000
-    const targets: string[] = []
+    // 明細行の最終更新を親ごとに集める。明細だけ編集し続けても親の updatedAt は動かないため、
+    // これを見ないと「生きている依頼票」が経過日数超過とみなされて自動アーカイブされる
+    const lineTouched = new Map<string, number>()
+    const linesOf = new Map<string, string[]>()
     this.shapes.forEach((m, id) => {
-      if (m.get('type') !== 'request-card' || m.get('archived')) return
-      if (!CLOSED_STATUSES.includes(m.get('status') as never)) return
-      if (Number(m.get('updatedAt') ?? 0) < limit) targets.push(id)
+      if (m.get('type') !== 'inspection-line') return
+      const slipId = String(m.get('slipId') ?? '')
+      if (!slipId) return
+      const arr = linesOf.get(slipId)
+      arr ? arr.push(id) : linesOf.set(slipId, [id])
+      const t = Number(m.get('updatedAt') ?? 0)
+      if (t > (lineTouched.get(slipId) ?? 0)) lineTouched.set(slipId, t)
     })
-    if (targets.length) {
+
+    const cards: string[] = []
+    const slips: string[] = []
+    this.shapes.forEach((m, id) => {
+      const type = m.get('type')
+      if (type !== 'request-card' && type !== 'inspection-slip') return
+      if (m.get('archived')) return
+      if (!CLOSED_STATUSES.includes(m.get('status') as never)) return
+      const touched = Math.max(Number(m.get('updatedAt') ?? 0), lineTouched.get(id) ?? 0)
+      if (touched >= limit) return
+      type === 'request-card' ? cards.push(id) : slips.push(id)
+    })
+
+    if (cards.length || slips.length) {
       this.doc.transact(() => {
-        for (const id of targets) this.shapes.get(id)?.set('archived', true)
+        for (const id of cards) this.shapes.get(id)?.set('archived', true)
+        for (const id of slips) {
+          this.shapes.get(id)?.set('archived', true)
+          // 明細行も一緒に外す。line は status を持たず CLOSED_STATUSES に引っかからないので、
+          // 親だけ外すと明細が孤児として盤面に残る
+          for (const lid of linesOf.get(id) ?? []) this.shapes.get(lid)?.set('archived', true)
+        }
       }, { server: true, user: 'system' } satisfies ServerOrigin)
     }
-    return targets.length
+    // 返り値は依頼票・依頼カードの件数だけ。明細行は数えない
+    // (/api/admin/archive がこの数をそのまま返し、E2E が完全一致で見ている)
+    return cards.length + slips.length
   }
 
   // ---- 版(スナップショット): 名前を付けて保存し、後で復元できる ----------------
@@ -455,7 +519,7 @@ export class RoomManager {
       id,
       join(this.dir, `${id}.yjs`),
       join(this.dir, `${id}.log.jsonl`),
-      () => this.nextNumber(),
+      (series) => this.nextNumber(series),
       (entries) => this.onHistory?.(id, entries, room)
     )
     await room.load()
@@ -493,13 +557,24 @@ export class RoomManager {
   }
 
   /** 受付番号 QC-YYYY-NNNN を年ごとに連番で採番(直列化してファイルに書き込む) */
-  nextNumber(): Promise<string> {
+  /**
+   * 受付番号を採番する。系列ごとに独立した連番を持つ。
+   *
+   * 依頼カード(series='QC')と検査連絡票(series='QC4')で連番を共有すると
+   * 「QC-2026-0007 の次が 0009」が普通に起きるため分けている。
+   *
+   * counter.json の形は `{ '2026': 12, 'QC4:2026': 3 }`。
+   * 既定系列だけ年をそのままキーにするのは、既存環境のファイルを読み替えずに使うため
+   * (キーを作り替えると連番が 1 に巻き戻り、重複番号が出る)。
+   */
+  nextNumber(series = 'QC'): Promise<string> {
     const p = this.counterQueue.then(async () => {
       const year = String(new Date().getFullYear())
-      const n = (this.counter[year] ?? 0) + 1
-      this.counter[year] = n
+      const key = series === 'QC' ? year : `${series}:${year}`
+      const n = (this.counter[key] ?? 0) + 1
+      this.counter[key] = n
       await writeFile(this.counterPath(), JSON.stringify(this.counter))
-      return `QC-${year}-${String(n).padStart(4, '0')}`
+      return `${series}-${year}-${String(n).padStart(4, '0')}`
     })
     this.counterQueue = p.catch(() => undefined)
     return p

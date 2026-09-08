@@ -3,7 +3,8 @@ import type Konva from 'konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
 import { Arrow, Ellipse, Group, Image as KImage, Line, Rect, Text } from 'react-konva'
 import { getStroke } from 'perfect-freehand'
-import { dashArray, type DrawShape, type EllipseShape, type FrameShape, type ImageShape, type NoteShape, type RectShape, type RequestCardShape, type Shape, type TableShape, type TextShape } from '@shared/shapes'
+import { dashArray, type DrawShape, type EllipseShape, type FrameShape, type ImageShape, type InspectionLineShape, type InspectionSlipShape, type NoteShape, type RectShape, type RequestCardShape, type Shape, type TableShape, type TextShape } from '@shared/shapes'
+import { defectCount, defectScore, FORM_LABELS } from '@shared/inspection'
 import { useImage } from '../useImage'
 
 export interface ShapeHandlers {
@@ -143,6 +144,20 @@ export function ShapeView({ shape, draft, draggable, handlers }: ShapeViewProps)
       return (
         <Group {...common}>
           <CardView shape={shape} />
+          <LockBadge shape={shape} />
+        </Group>
+      )
+    case 'inspection-slip':
+      return (
+        <Group {...common}>
+          <SlipView shape={shape} />
+          <LockBadge shape={shape} />
+        </Group>
+      )
+    case 'inspection-line':
+      return (
+        <Group {...common}>
+          <LineView shape={shape} />
           <LockBadge shape={shape} />
         </Group>
       )
@@ -384,6 +399,76 @@ function CardView({ shape: s }: { shape: RequestCardShape }): JSX.Element {
       <Text text={s.qty || '-'} x={160} y={rowY[2]} width={w - 170} fontSize={12} fontFamily={FONT} fill="#514f47" ellipsis wrap="none" />
       <Text text={s.requester || '(依頼者未設定)'} x={10} y={h - 20} width={w / 2} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
       <Text text={s.requestedAt} x={w / 2} y={h - 20} width={w / 2 - 10} align="right" fontSize={10} fontFamily={FONT} fill="#6f6d64" />
+    </>
+  )
+}
+
+/**
+ * 検査連絡票のヘッダ。CardView と同じ絶対座標直書きの流儀に揃えている
+ * (レイアウトエンジンが無いので、LockBadge の右上基準や当たり判定と噛み合わせるため)。
+ * 明細表の描画はステップ 8 で足す。
+ */
+function SlipView({ shape: s }: { shape: InspectionSlipShape }): JSX.Element {
+  const w = s.w
+  const h = s.h
+  const badge = STATUS_BG[s.status] ?? '#e5e7eb'
+  const cancelled = s.status === '取消'
+  const head = s.no || '(受付番号 未採番)'
+  const when = [s.desiredDate, s.desiredTime].filter(Boolean).join(' ')
+  return (
+    <>
+      <Rect
+        width={w}
+        height={h}
+        fill={cancelled ? '#f3f1ea' : '#fbfaf6'}
+        stroke={cancelled ? '#d6d3c6' : '#b9b5a6'}
+        strokeWidth={1}
+        cornerRadius={4}
+        shadowColor="rgba(20,20,19,.10)"
+        shadowBlur={8}
+        shadowOffsetY={2}
+        opacity={cancelled ? 0.7 : 1}
+      />
+      {/* 帳票らしく見出し帯を敷く */}
+      <Rect x={0} y={0} width={w} height={30} fill="#efece2" cornerRadius={[4, 4, 0, 0]} />
+      <Line points={[0, 30, w, 30]} stroke="#b9b5a6" strokeWidth={1} />
+      <Text text={`様式-${s.formType}　${FORM_LABELS[s.formType]}`} x={10} y={9} width={w - 96} fontSize={12} fontStyle="bold" fontFamily={DISPLAY} fill="#141413" ellipsis wrap="none" />
+      <Rect x={w - 84} y={7} width={74} height={16} fill={badge} cornerRadius={8} />
+      <Text text={s.status} x={w - 84} y={10} width={74} align="center" fontSize={10} fontFamily={FONT} fill="#3f3d37" />
+      <Text text={head} x={10} y={38} width={w - 20} fontSize={13} fontStyle="bold" fontFamily={DISPLAY} fill="#141413" ellipsis wrap="none" />
+      <Text text={s.projectName || '(工事名 未入力)'} x={10} y={58} width={w - 20} fontSize={11} fontFamily={FONT} fill="#3f3d37" ellipsis wrap="none" />
+      <Text text={[s.structure, s.block].filter(Boolean).join(' / ')} x={10} y={76} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
+      <Text text={when ? `希望 ${when}` : ''} x={10} y={94} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
+      <Text text={s.place} x={10} y={112} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
+      <Text text={s.reqTeam || s.reqBy ? `依頼元 ${[s.reqTeam, s.reqBy].filter(Boolean).join(' ')}` : ''} x={10} y={h - 20} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
+    </>
+  )
+}
+
+/** 明細行(B モードで単独カードとして描くときの見た目) */
+function LineView({ shape: s }: { shape: InspectionLineShape }): JSX.Element {
+  const w = s.w
+  const h = s.h
+  const score = defectScore(s)
+  const n = defectCount(s)
+  const ng = s.judgment === '不適合'
+  return (
+    <>
+      <Rect
+        width={w}
+        height={h}
+        fill={s.voided ? '#f3f1ea' : '#ffffff'}
+        stroke={ng ? '#b5462b' : s.voided ? '#d6d3c6' : '#cdc9ba'}
+        strokeWidth={ng ? 2 : 1}
+        cornerRadius={4}
+        opacity={s.voided ? 0.7 : 1}
+      />
+      <Text text={s.kind} x={10} y={9} width={40} fontSize={10} fontFamily={FONT} fill="#6f6d64" />
+      <Text text={s.memberNo || '(部材番号 未入力)'} x={52} y={7} width={w - 120} fontSize={12} fontStyle="bold" fontFamily={DISPLAY} fill="#141413" ellipsis wrap="none" />
+      <Text text={s.judgment} x={w - 66} y={8} width={56} align="right" fontSize={11} fontFamily={FONT} fill={ng ? '#b5462b' : '#6f6d64'} />
+      <Text text={s.inspectedLength ? `検査長 ${s.inspectedLength} m` : ''} x={10} y={30} width={w - 20} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
+      <Text text={n ? `欠陥 ${n} 件　合計 ${score}` : '欠陥なし'} x={10} y={48} width={w - 20} fontSize={10} fontFamily={FONT} fill={n ? '#b5462b' : '#6f6d64'} ellipsis wrap="none" />
+      <Text text={s.corrected ? `是正済 ${s.correctedAt}` : ''} x={10} y={h - 20} width={w - 20} fontSize={10} fontFamily={FONT} fill="#5f7a45" ellipsis wrap="none" />
     </>
   )
 }

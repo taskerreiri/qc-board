@@ -6,7 +6,8 @@ import { useEditorSnapshot } from './hooks'
 
 const W = 180
 const H = 120
-const COLOR: Record<string, string> = { 'request-card': '#d97757', image: '#6a9bcc', frame: '#b0aea5', note: '#e2c66a', draw: '#141413', text: '#6f6d64', rect: '#5f7a45', ellipse: '#5f7a45', arrow: '#141413' }
+// Record<string,string> なので型では守られない。未登録の型は無言で直前の色になる
+const COLOR: Record<string, string> = { 'request-card': '#d97757', 'inspection-slip': '#b5462b', 'inspection-line': '#c98a6a', image: '#6a9bcc', frame: '#b0aea5', note: '#e2c66a', draw: '#141413', text: '#6f6d64', rect: '#5f7a45', ellipse: '#5f7a45', arrow: '#141413' }
 
 /** ミニマップ: 現在のページ全体と表示範囲。クリック・ドラッグで移動 */
 export function Minimap({ editor }: { editor: BoardEditor }): JSX.Element | null {

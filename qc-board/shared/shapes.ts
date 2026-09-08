@@ -2,6 +2,8 @@
  * ボード上の図形データの定義。クライアント(描画)とサーバー(同期・kintone)の両方から参照する。
  * Yjs の `shapes` マップに shapeId → Y.Map(この形の平坦なオブジェクト)で保持する。
  */
+import type { FormType, Judgment, LineKind } from './inspection'
+
 export const REQUEST_STATUSES = ['未受付', '受付', '検査中', '保留', '差戻し', '完了', '取消'] as const
 export type RequestStatus = (typeof REQUEST_STATUSES)[number]
 /** 終了扱いの状態(アーカイブ対象) */
@@ -41,6 +43,8 @@ export type ShapeType =
   | 'frame'
   | 'table'
   | 'request-card'
+  | 'inspection-slip'
+  | 'inspection-line'
 
 export interface ShapeBase {
   id: string
@@ -204,6 +208,114 @@ export interface RequestCardShape extends ShapeBase {
   kintoneRecordId: string
 }
 
+/**
+ * 検査連絡票のヘッダ(工程内検査様式)。明細行は別図形 InspectionLineShape が slipId で指す。
+ *
+ * 明細を入れ子(Y.Map / Y.Array)にしない理由:
+ *  - 監査ログは shapes 直下のイベントしか拾わない(server/src/rooms.ts の observeDeep)ため、
+ *    入れ子にすると行の変更がログから消える
+ *  - 項目ごとの同時編集を CRDT の粒度で正しく解決したい
+ * 詳細は docs/inspection-forms.md §8。
+ *
+ * 安全情報は s_* の平坦な文字列欄として持つ(オブジェクト 1 個にまとめない)。
+ * 差分判定(client/src/canvas/editor.ts の updateShapes)が配列しか深く比較しないため、
+ * プレーンオブジェクトにすると値が変わっていなくても毎回書き込まれ、履歴が汚れる。
+ */
+export interface InspectionSlipShape extends ShapeBase {
+  type: 'inspection-slip'
+  /** 様式番号。当面 '4'(外観検査)のみ実装 */
+  formType: FormType
+  /** 受付番号(サーバーが採番)。request-card とは別系列 */
+  no: string
+  /** 依頼日 YYYY-MM-DD */
+  requestedAt: string
+  projectName: string
+  structure: string
+  block: string
+  /** 希望検査日 YYYY-MM-DD。紙は月日だけなので依頼日の年を補う */
+  desiredDate: string
+  /** 希望検査時刻 HH:mm。日付と分けるのは normalizeDate が時刻を無言で切り捨てるため */
+  desiredTime: string
+  place: string
+  /** 安全確認項目。'' は未記入 */
+  s_scaffold: string
+  s_lap: string
+  s_light: string
+  s_around: string
+  s_fall: string
+  s_changed: string
+  s_sheet: string
+  /** 点検時のコメント等 */
+  safetyNote: string
+  /** 確認: 技術担当 */
+  techBy: string
+  /** 依頼元 */
+  reqTeam: string
+  reqBy: string
+  reqWitness: string
+  /** 検査実施日 YYYY-MM-DD */
+  inspectedAt: string
+  /** 品質保証担当 */
+  qaManager: string
+  qaBy: string
+  qaInspector: string
+  /** 進行状態。判定(適合/不適合)とは別軸で、既存の RequestStatus を流用する */
+  status: RequestStatus
+  /** ボードから外した(記録には残る) */
+  archived: boolean
+}
+
+/**
+ * 検査連絡票の明細行(部材ごと)。slipId で親のヘッダを指す。
+ *
+ * x/y は **B モード(明細 1 行 = カード 1 枚)専用のレイアウト値**。
+ * A モード(紙に忠実)ではヘッダの中に表として描くため x/y を参照しない。
+ * A モードでヘッダをドラッグしても子の x/y は書き換えない(B モード利用者の配置を壊さないため)。
+ *
+ * 欠陥は d_* の平坦な number 欄として持つ。1 つのオブジェクトにまとめると
+ * Y.Map のキー単位 last-writer-wins により、2 人が別コードを同時入力したとき片方が丸ごと消える。
+ */
+export interface InspectionLineShape extends ShapeBase {
+  type: 'inspection-line'
+  /** 親の InspectionSlipShape の id */
+  slipId: string
+  /** A モードで表に並べる順。z(重なり順)とは別に持つ */
+  order: number
+  kind: LineKind
+  /** 部材番号 */
+  memberNo: string
+  /** 溶接完了日 YYYY-MM-DD */
+  weldFinishedAt: string
+  /** 検査実施長(m)。自由入力(単位や範囲の書き方が現場で揺れるため文字列) */
+  inspectedLength: string
+  /** 欠陥の個数。重みは shared/inspection.ts の DEFECT_CODES_F4 が持つ */
+  d_CR: number
+  d_MISS: number
+  d_UC: number
+  d_SIZE: number
+  d_OL: number
+  d_BEAD: number
+  d_BH: number
+  d_AS: number
+  d_SP: number
+  d_SL: number
+  d_KIZU: number
+  d_OG: number
+  d_ETC: number
+  judgment: Judgment
+  /** 不適合箇所是正処置結果のレ印 */
+  corrected: boolean
+  /** 是正処置の日付 YYYY-MM-DD */
+  correctedAt: string
+  /** 是正処置の記入者(様式-4 は実行管理担当。押印 3 系統とは別の担当) */
+  correctedBy: string
+  remark: string
+  /** 取消(物理削除しない。監査のため) */
+  voided: boolean
+  /** ボードから外した。親の依頼票がアーカイブされると一緒に外れる */
+  archived: boolean
+}
+
 export type Shape =
   | DrawShape
   | TextShape
@@ -215,9 +327,17 @@ export type Shape =
   | FrameShape
   | TableShape
   | RequestCardShape
+  | InspectionSlipShape
+  | InspectionLineShape
 
 export const CARD_W = 220
 export const CARD_H = 148
+/** 検査連絡票のヘッダ。紙が A4 横なので依頼カードより横長にする */
+export const SLIP_W = 360
+export const SLIP_H = 200
+/** 明細行(B モードで単独カードとして描くときの寸法) */
+export const LINE_W = 300
+export const LINE_H = 96
 
 /** ペン・図形の色(落ち着いた暖色系のパレット) */
 export const DEFAULT_COLOR = '#141413'
@@ -292,6 +412,73 @@ export function defaultsFor(type: ShapeType): ShapeDefaults {
         archived: false,
         linkedShapeIds: [],
         kintoneRecordId: ''
+      }
+    case 'inspection-slip':
+      return {
+        ...base,
+        type,
+        w: SLIP_W,
+        h: SLIP_H,
+        formType: '4',
+        no: '',
+        requestedAt: '',
+        projectName: '',
+        structure: '',
+        block: '',
+        desiredDate: '',
+        desiredTime: '',
+        place: '',
+        s_scaffold: '',
+        s_lap: '',
+        s_light: '',
+        s_around: '',
+        s_fall: '',
+        s_changed: '',
+        s_sheet: '',
+        safetyNote: '',
+        techBy: '',
+        reqTeam: '',
+        reqBy: '',
+        reqWitness: '',
+        inspectedAt: '',
+        qaManager: '',
+        qaBy: '',
+        qaInspector: '',
+        status: '未受付',
+        archived: false
+      }
+    case 'inspection-line':
+      return {
+        ...base,
+        type,
+        w: LINE_W,
+        h: LINE_H,
+        slipId: '',
+        order: 0,
+        kind: '初検',
+        memberNo: '',
+        weldFinishedAt: '',
+        inspectedLength: '',
+        d_CR: 0,
+        d_MISS: 0,
+        d_UC: 0,
+        d_SIZE: 0,
+        d_OL: 0,
+        d_BEAD: 0,
+        d_BH: 0,
+        d_AS: 0,
+        d_SP: 0,
+        d_SL: 0,
+        d_KIZU: 0,
+        d_OG: 0,
+        d_ETC: 0,
+        judgment: '未判定',
+        corrected: false,
+        correctedAt: '',
+        correctedBy: '',
+        remark: '',
+        voided: false,
+        archived: false
       }
   }
 }
@@ -393,6 +580,11 @@ export function shapeTexts(s: Shape): string[] {
       return [s.name]
     case 'request-card':
       return [s.no, s.title, s.dept, s.partNo, s.lot, s.requester, s.note, s.assignee]
+    // ここは default があるため型で守られない。追加を忘れると Ctrl+F 検索から無言で漏れる
+    case 'inspection-slip':
+      return [s.no, s.projectName, s.structure, s.block, s.place, s.reqTeam, s.reqBy]
+    case 'inspection-line':
+      return [s.memberNo, s.remark]
     default:
       return []
   }

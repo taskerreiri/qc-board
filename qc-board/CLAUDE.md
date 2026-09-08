@@ -54,7 +54,8 @@ shared/shapes.ts      図形定義・状態遷移ルール・CSV/kintone 変換(
 standalone/qc-board.html   バニラ JS の単一ファイル版(デモ用。本体とは別実装)
 deploy/               Dockerfile 用 Compose・Caddyfile・CloudFormation
 docs/                 concept.md(構想と決定事項)/ deploy.md(社内LAN)/ aws.md(AWS)/
-                      security.md(セキュリティ設計・審査提出用)/ functional-coverage.md(機能一覧・自動生成)
+                      security.md(セキュリティ設計・審査提出用)/ functional-coverage.md(機能一覧・自動生成)/
+                      inspection-forms.md(紙帳票6様式の仕様。カード項目の根拠)
 ```
 
 ## 設計上、壊してはいけない前提
@@ -85,7 +86,9 @@ docs/                 concept.md(構想と決定事項)/ deploy.md(社内LAN)/ a
 
 これらは推測で埋めず、必要になったら確認する。
 
-1. **紙の依頼票の実際の項目**。現在のカード項目(件名・部門・品番・ロット・数量・依頼者・納期・優先度・備考)は仮。実物に合わせる必要がある
+1. ~~**紙の依頼票の実際の項目**~~ → **現物を入手し `docs/inspection-forms.md` に起こした(2026-09-07)**。
+   紙は 1 枚ではなく**6 様式のセット**で、**1 依頼票 = 共通ヘッダ + 明細 N 行**の 2 階層。
+   現在のカード項目は実物と一致しないため全面的な置き換えが要る。残る論点は同ファイル §8
 2. **状態遷移の権限**。誰がどの状態へ変えられるか(例: 完了は品質管理室だけ)。今は役割で制限していない
 3. **通知の届け先**。Teams / Slack のどちらか、どの事象で送るか。Webhook URL は未取得
 4. **kintone の実環境**。アプリ ID・フィールドコード・API トークン(今はモック)
