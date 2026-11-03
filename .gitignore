@@ -1,3 +1,6 @@
 node_modules/
 .DS_Store
 *.log
+
+# axe-core の記録（docs/ui-guide/test/verify.mjs）
+docs/ui-guide/test/axe-out/

@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+import { runAxe } from './axe.mjs';
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/opt/pw-browsers/chromium' }).catch(() => chromium.launch());
 const url = f => 'file://' + path.join(dir, f);
 const results = []; const ok = (name, pass, detail = '') => results.push({ name, pass, detail });
@@ -320,6 +321,15 @@ const drag = async (p, sel, dx, dy) => { const el = await p.$(sel); await el.scr
   ok('単一ファイル版: TUTORIAL.md も収録され、教材から開ける',
     (await p.textContent('#ug-path')).includes('TUTORIAL.md') &&
     (await f().locator('#t').textContent()).includes('8ステップ'));
+  await p.close(); }
+
+{ // アクセシビリティ（axe-core・記録モード）: 教材 10 章（A1〜A7）のページ自身を自動検査し、結果を test/axe-out/10-accessibility.json に残す。
+  // 既定では落とさない（基準線を取ってから閾値を人が決める）。AXE_STRICT=1 のときだけ serious 以上の違反で落ちる。
+  // 教材の A2（アクセシブルネーム・role）は label / button-name / link-name / aria-* の rule、A3（コントラスト比）は color-contrast の rule に対応する。
+  const p = await browser.newPage({ viewport: { width: 1200, height: 900 } });
+  await p.goto(url('10-accessibility.html')); await p.waitForTimeout(400);
+  const r = await runAxe(p, '10-accessibility');
+  ok('10 アクセシビリティ: axe-core（' + r.detail + '）', !r.failed, r.detail);
   await p.close(); }
 
 await browser.close();

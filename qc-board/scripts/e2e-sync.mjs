@@ -5,6 +5,7 @@ import { mkdtempSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
+import { runAxe } from './axe.mjs'
 
 const PORT = 3123
 const BASE = `http://localhost:${PORT}`
@@ -110,6 +111,13 @@ try {
 
   const a = await open('山田', 'pw-yamada')
   const b = await open('佐藤', 'pw-sato')
+
+  // アクセシビリティ(axe-core・記録モード): ログイン直後のボード画面を 1 回だけ検査し、結果を SHOT_DIR の axe-board.json に残す(CI では成果物に上がる)。
+  // 既定では落とさない(基準線を取ってから閾値を人が決める)。AXE_STRICT=1 のときだけ serious 以上の違反で落ちる
+  {
+    const r = await runAxe(a, 'board', shotDir)
+    ok(`ボード画面の axe-core(${r.detail})`, !r.failed)
+  }
 
   // A が依頼カードを置く → B に届く
   await a.evaluate(() => {
