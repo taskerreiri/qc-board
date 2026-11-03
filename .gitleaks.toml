@@ -1,0 +1,24 @@
+# gitleaks の設定（コミット前検査 .githooks/pre-commit と、全履歴スキャン gitleaks git . の両方が読む）
+# 書式は gitleaks v8.21 以降の [[allowlists]]（確認した版: v8.30.1）。既定ルールを継承し、誤検出だけを allowlist に足す。
+# 原則: 値を allowlist に書かない。ファイル単位（paths）か形（regexes）で、理由をコメントに残す。
+title = "kensa-shinnsei"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "既定の除外に加え、ロックファイルと最小化 JS は長いハッシュが api key に見えるので除外"
+paths = [
+  '''(?:^|/)package-lock\.json$''',
+  '''(?:^|/)uv\.lock$''',
+  '''\.min\.js$''',
+  '''(?:^|/)\.gitleaks\.toml$''',
+]
+
+[[allowlists]]
+description = "ui-kit / qc-board のテストと fixture（ダミーのみ）"
+paths = [
+  '''(?:^|/)ui-kit/test/''',
+  '''(?:^|/)qc-board/.*/test/fixtures/''',
+  '''(?:^|/)qc-board/.*\.test\.ts$''',
+]

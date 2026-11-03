@@ -34,3 +34,7 @@ npm run test:docs   # 教材ページの読み込み・リンク・主要操作�
 
 npm run check:ime -- ../mission-bridge/src   # 別プロジェクトの IME 誤処理を検査（読み取りのみ）
 ```
+
+## コミット前の秘密情報検査（gitleaks）
+
+コミット前に [gitleaks](https://github.com/gitleaks/gitleaks) でステージした差分に API キー・トークンが混じっていないかを検査する hook を `.githooks/pre-commit` に置いている（設定と誤検出の allowlist は `.gitleaks.toml`）。有効にするのはこのクローンで1回だけ: `git config --local core.hooksPath .githooks`。gitleaks は `scoop install gitleaks` か公式 Releases の Windows バイナリを PATH に置く。無い端末では hook は警告だけ出して通す。止められたときは値を環境変数や git 管理外のファイルへ移し、ダミーなら `.gitleaks.toml` に理由つきで allowlist を足す（値そのものは書かない）。全履歴の点検は `gitleaks git --no-banner --redact .`。

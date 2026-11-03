@@ -1,0 +1,14 @@
+#!/bin/sh
+# コミット前の秘密情報検査（gitleaks）。ステージした差分だけを見る。
+# gitleaks が PATH に無い端末では警告だけ出して通す（導入前の端末で commit が止まらないように）。
+# 有効化はこのクローンで1回: git config --local core.hooksPath .githooks
+# 設定（allowlist）はリポ直下の .gitleaks.toml。誤検出は値ではなくファイル単位・正規表現で allowlist に足す。
+if command -v gitleaks >/dev/null 2>&1; then
+  if ! gitleaks protect --staged --no-banner --redact; then
+    echo "[pre-commit] gitleaks が秘密情報らしき文字列を見つけたのでコミットを止めました。" >&2
+    echo "[pre-commit] 値を外す（環境変数・.env へ）か、ダミーなら .gitleaks.toml の allowlist に理由つきで足してください。" >&2
+    exit 1
+  fi
+else
+  echo "[pre-commit] 警告: gitleaks が PATH にありません。秘密情報の検査を飛ばしました（導入: https://github.com/gitleaks/gitleaks/releases）。" >&2
+fi
