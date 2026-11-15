@@ -4,9 +4,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import { canWrite, type Auth } from './auth'
 import { checkHost, checkOrigin } from './origin'
 import type { RoomManager } from './rooms'
-
-/** セッションが終わった(ログアウト・期限切れ・失効)ときの切断コード。画面はこれを見たらログインへ戻す */
-export const WS_SESSION_ENDED = 4001
+import { WS_SESSION_ENDED } from '../../shared/vocab'
 
 /** upgrade を断る。応答の 1 行を返してから切る(ブラウザの開発者ツールに 403 と出る) */
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {

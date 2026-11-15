@@ -1,5 +1,6 @@
-import { PRIORITIES, RESULTS, normalizeDate, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
-import type { Column } from './sheetColumns'
+import { PRIORITIES, PROTECTED_CARD_FIELDS, normalizeDate, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
+import { INSP_METHODS } from '@shared/vocab'
+import { WRITABLE_KINDS, type Column } from './sheetColumns'
 
 export interface CellPos {
   r: number
@@ -55,22 +56,17 @@ export function parseTsv(text: string): string[][] {
 
 /**
  * 貼り付けた値を列の種類に合わせて検証し、カードへの patch にする。
- * 受け付けない値(読み取り専用列・状態の列、未知の優先度など)は null を返して飛ばす
+ * 書けない列(読むだけの種類、または守る欄)と、受け付けない値(未知の優先度・検査方法、読めない日付)は null を返して飛ばす
  */
-export function coerceCell(col: Column, raw: string, judge: { by: string; at: string }): Partial<RequestCardShape> | null {
+export function coerceCell(col: Column, raw: string): Partial<RequestCardShape> | null {
+  // 種類の表が間違っていても、守る欄は書かない(サーバーに戻されるだけで、書けたように見えるのを避ける)
+  if (!WRITABLE_KINDS.includes(col.kind) || (PROTECTED_CARD_FIELDS as readonly string[]).includes(col.key)) return null
   const v = raw.trim()
   switch (col.kind) {
-    case 'readonly':
-    case 'select':
-      // 状態は貼り付けでは変えられない(ボードでは動かせない)
-      return null
     case 'priority':
       return PRIORITIES.includes(v as Priority) ? { priority: v as Priority } : null
-    case 'result': {
-      const rs = RESULTS.find((x) => x === v)
-      if (!rs) return null
-      return rs === '未判定' ? { result: rs, judgedBy: '', judgedAt: '' } : { result: rs, judgedBy: judge.by, judgedAt: judge.at }
-    }
+    case 'method':
+      return v === '' || (INSP_METHODS as readonly string[]).includes(v) ? ({ [col.key]: v } as Partial<RequestCardShape>) : null
     case 'date': {
       if (v === '') return { [col.key]: '' } as Partial<RequestCardShape>
       const d = normalizeDate(v)
@@ -81,28 +77,31 @@ export function coerceCell(col: Column, raw: string, judge: { by: string; at: st
   }
 }
 
+export interface PasteResult {
+  patches: Array<{ id: string; patch: Partial<RequestCardShape> }>
+  /** 書けないので飛ばしたセルの数(読むだけの列・守る欄・受け付けない値)。貼る範囲の外にはみ出した分は数えない */
+  skipped: number
+}
+
 /**
- * 貼り付けを適用する patch の一覧を作る。
+ * 貼り付けを適用する patch の一覧と、飛ばしたセルの数を作る。
  * - 1 値だけ貼ると、選択範囲全体をその値で埋める(Excel と同じ)
  * - 複数値は start を左上として並べ、行・列が足りない分は捨てる
  */
-export function pastePatches(
-  grid: string[][],
-  start: CellPos,
-  rect: RangeRect | null,
-  rows: RequestCardShape[],
-  cols: Column[],
-  judge: { by: string; at: string }
-): Array<{ id: string; patch: Partial<RequestCardShape> }> {
+export function pastePatches(grid: string[][], start: CellPos, rect: RangeRect | null, rows: RequestCardShape[], cols: Column[]): PasteResult {
   const single = grid.length === 1 && grid[0]!.length === 1
   const fill = single && isMulti(rect) ? rect : null
   const out = new Map<string, Partial<RequestCardShape>>()
+  let skipped = 0
   const put = (r: number, c: number, raw: string) => {
     const card = rows[r]
     const col = cols[c]
     if (!card || !col) return
-    const patch = coerceCell(col, raw, judge)
-    if (!patch) return
+    const patch = coerceCell(col, raw)
+    if (!patch) {
+      skipped++
+      return
+    }
     out.set(card.id, { ...(out.get(card.id) ?? {}), ...patch })
   }
   if (fill) {
@@ -110,5 +109,5 @@ export function pastePatches(
   } else {
     grid.forEach((line, i) => line.forEach((raw, j) => put(start.r + i, start.c + j, raw)))
   }
-  return [...out.entries()].map(([id, patch]) => ({ id, patch }))
+  return { patches: [...out.entries()].map(([id, patch]) => ({ id, patch })), skipped }
 }

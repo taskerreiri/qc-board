@@ -1,7 +1,7 @@
 /**
  * 画面でリンクにしてよい URL の判定。クライアントとサーバーの両方から参照するため、node:crypto などに触れない。
  */
-import { DESK_URL_SCHEMES } from './vocab'
+import { DESK_URL_SCHEMES, LINK_SCHEMES } from './vocab'
 
 /** scheme が allowed に当たる scheme://… の絶対 URL だけを返す(前後の空白は落とす)。それ以外は null */
 function hrefWithin(raw: string, allowed: readonly string[]): string | null {
@@ -22,5 +22,5 @@ export function deskHref(deskUrl: string): string | null {
 
 /** gembase の画面など、ボードが組み立てる URL をリンクにしてよいときだけ返す。http・https の絶対 URL 以外は null(机の scheme の決めとは独立) */
 export function webHref(url: string): string | null {
-  return hrefWithin(url, ['http:', 'https:'])
+  return hrefWithin(url, LINK_SCHEMES)
 }

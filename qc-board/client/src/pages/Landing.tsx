@@ -6,6 +6,8 @@ import { getUserName, setUserName } from '../user'
 
 export function Landing(): JSX.Element {
   const [user, setUser] = useState<Me | null>(null)
+  // 今のログインを確かめ終えるまでは、ログインの欄もボードの一覧も出さない(入っている人にログインの欄が一瞬出るのを避ける)
+  const [checked, setChecked] = useState(false)
   const [name, setName] = useState(getUserName)
   const [password, setPassword] = useState('')
   const [rooms, setRooms] = useState<RoomMeta[]>([])
@@ -19,6 +21,7 @@ export function Landing(): JSX.Element {
         if (u) setName(u.name)
       })
       .catch(() => undefined)
+      .finally(() => setChecked(true))
   }, [])
 
   useEffect(() => {
@@ -66,10 +69,12 @@ export function Landing(): JSX.Element {
     <div className="landing">
       <div className="landing__card">
         <h1>QC Board</h1>
-        <p className="landing__lead">検査依頼ボード。{user ? 'ボードを選んでください。' : 'gembase と同じユーザー名とパスワードでログインしてください。'}</p>
+        <p className="landing__lead">{!checked ? '' : user ? 'ボードを選んでください。' : 'gembase と同じアカウントでログインします'}</p>
         {error && <p className="error">{error}</p>}
 
-        {!user ? (
+        {!checked ? (
+          <p className="muted">確認しています…</p>
+        ) : !user ? (
           <form
             className="stack"
             onSubmit={(e) => {

@@ -25,6 +25,12 @@ export type SyncState = (typeof SYNC_STATES)[number]
 /** カードの deskUrl を画面でリンクにしてよい scheme(URL.protocol の形)。机の計画が別の形を決めたらここに足す */
 export const DESK_URL_SCHEMES: readonly string[] = ['http:', 'https:']
 
+/** gembase の画面など、ボードが組み立てる URL を画面でリンクにしてよい scheme。机の URL の scheme(DESK_URL_SCHEMES)とは別に決める */
+export const LINK_SCHEMES: readonly string[] = ['http:', 'https:']
+
+/** セッションが終わった(ログアウト・期限切れ・失効)ときにサーバーが WebSocket を閉じるコード。画面はこれを見たらログインへ戻す */
+export const WS_SESSION_ENDED = 4001
+
 /**
  * ボードから動かせる受付の操作(確定・差戻し・取消)と、その操作ができる今の受付の状態。
  * 依頼の状態(割当・配布・実施…)と、仕分け後の受付はボードでは動かさない(朝の画面の仕事)

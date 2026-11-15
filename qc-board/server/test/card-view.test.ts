@@ -2,9 +2,20 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { cardParamRequested, intakeActions, parseCardParam, pollCardNumber, recordHref, syncBadge, syncNote, type PollClock } from '../../client/src/cardView'
+import {
+  cardParamRequested,
+  intakeActions,
+  isFatalPollError,
+  isSyncStuck,
+  parseCardParam,
+  pollCardNumber,
+  recordHref,
+  syncBadge,
+  syncNote,
+  type PollClock
+} from '../../client/src/cardView'
 import { deskHref, webHref } from '../../shared/links'
-import { DISPLAY_STATES, type SyncState } from '../../shared/vocab'
+import { DISPLAY_STATES, LINK_SCHEMES, WS_SESSION_ENDED, type SyncState } from '../../shared/vocab'
 
 const sync = (syncState: SyncState, syncError = '') => ({ syncState, syncError })
 
@@ -266,4 +277,111 @@ test('pollCardNumber: 一時的な失敗は続け、401・404 は止めて onErr
     assert.equal(b.log.errors, 1, String(status))
     assert.equal(b.clock.pending(), 0, `${status} は読み続けない`)
   }
+})
+
+// ---- 読み取りを止める条件 -------------------------------------------------------
+test('isFatalPollError: 401・403・404 だけ。通信の失敗・5xx・形の違う値は続ける', () => {
+  for (const status of [401, 403, 404]) assert.equal(isFatalPollError(Object.assign(new Error('x'), { status })), true, String(status))
+  for (const status of [400, 429, 500, 502, 503]) assert.equal(isFatalPollError(Object.assign(new Error('x'), { status })), false, String(status))
+  assert.equal(isFatalPollError(new Error('network')), false)
+  assert.equal(isFatalPollError(null), false)
+  assert.equal(isFatalPollError(undefined), false)
+  assert.equal(isFatalPollError('401'), false)
+  assert.equal(isFatalPollError({ status: '401' }), false)
+})
+
+test('isSyncStuck: エラーと下書きは待っても番号が付かない。待ちと同期済みは違う', () => {
+  assert.equal(isSyncStuck({ syncState: 'エラー' }), true)
+  assert.equal(isSyncStuck({ syncState: '下書き' }), true)
+  for (const s of ['', '送信待ち', '更新待ち', '旧番号']) assert.equal(isSyncStuck({ syncState: s }), false, s)
+})
+
+test('pollCardNumber: 既定の fatal は isFatalPollError と同じ(403 でも止まる)', async () => {
+  const b = harness(async () => {
+    throw Object.assign(new Error('x'), { status: 403 })
+  })
+  await b.clock.advance(3000)
+  assert.equal(b.clock.pending(), 0)
+  assert.equal(b.log.errors, 1)
+})
+
+/** stuck(エラー・下書き)を渡して回す。番号が付かないまま状態だけが変わる読み取りを作る */
+function stuckHarness(read: () => Promise<{ no: string; syncState: string; syncError: string }>) {
+  const clock = new FakeClock()
+  const log = { stuck: [] as string[], done: 0, timeouts: 0, reads: 0 }
+  pollCardNumber({
+    read: () => {
+      log.reads++
+      return read()
+    },
+    onDone: () => void log.done++,
+    onTimeout: () => void log.timeouts++,
+    stuck: isSyncStuck,
+    onStuck: (v) => log.stuck.push(`${v.syncState}:${v.syncError}`),
+    clock
+  })
+  return { clock, log }
+}
+
+test('pollCardNumber: エラーを読んだら止めて onStuck(理由つき)。予約も残さず、タイムアウトにもならない', async () => {
+  let n = 0
+  const { clock, log } = stuckHarness(async () => (++n < 3 ? { no: '', syncState: '送信待ち', syncError: '' } : { no: '', syncState: 'エラー', syncError: '品番が空です' }))
+  await clock.advance(9000)
+  assert.equal(log.reads, 3)
+  assert.deepEqual(log.stuck, ['エラー:品番が空です'])
+  assert.equal(clock.pending(), 0)
+  await clock.advance(10 * 60_000)
+  assert.equal(log.reads, 3, '止めたあとは読まない')
+  assert.equal(log.timeouts, 0)
+  assert.equal(log.done, 0)
+})
+
+test('pollCardNumber: 下書きでも止める。送信待ち・更新待ちは待ち続ける', async () => {
+  const a = stuckHarness(async () => ({ no: '', syncState: '下書き', syncError: '工事名を入れてください' }))
+  await a.clock.advance(3000)
+  assert.deepEqual(a.log.stuck, ['下書き:工事名を入れてください'])
+  assert.equal(a.clock.pending(), 0)
+
+  const b = stuckHarness(async () => ({ no: '', syncState: '更新待ち', syncError: '' }))
+  await b.clock.advance(6000)
+  assert.equal(b.log.stuck.length, 0)
+  assert.equal(b.clock.pending(), 1)
+})
+
+test('pollCardNumber: 番号が付いていれば、エラーの札が残っていても onDone(onStuck は呼ばない)', async () => {
+  const { clock, log } = stuckHarness(async () => ({ no: 'Z9-R0009', syncState: 'エラー', syncError: 'x' }))
+  await clock.advance(3000)
+  assert.equal(log.done, 1)
+  assert.equal(log.stuck.length, 0)
+})
+
+// ---- 1 か所に決めた定数 ---------------------------------------------------------
+test('WS_SESSION_ENDED は shared/vocab の 4001 1 か所。server/ws.ts と BoardPage.tsx は数を書かず、そこから読む', () => {
+  assert.equal(WS_SESSION_ENDED, 4001)
+  for (const rel of ['../src/ws.ts', '../../client/src/pages/BoardPage.tsx']) {
+    const src = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
+    assert.ok(!/\b4001\b/.test(src), `${rel} に 4001 が直に書かれている`)
+    assert.ok(/WS_SESSION_ENDED/.test(src), `${rel} が WS_SESSION_ENDED を使っていない`)
+    assert.ok(/shared\/vocab/.test(src), `${rel} が shared/vocab から読んでいない`)
+  }
+})
+
+test('webHref の scheme は LINK_SCHEMES 1 か所(links.ts に http: https: を直に書かない)', () => {
+  assert.deepEqual([...LINK_SCHEMES], ['http:', 'https:'])
+  const src = readFileSync(fileURLToPath(new URL('../../shared/links.ts', import.meta.url)), 'utf8')
+  assert.ok(!/['"]https?:['"]/.test(src), 'links.ts に scheme の文字列が直に書かれている')
+  assert.ok(/LINK_SCHEMES/.test(src))
+})
+
+test('styles.css: 使わなくなった検査結果の selector(.result-row・data-result)は残っていない', () => {
+  const css = readFileSync(fileURLToPath(new URL('../../client/src/styles.css', import.meta.url)), 'utf8')
+  assert.ok(!css.includes('.result-row'))
+  assert.ok(!css.includes('data-result'))
+})
+
+test('Landing: いつもログインの欄。文は「gembase と同じアカウントでログインします」で、オープンモード・users.json の文は無い', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/Landing.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('gembase と同じアカウントでログインします'))
+  assert.ok(!src.includes('オープンモード'))
+  assert.ok(!src.includes('users.json'))
 })

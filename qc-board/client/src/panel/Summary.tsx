@@ -1,26 +1,14 @@
 import type { JSX } from 'react'
-import { CLOSED_STATUSES, RESULTS, type RequestCardShape } from '@shared/shapes'
+import type { RequestCardShape } from '@shared/shapes'
 import { DISPLAY_STATES } from '@shared/vocab'
-import { DAY, dueState } from './sheetColumns'
+import { DAY } from './sheetColumns'
+import { summaryStats } from './summaryStats'
 
-/** 集計ビュー: 状態別・部門別の件数、リードタイム、納期、担当別の持ち件数 */
+/** 集計ビュー: 状態別(7 表示)・部門別の件数、リードタイム、納期、担当別の持ち件数 */
 export function Summary({ cards, today }: { cards: RequestCardShape[]; today: string }): JSX.Element {
-  const open = cards.filter((c) => !CLOSED_STATUSES.includes(c.status))
-  const done = cards.filter((c) => c.status === '完了')
-  const leadDays = done
-    .map((c) => {
-      const end = c.judgedAt || new Date(c.updatedAt).toISOString().slice(0, 10)
-      return c.requestedAt ? (Date.parse(end) - Date.parse(c.requestedAt)) / DAY : NaN
-    })
-    .filter((d) => Number.isFinite(d) && d >= 0)
-  const avgLead = leadDays.length ? leadDays.reduce((a, b) => a + b, 0) / leadDays.length : null
-  const overdue = open.filter((c) => dueState(c, today) === 'overdue')
-  const soon = open.filter((c) => dueState(c, today) === 'soon')
-  const urgent = open.filter((c) => c.priority === '至急')
-
+  const { open, overdue, soon, urgent, leadDays, avgLead, byStatus } = summaryStats(cards, today)
   const byDept = groupCount(cards, (c) => c.dept || '(部門未設定)')
   const byAssignee = groupCount(open, (c) => c.assignee || '(未割当)')
-  const results = RESULTS.map((r) => [r, cards.filter((c) => c.result === r).length] as const)
 
   return (
     <div className="summary" data-testid="summary">
@@ -29,9 +17,18 @@ export function Summary({ cards, today }: { cards: RequestCardShape[]; today: st
         <Tile label="納期超過" value={overdue.length} tone={overdue.length ? 'bad' : 'ok'} sub={soon.length ? `2 日以内 ${soon.length} 件` : ''} />
         <Tile label="至急(対応中)" value={urgent.length} tone={urgent.length ? 'warn' : 'ok'} />
         <Tile label="平均リードタイム" value={avgLead === null ? '-' : `${avgLead.toFixed(1)} 日`} sub={`完了 ${leadDays.length} 件から`} />
-        <Tile label="不合格" value={results.find(([r]) => r === '不合格')?.[1] ?? 0} tone="warn" sub={`合格 ${results.find(([r]) => r === '合格')?.[1] ?? 0} / 条件付 ${results.find(([r]) => r === '条件付合格')?.[1] ?? 0}`} />
       </div>
       <div className="summary__tables">
+        <div className="breakdown" data-testid="by-status">
+          <h3>状態別</h3>
+          <div className="counts">
+            {byStatus.map(([st, n]) => (
+              <span key={st} className="counts__item" data-status={st}>
+                {st} {n}
+              </span>
+            ))}
+          </div>
+        </div>
         <BreakdownTable title="部門別" rows={byDept} cards={cards} data-testid="by-dept" />
         <BreakdownTable title="担当別(対応中)" rows={byAssignee} cards={open} />
         <div className="breakdown">

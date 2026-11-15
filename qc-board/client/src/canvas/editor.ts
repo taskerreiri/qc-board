@@ -394,7 +394,7 @@ export class BoardEditor {
     }, LOCAL)
   }
 
-  /** 削除。依頼カードは記録として残すため物理削除せず「取消」にする */
+  /** 削除。依頼カードは gembase の受付と結びついているので物理削除せず、ボードから外す(archived)。状態(守る欄)は書かない。受付の取消は管理者の操作(確定・差戻し・取消) */
   deleteShapes(ids: string[]): void {
     if (this.snapshot.readonly || ids.length === 0) return
     ids = ids.filter((id) => !this.snapshot.byId.get(id)?.locked)
@@ -402,7 +402,7 @@ export class BoardEditor {
     const cards = ids.filter((id) => this.snapshot.byId.get(id)?.type === 'request-card')
     const others = ids.filter((id) => !cards.includes(id))
     if (cards.length) {
-      this.updateShapes(cards.map((id) => ({ id, patch: { status: '取消' } as Partial<Shape> })))
+      this.updateShapes(cards.map((id) => ({ id, patch: { archived: true } as Partial<Shape> })))
     }
     if (others.length === 0) {
       this.select(this.snapshot.selection.filter((id) => !ids.includes(id)))

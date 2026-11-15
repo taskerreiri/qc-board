@@ -131,8 +131,8 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
     if (!demo || demoSeeded.current || snap.status !== 'online') return
     demoSeeded.current = true
     if (snap.shapes.length > 0) return
-    editor.createShape({ type: 'request-card', x: 120, y: 80, partNo: 'A-1234', lot: 'L240905', qty: '50', status: '受付', requester: editor.userName, requestedAt: todayString() })
-    editor.createShape({ type: 'request-card', x: 400, y: 80, partNo: 'B-0077', lot: 'L240903', qty: '12', status: '実施中', requester: editor.userName, requestedAt: todayString() })
+    editor.createShape({ type: 'request-card', x: 120, y: 80, partNo: 'A-1234', lot: 'L240905', qty: '50', requester: editor.userName, requestedAt: todayString() })
+    editor.createShape({ type: 'request-card', x: 400, y: 80, partNo: 'B-0077', lot: 'L240903', qty: '12', requester: editor.userName, requestedAt: todayString() })
     editor.createShape({ type: 'note', x: 120, y: 260, text: '外径の寸法を重点確認' })
     setTimeout(() => editor.zoomToFit(), 0)
   }, [demo, snap.status, snap.shapes.length, editor])

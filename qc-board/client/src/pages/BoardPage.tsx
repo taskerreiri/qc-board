@@ -1,6 +1,7 @@
 import type { JSX } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { RequestCardShape } from '@shared/shapes'
+import { WS_SESSION_ENDED } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { navigate } from '../App'
 import { fetchBoardConfig, listRooms, loginPath, me, type Me } from '../api'
@@ -15,8 +16,6 @@ import { VersionsMenu } from '../canvas/VersionsMenu'
 const DRAWER_KEY = 'qc.drawerOpen'
 const DRAWER_H_KEY = 'qc.drawerHeight'
 const DRAWER_MIN = 160
-/** サーバーが「ログインの有効期限が切れた」と伝える WebSocket の閉じコード(server/src/ws.ts の WS_SESSION_ENDED) */
-const WS_SESSION_ENDED = 4001
 
 export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   const [user, setUser] = useState<Me | null | undefined>(undefined)
@@ -24,8 +23,8 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   const [status, setStatus] = useState<BoardStatus>('connecting')
   const [peers, setPeers] = useState(0)
   const [editor, setEditor] = useState<Editor | null>(null)
-  // gembase の画面の URL の型({id} を受付の $id に置き換える)。読めるまでは空で、「gembase で開く」を出さない
-  const [recordUrl, setRecordUrl] = useState('')
+  // gembase の画面の URL の型({id} を受付の $id に置き換える)。読めるまでは空、読めなかったら null(編集欄にその旨を出す)
+  const [recordUrl, setRecordUrl] = useState<string | null>('')
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900)
   const [drawerH, setDrawerH] = useState(() => {
     try {
@@ -78,10 +77,10 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
     if (!user) return
     fetchBoardConfig()
       .then((c) => setRecordUrl(c.recordUrl))
-      .catch(() => undefined)
+      .catch(() => setRecordUrl(null))
   }, [user])
 
-  // ログインの期限が切れたらサーバーが接続を 4001 で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す
+  // ログインの期限が切れるとサーバーが接続を WS_SESSION_ENDED で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す
   useEffect(() => {
     if (!editor) return
     const onClose = (ev: CloseEvent | null) => {

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { CLOSED_STATUSES, defaultsFor, normalizeShape, type RequestCardShape } from '../../shared/shapes'
+import * as shapesModule from '../../shared/shapes'
+import { CLOSED_STATUSES, REQUEST_RECORD_COLUMNS, defaultsFor, normalizeDate, normalizeShape, toCsv, toRequestRecord, type RequestCardShape } from '../../shared/shapes'
 import { DESK_URL_SCHEMES, DISPLAY_STATES, INSP_METHODS, INTAKE_STATES, LEGACY_STATUS, SYNC_STATES } from '../../shared/vocab'
 
 function norm(raw: Record<string, unknown>): RequestCardShape {
@@ -81,4 +82,86 @@ test('defaultsFor: 依頼カードの既定値', () => {
     assert.equal(d[k], '', k)
   }
   assert.ok(!('kintoneRecordId' in d))
+})
+
+// ---- 一覧・CSV の列 -------------------------------------------------------------
+const colKeys = () => REQUEST_RECORD_COLUMNS.map((c) => c.key as string)
+const BOM = String.fromCharCode(0xfeff)
+const cardOf = (o: Partial<RequestCardShape>): RequestCardShape =>
+  ({ ...(defaultsFor('request-card') as RequestCardShape), id: 's_c1', x: 0, y: 0, z: 0, by: '', updatedAt: 0, ...o }) as RequestCardShape
+/** CSV の 1 行を、引用符を外したセルの配列にする(セルの中に ", が無い値だけ) */
+const cellsOf = (line: string) => line.split('","').map((c, i, a) => (i === 0 ? c.slice(1) : i === a.length - 1 ? c.slice(0, -1) : c))
+
+test('REQUEST_RECORD_COLUMNS: kintoneRecordId は無く、同期・工事名・検査方法・溶接線がある', () => {
+  const keys = colKeys()
+  assert.ok(!keys.includes('kintoneRecordId'))
+  for (const k of ['syncState', 'project', 'inspMethod', 'weldNo', 'no', 'status']) assert.ok(keys.includes(k), k)
+  assert.equal(new Set(keys).size, keys.length, 'key が重複している')
+  assert.equal(new Set(REQUEST_RECORD_COLUMNS.map((c) => c.label)).size, keys.length, '見出しが重複している')
+  assert.equal(REQUEST_RECORD_COLUMNS.find((c) => c.key === 'syncState')?.label, '同期')
+  assert.ok(REQUEST_RECORD_COLUMNS.every((c) => c.label !== 'kintone'))
+})
+
+test('REQUEST_RECORD_COLUMNS: 検査結果の列(結果・所見・判定者・判定日)は無い', () => {
+  for (const k of ['result', 'resultNote', 'judgedBy', 'judgedAt']) assert.ok(!colKeys().includes(k), k)
+})
+
+test('toRequestRecord: 新しい欄を写し、kintoneRecordId は持たない', () => {
+  const r = toRequestRecord(cardOf({ id: 's_r1', no: 'R-0007', project: '試験工事', inspMethod: 'UT', weldNo: 'W-1', syncState: '送信待ち' }), 'ボード1')
+  assert.equal(r.shapeId, 's_r1')
+  assert.equal(r.boardName, 'ボード1')
+  assert.equal(r.project, '試験工事')
+  assert.equal(r.inspMethod, 'UT')
+  assert.equal(r.weldNo, 'W-1')
+  assert.equal(r.syncState, '送信待ち')
+  assert.ok(!('kintoneRecordId' in r))
+})
+
+test('toCsv: 新しい列の見出しと値が出る(BOM・CRLF・全部引用符つき)', () => {
+  const rec = toRequestRecord(cardOf({ no: 'R-0007', status: '準備中', project: '試験工事', inspMethod: 'UT', weldNo: 'W-1', syncState: '更新待ち', archived: true }), 'ボード1')
+  const csv = toCsv([rec])
+  assert.ok(csv.startsWith(BOM), 'BOM 付き')
+  assert.ok(csv.endsWith('\r\n'))
+  const [head, row] = csv.slice(1).split('\r\n')
+  const heads = cellsOf(head!)
+  assert.deepEqual(heads, REQUEST_RECORD_COLUMNS.map((c) => c.label))
+  assert.ok(heads.includes('同期') && heads.includes('工事名') && heads.includes('検査方法'))
+  const cells = cellsOf(row!)
+  const at = (key: string) => cells[colKeys().indexOf(key)]
+  assert.equal(at('no'), 'R-0007')
+  assert.equal(at('status'), '準備中')
+  assert.equal(at('project'), '試験工事')
+  assert.equal(at('inspMethod'), 'UT')
+  assert.equal(at('weldNo'), 'W-1')
+  assert.equal(at('syncState'), '更新待ち')
+  assert.equal(at('archived'), '1')
+})
+
+test('toCsv: 同期済み(空)は空のセル、引用符は二重にして囲む、何も無いときは見出しだけ', () => {
+  const rec = toRequestRecord(cardOf({ note: '寸法 "A" を確認', syncState: '' }), 'ボード1')
+  const row = toCsv([rec]).slice(1).split('\r\n')[1]!
+  assert.ok(row.includes('"寸法 ""A"" を確認"'))
+  assert.equal(cellsOf(row)[colKeys().indexOf('syncState')], '')
+  assert.equal(toCsv([]).slice(1).split('\r\n').length, 2, '見出し行 + 末尾の改行')
+})
+
+test('toCsv: 式の先頭文字(= + - @)は今のところ特別扱いしない(変えるなら別の判断)', () => {
+  const rec = toRequestRecord(cardOf({ note: '=1+1' }), 'ボード1')
+  assert.ok(toCsv([rec]).includes('"=1+1"'))
+})
+
+// ---- CSV 取込は無い、日付の読みは残る -------------------------------------------------
+test('shared/shapes: CSV 取込(parseCsv・csvToRequests・IMPORT_ALIASES)は無い', () => {
+  const names = Object.keys(shapesModule)
+  for (const k of ['parseCsv', 'csvToRequests', 'IMPORT_ALIASES']) assert.ok(!names.includes(k), k)
+})
+
+test('normalizeDate: 2026/9/5・2026-09-05・9/5/2026 を YYYY-MM-DD にし、読めなければ空', () => {
+  assert.equal(normalizeDate('2026/9/5'), '2026-09-05')
+  assert.equal(normalizeDate('2026-09-05'), '2026-09-05')
+  assert.equal(normalizeDate('2026.9.5'), '2026-09-05')
+  assert.equal(normalizeDate('9/5/2026'), '2026-09-05')
+  assert.equal(normalizeDate('2026-09-05T10:00:00'), '2026-09-05')
+  assert.equal(normalizeDate('あした'), '')
+  assert.equal(normalizeDate(''), '')
 })

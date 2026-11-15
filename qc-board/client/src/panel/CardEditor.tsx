@@ -36,8 +36,8 @@ export function CardEditor({
   card: RequestCardShape
   readonly: boolean
   role: Role
-  /** gembase の画面の URL の型({id} を受付の $id に置き換える)。まだ読めていなければ空 */
-  recordUrl: string
+  /** gembase の画面の URL の型({id} を受付の $id に置き換える)。まだ読めていなければ空、読めなかったら null */
+  recordUrl: string | null
   linking: boolean
   onStartLink: () => void
   onCancelLink: () => void
@@ -96,7 +96,7 @@ export function CardEditor({
     .map((id) => editor.getShape(id))
     .filter((s): s is ImageShape => !!s && s.type === 'image')
 
-  const gembaseLink = recordHref(recordUrl, p.gembaseId)
+  const gembaseLink = recordUrl === null ? null : recordHref(recordUrl, p.gembaseId)
   const deskLink = deskHref(p.deskUrl)
   const badge = syncBadge(p)
   const note = syncNote(p)
@@ -128,6 +128,11 @@ export function CardEditor({
       {note && (
         <p className="hint hint--sync" data-testid="sync-note">
           {note}
+        </p>
+      )}
+      {recordUrl === null && p.gembaseId !== '' && (
+        <p className="hint" data-testid="record-url-error">
+          gembase の設定を読めませんでした
         </p>
       )}
       {(gembaseLink || deskLink) && (

@@ -10,7 +10,7 @@ import { CardEditor } from './CardEditor'
  * 左サイドバー: 選択中の依頼カードの編集フォーム + 図面・写真の一覧。
  * キャンバスの外にあるので editor を props で受け取り、スナップショットを購読する。
  */
-export function Sidebar({ editor, roomId, readonly, role, recordUrl }: { editor: Editor; roomId: string; readonly: boolean; role: Role; recordUrl: string }): JSX.Element {
+export function Sidebar({ editor, roomId, readonly, role, recordUrl }: { editor: Editor; roomId: string; readonly: boolean; role: Role; recordUrl: string | null }): JSX.Element {
   const cards = useCards(editor)
   const images = useImages(editor)
   const selected = useSingleSelection(editor)

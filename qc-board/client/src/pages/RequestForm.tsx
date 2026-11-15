@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
 import { fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
-import { pollCardNumber, syncBadge } from '../cardView'
+import { isFatalPollError, isSyncStuck, pollCardNumber, syncBadge } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
 import { ErrorNote } from '../ErrorNote'
@@ -62,29 +62,47 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
 
   const set = <K extends keyof FormValues>(k: K, v: FormValues[K]) => setForm((f) => ({ ...f, [k]: v }))
 
-  // 完了画面で番号が付いていなければ、3 秒ごとに最大 2 分、カードの状態を読む。画面を離れる・番号が付く・やり直すと止める
+  // 完了画面で番号が付いていなければ、3 秒ごとに最大 2 分、カードの状態を読む。画面を離れる・番号が付く・やり直すと止める。
+  // 同期がエラー・下書きになったら(待っても番号は付かない)そこで止め、その理由(syncError)を見せる
   const waiting = done !== null && done.no === ''
   const doneId = done?.id ?? ''
+  const startsStuck = done !== null && isSyncStuck(done)
   useEffect(() => {
     if (!waiting) return
     setLive(null)
     setPollEnd(null)
     setPollError(null)
+    const read = () => fetchCardState(roomId, doneId)
+    if (startsStuck) {
+      // 送った時点でもう進まない状態。待たずに、理由だけ 1 回読む
+      let off = false
+      read()
+        .then((v) => {
+          if (!off) setLive(v)
+        })
+        .catch((e) => {
+          if (!off) setPollError(e)
+        })
+      return () => {
+        off = true
+      }
+    }
     return pollCardNumber({
-      read: () => fetchCardState(roomId, doneId),
+      read,
       onUpdate: (v) => {
         setLive(v)
         setPollError(null) // 一時的な失敗のあとに読めたら、前の失敗の知らせは消す
       },
       onDone: setLive,
+      stuck: isSyncStuck,
+      onStuck: setLive,
       onTimeout: () => setPollEnd('timeout'),
       onError: (e) => {
         setPollError(e)
-        const st = (e as { status?: number }).status
-        if (st === 401 || st === 403 || st === 404) setPollEnd('error')
+        if (isFatalPollError(e)) setPollEnd('error')
       }
     })
-  }, [waiting, doneId, roomId, pollRun])
+  }, [waiting, doneId, roomId, pollRun, startsStuck])
 
   const attach = async (files: FileList | null) => {
     if (!files) return
@@ -141,6 +159,8 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     const shownNo = done.no || live?.no || ''
     const state = live ?? { syncState: done.syncState, syncError: '' }
     const badge = shownNo === '' ? syncBadge({ syncState: state.syncState as SyncState, syncError: state.syncError }) : null
+    // 番号が付かないまま進まない(エラー・下書き)。待たせず、理由を見せて、ボードのカードを直すよう伝える
+    const stuck = shownNo === '' && isSyncStuck(state)
     return (
       <div className="landing">
         <div className="landing__card form-done" data-testid="form-done">
@@ -154,12 +174,24 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
             </>
           ) : (
             <div className="form-done__wait" data-testid="form-wait">
-              <p className="form-done__wait-msg">受付番号は gembase から付きしだい表示します</p>
-              {pollEnd === null && <p className="muted">番号を確認しています…(最長 2 分)</p>}
-              {badge && (
-                <p className="form-done__state" data-tone={badge.tone} data-testid="form-state">
-                  {badge.text}
-                </p>
+              {stuck ? (
+                <>
+                  <p className="form-done__wait-msg">受付番号はまだ付いていません</p>
+                  <p className="error form-done__reason" data-testid="form-stuck">
+                    {state.syncError.trim() || badge?.text || ''}
+                  </p>
+                  <p className="muted">ボードでこの依頼のカードを開いて、内容を直してください。</p>
+                </>
+              ) : (
+                <>
+                  <p className="form-done__wait-msg">受付番号は gembase から付きしだい表示します</p>
+                  {pollEnd === null && <p className="muted">番号を確認しています…(最長 2 分)</p>}
+                  {badge && (
+                    <p className="form-done__state" data-tone={badge.tone} data-testid="form-state">
+                      {badge.text}
+                    </p>
+                  )}
+                </>
               )}
               {pollEnd === 'timeout' && (
                 <div className="stack">

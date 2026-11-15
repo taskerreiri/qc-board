@@ -102,17 +102,30 @@ export interface PollOptions<T extends { no: string }> {
   onDone: (v: T) => void
   /** 上限まで読んでも付かなかった */
   onTimeout: () => void
-  /** 読みの失敗。status が 401・403・404 なら読み取りを止め、ほかは次も読む */
+  /** 番号が付かないまま変わらない状態(isSyncStuck)を読んだ。ここで読み取りは終わり、タイムアウトにはしない */
+  onStuck?: (v: T) => void
+  /** 読みの失敗。isFatalPollError なら読み取りを止め、ほかは次も読む */
   onError?: (e: unknown) => void
   intervalMs?: number
   maxMs?: number
   clock?: PollClock
   fatal?: (e: unknown) => boolean
+  /** 番号が付かないまま待っても変わらない状態か(既定は何も止めない)。依頼フォームは isSyncStuck を渡す */
+  stuck?: (v: T) => boolean
 }
 
-const defaultFatal = (e: unknown): boolean => {
+/** 読み取りを続けても直らない失敗: ログインが切れた(401)・権利が無い(403)・カードが無い(404)。通信の失敗や 5xx は含めない(次も読む) */
+export function isFatalPollError(e: unknown): boolean {
   const s = (e as { status?: unknown } | null)?.status
   return s === 401 || s === 403 || s === 404
+}
+
+/**
+ * 待っても番号が付かない同期の状態: エラー(gembase が断った)と下書き(入力が足りない)。
+ * どちらも人が直すまで進まないので、番号待ちはここで止め、理由(syncError)を見せる。送信待ち・更新待ちは待てば進む
+ */
+export function isSyncStuck(card: { syncState: string }): boolean {
+  return card.syncState === 'エラー' || card.syncState === '下書き'
 }
 
 /**
@@ -123,7 +136,7 @@ export function pollCardNumber<T extends { no: string }>(opts: PollOptions<T>): 
   const clock = opts.clock ?? realClock
   const interval = opts.intervalMs ?? POLL_INTERVAL_MS
   const max = opts.maxMs ?? POLL_MAX_MS
-  const fatal = opts.fatal ?? defaultFatal
+  const fatal = opts.fatal ?? isFatalPollError
   const start = clock.now()
   let stopped = false
   let handle: unknown = null
@@ -154,6 +167,11 @@ export function pollCardNumber<T extends { no: string }>(opts: PollOptions<T>): 
     if (v.no !== '') {
       stop()
       opts.onDone(v)
+      return
+    }
+    if (opts.stuck?.(v)) {
+      stop()
+      opts.onStuck?.(v)
       return
     }
     next()
