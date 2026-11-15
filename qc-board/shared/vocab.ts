@@ -22,10 +22,13 @@ export const LEGACY_STATUS: Readonly<Record<string, DisplayState>> = { 未受付
 export const SYNC_STATES = ['', '下書き', '送信待ち', '更新待ち', '旧番号', 'エラー'] as const
 export type SyncState = (typeof SYNC_STATES)[number]
 
-/** カードの deskUrl を画面でリンクにしてよい scheme(URL.protocol の形)。机の計画が別の形を決めたらここに足す */
-export const DESK_URL_SCHEMES: readonly string[] = ['http:', 'https:']
+/**
+ * 机(PDF-Desk)の頁を開く深いリンクの接頭辞。カードの deskUrl は、この後ろに encodeURIComponent(頁キー) を付けた形だけをリンクにする(shared/links.ts の isDeskUrl)。
+ * 写した元: inspection-dx src/desk/vocab.mjs @ fe06ff4
+ */
+export const DESK_URL_PREFIX = 'pdfdesk://open?page_key='
 
-/** gembase の画面など、ボードが組み立てる URL を画面でリンクにしてよい scheme。机の URL の scheme(DESK_URL_SCHEMES)とは別に決める */
+/** gembase の画面など、ボードが組み立てる URL を画面でリンクにしてよい scheme。机の URL(DESK_URL_PREFIX の 1 つの形だけ)とは別に決める */
 export const LINK_SCHEMES: readonly string[] = ['http:', 'https:']
 
 /** セッションが終わった(ログアウト・期限切れ・失効)ときにサーバーが WebSocket を閉じるコード。画面はこれを見たらログインへ戻す */

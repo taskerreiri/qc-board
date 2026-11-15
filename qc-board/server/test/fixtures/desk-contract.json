@@ -1,0 +1,124 @@
+{
+  "vocab": {
+    "DOC_KINDS": [
+      "依頼書",
+      "検査記録",
+      "成績書",
+      "配布",
+      "その他"
+    ],
+    "LINK_STATES": [
+      "結び",
+      "外した"
+    ],
+    "LINKED_BY": [
+      "AI候補",
+      "手"
+    ],
+    "DESK_URL_PREFIX": "pdfdesk://open?page_key="
+  },
+  "pageKeys": [
+    {
+      "name": "Z9-N10-1.pdf",
+      "n": 1,
+      "sha256": "43878f9d85f312172e31b30fc44db2da7ee603e8b4a459f9e1a88f941db14bbb",
+      "pageKey": "Z9-N10-1.pdf#p001#43878f9d85f31217"
+    },
+    {
+      "name": "Z9-N10#2 図面.pdf",
+      "n": 12,
+      "sha256": "410e97f1a3e27e3e7fddd6a720939c20f423b5d3b6708126497b156cd8979f3c",
+      "pageKey": "Z9-N10＃2 図面.pdf#p012#410e97f1a3e27e3e"
+    },
+    {
+      "name": "Ｚ９－Ｎ１０　検査記録.pdf",
+      "n": 3,
+      "sha256": "f9885a7c210282b547c130139bc137b6de65cab07f296c32ead8d79008acfa6f",
+      "pageKey": "Ｚ９－Ｎ１０　検査記録.pdf#p003#f9885a7c210282b5"
+    },
+    {
+      "name": "Z9-N10-3 report.pdf",
+      "n": 1000,
+      "sha256": "8796b3f6b5e5dd213a9feed8b670aa9022843daa08f70b6d589a22ee3bdccc12",
+      "pageKey": "Z9-N10-3 report.pdf#p1000#8796b3f6b5e5dd21"
+    },
+    {
+      "name": "Z9-N10 100%&A=B+C.pdf",
+      "n": 7,
+      "sha256": "7735b2bf6b79a3e8672edc342be6e69a283ea3a7e14112059f656bfd70e7c595",
+      "pageKey": "Z9-N10 100%&A=B+C.pdf#p007#7735b2bf6b79a3e8"
+    }
+  ],
+  "deskUrls": [
+    {
+      "pageKey": "Z9-N10-1.pdf#p001#43878f9d85f31217",
+      "deskUrl": "pdfdesk://open?page_key=Z9-N10-1.pdf%23p001%2343878f9d85f31217"
+    },
+    {
+      "pageKey": "Z9-N10＃2 図面.pdf#p012#410e97f1a3e27e3e",
+      "deskUrl": "pdfdesk://open?page_key=Z9-N10%EF%BC%832%20%E5%9B%B3%E9%9D%A2.pdf%23p012%23410e97f1a3e27e3e"
+    },
+    {
+      "pageKey": "Ｚ９－Ｎ１０　検査記録.pdf#p003#f9885a7c210282b5",
+      "deskUrl": "pdfdesk://open?page_key=%EF%BC%BA%EF%BC%99%EF%BC%8D%EF%BC%AE%EF%BC%91%EF%BC%90%E3%80%80%E6%A4%9C%E6%9F%BB%E8%A8%98%E9%8C%B2.pdf%23p003%23f9885a7c210282b5"
+    },
+    {
+      "pageKey": "Z9-N10-3 report.pdf#p1000#8796b3f6b5e5dd21",
+      "deskUrl": "pdfdesk://open?page_key=Z9-N10-3%20report.pdf%23p1000%238796b3f6b5e5dd21"
+    },
+    {
+      "pageKey": "Z9-N10 100%&A=B+C.pdf#p007#7735b2bf6b79a3e8",
+      "deskUrl": "pdfdesk://open?page_key=Z9-N10%20100%25%26A%3DB%2BC.pdf%23p007%237735b2bf6b79a3e8"
+    }
+  ],
+  "clientKeys": [
+    {
+      "pageKey": "Z9-N10-1.pdf#p001#43878f9d85f31217",
+      "requestId": "482",
+      "clientKey": "page:725c9e1d68c830da21cb5e2c3c3b7552a30c9de2"
+    },
+    {
+      "pageKey": "Z9-N10-1.pdf#p001#43878f9d85f31217",
+      "requestId": "483",
+      "clientKey": "page:f5c83b9de624454b5f88e93b2fc69138fdb39abf"
+    },
+    {
+      "pageKey": "Z9-N10＃2 図面.pdf#p012#410e97f1a3e27e3e",
+      "requestId": "482",
+      "clientKey": "page:4622451dcf6bb53ac14f0cf77d51c80ae2d67243"
+    },
+    {
+      "pageKey": "Ｚ９－Ｎ１０　検査記録.pdf#p003#f9885a7c210282b5",
+      "requestId": "1",
+      "clientKey": "page:1a997e1100b3796dbc6e72a74de8cbbd47beffa8"
+    },
+    {
+      "pageKey": "Z9-N10-3 report.pdf#p1000#8796b3f6b5e5dd21",
+      "requestId": "12345",
+      "clientKey": "page:26cb81426f7953ec2771024570fb01de440176d0"
+    },
+    {
+      "pageKey": "Z9-N10 100%&A=B+C.pdf#p007#7735b2bf6b79a3e8",
+      "requestId": "1",
+      "clientKey": "page:20a49ebe00b3728f37435800e1973c4fcf214145"
+    }
+  ],
+  "badDeskUrls": [
+    "javascript:alert(1)",
+    "pdfdesk://open?page_key=",
+    "pdfdesk://evil?page_key=x",
+    "pdfdesk://open?page_key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%23p001%230123456789abcdef",
+    "pdfdesk://evil?page_key=Z9-N10-1.pdf%23p001%230123456789abcdef",
+    "pdfdesk://open?page_key=%E3%81",
+    "pdfdesk://open?page_key=Z9-N10-1.pdf",
+    "pdfdesk://open?page_key=Z9-N10-1.pdf%23p01%230123456789abcdef",
+    "pdfdesk://open?page_key=Z9-N10-1.pdf%23p001%230123456789ABCDEF",
+    "http://example.com/",
+    "pdfdesk://open?page_key=a#p001#0123456789abcdef",
+    "pdfdesk://open?page_key=Z9-N10-1.pdf%23p001%230123456789abcdef&x=1",
+    "pdfdesk://open?page_key=a&x=1%23p001%230123456789abcdef",
+    "pdfdesk://open?page_key=Z9-N10%ef%bc%832%20%e5%9b%b3%e9%9d%a2.pdf%23p012%23410e97f1a3e27e3e",
+    "pdfdesk://open?page_key=Z9-N10＃2 図面.pdf%23p001%230123456789abcdef",
+    ""
+  ]
+}

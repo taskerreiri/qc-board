@@ -137,12 +137,12 @@ test('cardParamRequested: card= が付いているか(形が不正でも true)',
 })
 
 // ---- webHref・deskHref(shared/links) ----------------------------------------
-test('webHref: http(s) の絶対 URL だけ。deskHref とは別に固定', () => {
+test('webHref: http(s) の絶対 URL だけ。deskHref(机の contract の形だけ)とは別に固定', () => {
   assert.equal(webHref('https://g/x'), 'https://g/x')
   assert.equal(webHref('javascript:alert(1)'), null)
   assert.equal(webHref('//g/x'), null)
   assert.equal(webHref('https:\\\\g/x'), null)
-  assert.equal(deskHref('https://x/y'), 'https://x/y')
+  assert.equal(deskHref('https://x/y'), null, '机の URL は contract の形だけ(http(s) は通さない)')
 })
 
 // ---- styles.css の状態の色 ----------------------------------------------------

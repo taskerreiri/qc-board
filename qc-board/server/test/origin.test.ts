@@ -104,10 +104,10 @@ test('resolvePublicUrl: QC_PUBLIC_URL が http(s) の URL でなければ投げ�
 })
 
 // ---- originGuard(Express)-------------------------------------------------
-async function guardedServer() {
+async function guardedServer(publicUrlFor: (port: number) => string = (port) => `http://127.0.0.1:${port}`) {
   const server = createServer()
   const port = await listen(server)
-  const publicUrl = `http://127.0.0.1:${port}`
+  const publicUrl = publicUrlFor(port)
   const hits: string[] = []
   const app = express()
   app.use(originGuard(publicUrl, port))
@@ -135,14 +135,15 @@ test('originGuard: GET・HEAD は Origin が無くても通る(Host が合って
   }
 })
 
-test('originGuard: Host が 127.0.0.1:<port> でも localhost:<port> でもなければ GET も 403', async () => {
+test('originGuard: Host が 127.0.0.1:<port> でも localhost:<port> でもなければ GET も 403(転送もしない)', async () => {
   const s = await guardedServer()
   try {
     for (const host of ['evil', 'evil.test', `127.0.0.1:${s.port + 1}`, `localhost:${s.port + 1}`, `evil.test:${s.port}`]) {
       const r = await call(s.port, { path: '/x', headers: { host } })
       assert.equal(r.status, 403, `Host ${host}`)
+      assert.equal(r.headers['location'], undefined, `Host ${host} に転送先が付いた`)
     }
-    const ok = await call(s.port, { path: '/x', headers: { host: `localhost:${s.port}` } })
+    const ok = await call(s.port, { path: '/x', headers: { host: `127.0.0.1:${s.port}` } })
     assert.equal(ok.status, 200)
     assert.deepEqual(s.hits, ['GET'], '断るはずの要求が中に届いた')
   } finally {
@@ -186,6 +187,111 @@ test('originGuard: Origin が合っていても Host が違えば 403', async ()
   try {
     const r = await call(s.port, { method: 'POST', path: '/x', body: {}, headers: { host: 'evil.test', origin: s.publicUrl } })
     assert.equal(r.status, 403)
+    assert.deepEqual(s.hits, [])
+  } finally {
+    await close(s.server)
+  }
+})
+
+// ---- もう一方の loopback 名への GET・HEAD は、公開 URL の同じ道筋へ 302 ----------------
+test('originGuard: 公開 URL が 127.0.0.1 のとき、localhost:<port> への GET・HEAD は公開 URL の同じ道筋(問い合わせ込み)へ 302。中には届かない', async () => {
+  const s = await guardedServer()
+  try {
+    for (const method of ['GET', 'HEAD']) {
+      const r = await call(s.port, { method, path: '/b/room1?card=s_1&x=%E3%81%82', headers: { host: `localhost:${s.port}` } })
+      assert.equal(r.status, 302, method)
+      assert.equal(r.headers['location'], `${s.publicUrl}/b/room1?card=s_1&x=%E3%81%82`, method)
+    }
+    const root = await call(s.port, { path: '/', headers: { host: `localhost:${s.port}` } })
+    assert.equal(root.status, 302)
+    assert.equal(root.headers['location'], `${s.publicUrl}/`)
+    assert.deepEqual(s.hits, [], '転送するはずの要求が中に届いた')
+    // 公開 URL と同じ名前(127.0.0.1)なら転送せず通す
+    assert.equal((await call(s.port, { path: '/x', headers: { host: `127.0.0.1:${s.port}` } })).status, 200)
+  } finally {
+    await close(s.server)
+  }
+})
+
+test('originGuard: 公開 URL が localhost のとき、127.0.0.1:<port> への GET は公開 URL へ 302(逆向き)。localhost のままなら通す', async () => {
+  const s = await guardedServer((port) => `http://localhost:${port}`)
+  try {
+    const r = await call(s.port, { path: '/x?a=1', headers: { host: `127.0.0.1:${s.port}` } })
+    assert.equal(r.status, 302)
+    assert.equal(r.headers['location'], `http://localhost:${s.port}/x?a=1`)
+    assert.equal((await call(s.port, { path: '/x', headers: { host: `localhost:${s.port}` } })).status, 200)
+    assert.deepEqual(s.hits, ['GET'])
+  } finally {
+    await close(s.server)
+  }
+})
+
+test('originGuard: 転送は GET・HEAD だけ。書込は今までどおり(Origin が公開 URL と同じなら通り、それ以外は 403)で、転送先は付けない', async () => {
+  const s = await guardedServer()
+  try {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      for (const origin of [undefined, s.publicUrl, `http://localhost:${s.port}`]) {
+        const r = await call(s.port, { method, path: '/x', body: {}, headers: { host: `localhost:${s.port}`, ...(origin === undefined ? {} : { origin }) } })
+        if (origin === s.publicUrl) assert.equal(r.status, 200, `${method} ${origin}`)
+        else assert.equal(r.status, 403, `${method} Origin=${String(origin)}`)
+        assert.equal(r.headers['location'], undefined, `${method} Origin=${String(origin)} に転送先が付いた`)
+      }
+    }
+  } finally {
+    await close(s.server)
+  }
+})
+
+test('originGuard: 転送するのは同じポートのもう一方の loopback 名だけ。ほかの Host・ほかのポートは 403 のまま', async () => {
+  const s = await guardedServer()
+  try {
+    for (const host of ['evil.test', `evil.test:${s.port}`, `localhost:${s.port + 1}`, `127.0.0.1:${s.port + 1}`, 'localhost', `[::1]:${s.port}`, `localhost.evil.test:${s.port}`]) {
+      const r = await call(s.port, { path: '/x', headers: { host } })
+      assert.equal(r.status, 403, `Host ${host}`)
+      assert.equal(r.headers['location'], undefined, `Host ${host} に転送先が付いた`)
+    }
+    assert.deepEqual(s.hits, [])
+  } finally {
+    await close(s.server)
+  }
+})
+
+test('originGuard: 公開 URL が loopback でない(前段の背後)ときは転送しない。どちらの loopback 名もそのまま通る(死活監視を壊さない)', async () => {
+  const s = await guardedServer(() => 'https://board.test')
+  try {
+    for (const host of ['127.0.0.1', 'localhost']) {
+      const r = await call(s.port, { path: '/x', headers: { host: `${host}:${s.port}` } })
+      assert.equal(r.status, 200, host)
+      assert.equal(r.headers['location'], undefined, host)
+    }
+  } finally {
+    await close(s.server)
+  }
+})
+
+test('originGuard: 転送先は「公開 URL + 要求の道筋」だけで作る。// や バックスラッシュで始まる道筋・絶対形の要求は転送せず 403(オープンリダイレクトにしない)', async () => {
+  const s = await guardedServer()
+  try {
+    const host = `localhost:${s.port}`
+    for (const path of ['//evil.test/x', '//evil.test', '///evil.test', '/\\evil.test/x', 'http://evil.test/x', 'https://evil.test/']) {
+      const r = await call(s.port, { path, headers: { host } })
+      assert.equal(r.status, 403, path)
+      assert.equal(r.headers['location'], undefined, `${path} に転送先が付いた`)
+    }
+    // 道筋の形でない物は、HTTP の読み取りの段階で 400 になることがある。どちらでも転送はしない
+    for (const path of ['evil.test/x', '*']) {
+      const r = await call(s.port, { path, headers: { host } })
+      assert.ok([400, 403].includes(r.status), `${path}: ${r.status}`)
+      assert.equal(r.headers['location'], undefined, `${path} に転送先が付いた`)
+    }
+    // 道筋の途中・問い合わせの中の // や @ は、転送先のオリジンを変えない
+    for (const path of ['/x?next=//evil.test', '/x?u=http://evil.test', '/@evil.test/x', '/x//evil.test']) {
+      const r = await call(s.port, { path, headers: { host } })
+      assert.equal(r.status, 302, path)
+      const location = String(r.headers['location'])
+      assert.equal(new URL(location).origin, s.publicUrl, `${path} → ${location}`)
+      assert.ok(location.startsWith(`${s.publicUrl}/`), location)
+    }
     assert.deepEqual(s.hits, [])
   } finally {
     await close(s.server)

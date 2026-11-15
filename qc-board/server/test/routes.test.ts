@@ -6,10 +6,12 @@
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
+import { readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Auth } from '../src/auth'
 import { GembaseError } from '../src/gembase/client'
 import { createBoardSync, type BoardSync } from '../src/gembase/sync'
@@ -264,6 +266,37 @@ test('フォーム: 添付の画像は安全な id だけを最大 20 枚まで�
     assert.equal(card.status, '受付')
     assert.equal(card.gembaseId, '1')
     assert.equal(card.intakeState, '確定')
+  })
+})
+
+test('フォーム: どの文字欄も前後の空白を落としてカードに入れる(validateCard・mapping の読み方と同じ)。空白だけの題名は既定の題名', async () => {
+  await withFixture(async (f) => {
+    const padded = {
+      project: '  試験工事 ',
+      requester: ' 試験者  ',
+      dept: '\t試験部\n',
+      partNo: ' Z9-M0001 ',
+      lot: ' L1 ',
+      qty: ' 3 ',
+      inspMethod: ' UT ',
+      weldNo: ' W-1 ',
+      title: '  試験依頼 ',
+      note: '\n  試験のメモ  \n',
+      dueDate: ' 2026-12-01 '
+    }
+    const r = await f.post(formPath(f), f.member, { ...FORM, ...padded })
+    assert.equal(r.status, 201, r.text)
+    const card = f.room.getCard((r.json() as { id: string }).id)!
+    assert.deepEqual(
+      { project: card.project, requester: card.requester, dept: card.dept, partNo: card.partNo, lot: card.lot, qty: card.qty, inspMethod: card.inspMethod, weldNo: card.weldNo, title: card.title, note: card.note, dueDate: card.dueDate },
+      { project: '試験工事', requester: '試験者', dept: '試験部', partNo: 'Z9-M0001', lot: 'L1', qty: '3', inspMethod: 'UT', weldNo: 'W-1', title: '試験依頼', note: '試験のメモ', dueDate: '2026-12-01' }
+    )
+    const blankTitle = await f.post(formPath(f), f.member, { ...FORM, title: '   ' })
+    assert.equal(blankTitle.status, 201, blankTitle.text)
+    assert.equal(f.room.getCard((blankTitle.json() as { id: string }).id)!.title, '検査依頼')
+    // 前の空白は長さの上限に数えない(40 文字の依頼者が、前の空白のせいで欠けない)
+    const long = await f.post(formPath(f), f.member, { ...FORM, requester: `   ${'あ'.repeat(40)}` })
+    assert.equal(f.room.getCard((long.json() as { id: string }).id)!.requester, 'あ'.repeat(40))
   })
 })
 
@@ -581,15 +614,95 @@ test('操作した人の資格が取れないとき: セッションが無けれ
   }
 })
 
+test('gembase が 401(トークンが通らない)なら、読むときも書くときも 401「ログインし直してください」を返す。カードは変えない', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const before = protectedOf(f, id)
+    f.gembase.queryScript = () => new GembaseError('rejected', 401, 'UNAUTHORIZED', 'token expired')
+    const readFail = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' })
+    assert.equal(readFail.status, 401)
+    assert.deepEqual(readFail.json(), { error: 'ログインし直してください' })
+    assert.equal(f.gembase.updates.length, 0)
+    f.gembase.queryScript = () => 'ok'
+    f.gembase.updateScript = () => new GembaseError('rejected', 401, 'UNAUTHORIZED', 'token expired')
+    const writeFail = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' })
+    assert.equal(writeFail.status, 401)
+    assert.deepEqual(writeFail.json(), { error: 'ログインし直してください' })
+    assert.equal(f.gembase.updates.length, 1)
+    assert.deepEqual(protectedOf(f, id), before)
+    assert.equal(f.logs.join('\n').includes('token expired'), false, 'gembase の応答の文をログに出した')
+  })
+})
+
+test('想定外の例外(GembaseError でない)は 500 の固定の文で返し、種類の名前だけをログに出す。カードは変えない', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const before = protectedOf(f, id)
+    for (const target of ['query', 'update'] as const) {
+      const m = mock.method(f.gembase, target, async () => {
+        throw new TypeError('boom SECRET-DETAIL')
+      })
+      const r = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' })
+      m.mock.restore()
+      assert.equal(r.status, 500, target)
+      assert.deepEqual(r.json(), { error: '操作に失敗しました' })
+      assert.deepEqual(protectedOf(f, id), before, target)
+    }
+    const all = f.logs.join('\n')
+    assert.ok(all.includes('TypeError'), '種類の名前が出ていない')
+    assert.equal(all.includes('SECRET-DETAIL'), false, '例外の文をログに出した')
+  })
+})
+
+test('PUT が成功したあとのカードへの写しで例外が出ても、PUT の失敗(500)とは返さない。受付は更新済みで、読み戻して 200', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const original = f.room.setServerFields.bind(f.room)
+    let first = true
+    const m = mock.method(f.room, 'setServerFields', (...args: Parameters<Room['setServerFields']>) => {
+      if (first) {
+        first = false
+        throw new RangeError('after-put SECRET-DETAIL')
+      }
+      return original(...args)
+    })
+    try {
+      const r = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' })
+      assert.equal(r.status, 200, r.text)
+      assert.deepEqual(r.json(), { no: 'R-0001', syncState: '', syncError: '', status: '取消', intakeState: '取消' })
+    } finally {
+      m.mock.restore()
+    }
+    assert.equal(f.gembase.updates.length, 1, 'PUT は 1 回だけ(失敗として再送しない)')
+    assert.equal(f.gembase.byId('1').intakeState, '取消')
+    const all = f.logs.join('\n')
+    assert.ok(all.includes('RangeError'), '失敗の種類がログに無い')
+    assert.equal(all.includes('SECRET-DETAIL'), false)
+  })
+})
+
+test('cardView は routes/card-view.ts にあり、フォームの道と受付の操作の道の両方がそこから読む(道どうしで読み合わない)', async () => {
+  const { cardView } = await import('../src/routes/card-view')
+  const card = { ...defaultsFor('request-card'), id: 's_v', no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定', note: '出さない' } as never
+  assert.deepEqual(cardView(card), { no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定' })
+  const read = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
+  const rooms = read('../src/routes/rooms.ts')
+  const intake = read('../src/routes/intake-state.ts')
+  assert.ok(/from '\.\/card-view'/.test(rooms), 'rooms.ts が card-view から読んでいない')
+  assert.ok(/from '\.\/card-view'/.test(intake), 'intake-state.ts が card-view から読んでいない')
+  assert.ok(!/from '\.\/rooms'/.test(intake), 'intake-state.ts が rooms.ts から読んでいる')
+  assert.ok(!/export function cardView/.test(rooms), 'rooms.ts に cardView が残っている')
+})
+
 // ---- 設定・外した道 ----------------------------------------------------------------
-test('/api/board-config: recordUrl と deskUrlSchemes だけ(トークン・bearer を入れない)。未ログインは 401', async () => {
+test('/api/board-config: recordUrl だけ(机の URL の形は共有の定義 shared/links.ts にあり、画面に渡す設定ではない)。トークン・bearer を入れない。未ログインは 401', async () => {
   await withFixture(async (f) => {
     const id = await createLinked(f)
     await f.post(statePath(f, id), f.admin, { to: '差戻し', reason: '理由' })
     for (const cookie of [f.member, f.admin]) {
       const r = await f.get('/api/board-config', cookie)
       assert.equal(r.status, 200)
-      assert.deepEqual(r.json(), { recordUrl: RECORD_URL, deskUrlSchemes: ['http:', 'https:'] })
+      assert.deepEqual(r.json(), { recordUrl: RECORD_URL })
       for (const secret of [TOKEN, REQUEST_TOKEN, 'eyJ', 'Bearer', PW]) assert.equal(r.text.includes(secret), false, `board-config に ${secret} が入った`)
     }
     assert.equal((await f.get('/api/board-config')).status, 401)

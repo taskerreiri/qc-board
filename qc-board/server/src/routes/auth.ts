@@ -30,11 +30,12 @@ export function authRoutes(auth: Auth): Router {
       })
       return
     }
-    // 有効な Cookie を持ったままのログインは、古いセッション(と、その接続)を先に終わらせる(別の人でも、同じ人でも)
-    auth.logout(req)
     try {
       const { cookie, user } = await auth.login(username, password)
       loginLimiter.resetAll(keys)
+      // 有効な Cookie を持ったままのログインは、成功したあとで古いセッション(と、その接続)を終わらせる(別の人でも、同じ人でも)。
+      // 先に終わらせると、打ち間違い・権限なし・窓口の不調で、別の画面で使っているセッションまで巻き込む
+      auth.logout(req)
       res.setHeader('Set-Cookie', cookie)
       // sid・トークンは返さない(画面に出す物は名前と役割だけ)
       res.json({ name: user.name, role: user.role })

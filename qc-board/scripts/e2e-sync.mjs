@@ -282,6 +282,15 @@ try {
   )
   ok('「gembase で開く」が設定の URL の {id} を受付の $id にしたリンクになる', await waitFor(async () => (await a.locator('[data-testid="open-gembase"]').getAttribute('href')) === `${g.url}/app/intake/${in1.id}`))
 
+  // 机の URL: 机が作る形(pdfdesk://open?page_key=<符号化した頁キー>)だけがリンクになる。ボードだけの欄なので gembase には送らない
+  const deskGood = 'pdfdesk://open?page_key=Z9-N10-1.pdf%23p001%2343878f9d85f31217'
+  await a.fill(field('deskUrl'), 'https://example.test/desk')
+  ok('机の URL が机の形でなければ(http(s) でも)リンクにせず、その旨を出す', await waitFor(async () => (await a.locator('[data-testid="desk-url-invalid"]').count()) === 1 && (await a.locator('[data-testid="open-desk"]').count()) === 0))
+  await a.fill(field('deskUrl'), deskGood)
+  ok('机の形の URL なら「机で開く」のリンクになる(href はそのまま、新しい頁は開かない)', await waitFor(async () => (await a.locator('[data-testid="open-desk"]').getAttribute('href')) === deskGood && (await a.locator('[data-testid="open-desk"]').getAttribute('target')) === null && (await a.locator('[data-testid="desk-url-invalid"]').count()) === 0))
+  await a.waitForTimeout(2600) // 送る前の 2 秒まとめを越えて、ボードだけの欄は gembase に送られないことを見る
+  ok('机の URL(ボードだけの欄)を直しても、カードは 更新待ち にならず、gembase の受付の版も進まない', (await a.evaluate((id) => window.__qcEditor.getShape(id).syncState, c1)) === '' && intakeOf(in1.id).revision === '1')
+
   // 直した欄が gembase の受付に届く(2 秒まとめて、本人のトークンで)
   await a.waitForTimeout(400) // 取り消し単位(300ms)を分けるため
   await a.fill(field('lot'), 'L-EDITED')

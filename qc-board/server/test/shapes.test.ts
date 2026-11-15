@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as shapesModule from '../../shared/shapes'
 import { CLOSED_STATUSES, REQUEST_RECORD_COLUMNS, defaultsFor, normalizeDate, normalizeShape, toCsv, toRequestRecord, type RequestCardShape } from '../../shared/shapes'
-import { DESK_URL_SCHEMES, DISPLAY_STATES, INSP_METHODS, INTAKE_STATES, LEGACY_STATUS, SYNC_STATES } from '../../shared/vocab'
+import { DESK_URL_PREFIX, DISPLAY_STATES, INSP_METHODS, INTAKE_STATES, LEGACY_STATUS, SYNC_STATES } from '../../shared/vocab'
 
 function norm(raw: Record<string, unknown>): RequestCardShape {
   const s = normalizeShape({ type: 'request-card', id: 's_old1', ...raw })
@@ -17,7 +17,7 @@ test('vocab: 語彙の定数は設計どおり', () => {
   assert.deepEqual([...INSP_METHODS], ['外観', 'UT', 'RT', 'PT', 'MT', 'LT', '寸法', '塗装', '機能', 'その他'])
   assert.deepEqual({ ...LEGACY_STATUS }, { 未受付: '受付', 検査中: '実施中' })
   assert.deepEqual([...SYNC_STATES], ['', '下書き', '送信待ち', '更新待ち', '旧番号', 'エラー'])
-  assert.deepEqual([...DESK_URL_SCHEMES], ['http:', 'https:'])
+  assert.equal(DESK_URL_PREFIX, 'pdfdesk://open?page_key=')
   for (const to of Object.values(LEGACY_STATUS)) assert.ok((DISPLAY_STATES as readonly string[]).includes(to), to)
   for (const s of CLOSED_STATUSES) assert.ok((DISPLAY_STATES as readonly string[]).includes(s), s)
 })
@@ -145,9 +145,39 @@ test('toCsv: 同期済み(空)は空のセル、引用符は二重にして囲�
   assert.equal(toCsv([]).slice(1).split('\r\n').length, 2, '見出し行 + 末尾の改行')
 })
 
-test('toCsv: 式の先頭文字(= + - @)は今のところ特別扱いしない(変えるなら別の判断)', () => {
-  const rec = toRequestRecord(cardOf({ note: '=1+1' }), 'ボード1')
-  assert.ok(toCsv([rec]).includes('"=1+1"'))
+test("toCsv: セルの先頭が = + - @ タブ CR のとき、先頭に ' を付ける(表計算で式として実行させない)", () => {
+  for (const lead of ['=', '+', '-', '@', '\t', '\r']) {
+    const rec = toRequestRecord(cardOf({ note: `${lead}1+1` }), 'ボード1')
+    assert.ok(toCsv([rec]).includes(`"'${lead}1+1"`), JSON.stringify(lead))
+  }
+  // 式の呼び出しや引用符つきでも、引用符は二重にして囲む(RFC 4180 の読み方は変わらない)
+  const call = toRequestRecord(cardOf({ note: '=HYPERLINK("http://x","y")' }), 'ボード1')
+  assert.ok(toCsv([call]).includes(`"'=HYPERLINK(""http://x"",""y"")"`))
+  // 先頭以外の記号・日本語・日付は触らない
+  const plain = toRequestRecord(cardOf({ note: 'a=b+c-d@e', project: '試験工事', dueDate: '2026-12-01', lot: '1-2' }), 'ボード1')
+  const cells = cellsOf(toCsv([plain]).slice(1).split('\r\n')[1]!)
+  assert.equal(cells[colKeys().indexOf('note')], 'a=b+c-d@e')
+  assert.equal(cells[colKeys().indexOf('project')], '試験工事')
+  assert.equal(cells[colKeys().indexOf('dueDate')], '2026-12-01')
+  assert.equal(cells[colKeys().indexOf('lot')], '1-2')
+})
+
+test("toCsv: 見出し行には ' を付けない(セルだけ)。全部の文字のセルが対象で、真偽の列・空のセルは今までどおり", () => {
+  const rec = toRequestRecord(cardOf({ no: '=cmd|x', title: '+t', project: '-p', dept: '@d', partNo: '\tx', lot: '\rl', requester: '=r', assignee: '=a', archived: true, syncState: '' }), 'ボード1')
+  const [head, row] = toCsv([rec]).slice(1).split('\r\n')
+  assert.deepEqual(cellsOf(head!), REQUEST_RECORD_COLUMNS.map((c) => c.label), '見出しが変わった')
+  const cells = cellsOf(row!)
+  const at = (key: string) => cells[colKeys().indexOf(key)]
+  assert.equal(at('no'), "'=cmd|x")
+  assert.equal(at('title'), "'+t")
+  assert.equal(at('project'), "'-p")
+  assert.equal(at('dept'), "'@d")
+  assert.equal(at('partNo'), "'\tx")
+  assert.equal(at('lot'), "'\rl")
+  assert.equal(at('requester'), "'=r")
+  assert.equal(at('assignee'), "'=a")
+  assert.equal(at('archived'), '1')
+  assert.equal(at('syncState'), '')
 })
 
 // ---- CSV 取込は無い、日付の読みは残る -------------------------------------------------

@@ -298,14 +298,18 @@ test('clientKeyFor: 部屋・図形・秘密のどれが違っても別の鍵', 
 })
 
 // ---- deskHref -------------------------------------------------------------
-test('deskHref: http(s) の絶対 URL だけ返す', () => {
-  assert.equal(deskHref('https://x/y'), 'https://x/y')
-  assert.equal(deskHref('http://127.0.0.1:5000/desk?a=1'), 'http://127.0.0.1:5000/desk?a=1')
-  assert.equal(deskHref('  https://x/y  '), 'https://x/y')
+test('deskHref: 机の contract(pdfdesk://open?page_key=<符号化した頁キー>)の URL だけ返す(詳しい例は desk-link.test.ts)', () => {
+  const url = 'pdfdesk://open?page_key=Z9-N10-1.pdf%23p001%2343878f9d85f31217'
+  assert.equal(deskHref(url), url)
 })
 
-test('deskHref: javascript・相対・ほかの形式・壊れた値は null', () => {
+test('deskHref: http(s)・javascript・相対・ほかの形式・壊れた値は null', () => {
   for (const bad of [
+    'https://x/y',
+    'http://127.0.0.1:5000/desk?a=1',
+    '  https://x/y  ',
+    ' pdfdesk://open?page_key=Z9-N10-1.pdf%23p001%2343878f9d85f31217',
+    'pdfdesk://open?page_key=x',
     'javascript:alert(1)',
     'JavaScript:alert(1)',
     'java\tscript:alert(1)',

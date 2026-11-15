@@ -326,6 +326,9 @@ export class Auth {
     const result = asObject(reply.body?.['AuthenticationResult'])
     const access = nonEmptyString(result?.['AccessToken'])
     if (!access) return 'transient'
+    // 更新トークンを回転する設定では、応答に新しい物が入り、古い物はもう使えない。新しいアクセストークンの検査(JWKS の取得で一時的に失敗しうる)より先に受け取る
+    const rotated = nonEmptyString(result?.['RefreshToken'])
+    if (rotated) s.refresh = rotated
 
     let verified: { name: string; role: Role | null; expMs: number }
     try {
@@ -338,9 +341,6 @@ export class Auth {
     s.access = access
     s.accessExp = verified.expMs
     s.user = { ...s.user, role: verified.role }
-    // 更新トークンを回転する設定では、応答に新しい物が入る。古い物はもう使えないので、以後はこちらで取り直す
-    const rotated = nonEmptyString(result?.['RefreshToken'])
-    if (rotated) s.refresh = rotated
     return 'ok'
   }
 

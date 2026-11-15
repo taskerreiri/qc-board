@@ -143,7 +143,8 @@ export function CardEditor({
             </a>
           )}
           {deskLink && (
-            <a className="btn" href={deskLink} target="_blank" rel="noopener noreferrer" data-testid="open-desk">
+            // 机のアプリを呼び出す pdfdesk:// の URL。新しい頁は開かない(開くと、アプリを呼んだあとに空の頁が残る)
+            <a className="btn" href={deskLink} data-testid="open-desk">
               机で開く
             </a>
           )}
@@ -262,7 +263,12 @@ export function CardEditor({
       </div>
       {field('件名', 'title')}
       {field('担当検査員', 'assignee')}
-      {field('机の URL', 'deskUrl', { placeholder: 'https://' })}
+      {field('机の URL', 'deskUrl', { placeholder: 'pdfdesk://open?page_key=…' })}
+      {p.deskUrl.trim() !== '' && !deskLink && (
+        <p className="hint" data-testid="desk-url-invalid">
+          机が作る形(pdfdesk://open?page_key=…)ではないので、リンクにしません
+        </p>
+      )}
       <div className="field">
         <span>依頼日</span>
         <span className="grid__ro" data-field="requestedAt">

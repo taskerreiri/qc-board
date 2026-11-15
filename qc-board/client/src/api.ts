@@ -134,7 +134,6 @@ export async function setIntakeState(roomId: string, shapeId: string, to: '確�
 /** 画面に渡す設定(秘密は入っていない)。recordUrl は gembase の画面の URL の型({id} を受付の $id に置き換える) */
 export interface BoardConfig {
   recordUrl: string
-  deskUrlSchemes: string[]
 }
 export async function fetchBoardConfig(): Promise<BoardConfig> {
   return json(await fetch('/api/board-config'))

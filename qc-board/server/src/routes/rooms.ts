@@ -5,8 +5,8 @@ import { validateCard } from '../gembase/mapping'
 import type { Room, RoomManager } from '../rooms'
 import { SAFE_ID } from '../config'
 import { defaultsFor, type RequestCardShape } from '../../../shared/shapes'
-import { DESK_URL_SCHEMES } from '../../../shared/vocab'
 import { badBody } from './body'
+import { cardView } from './card-view'
 
 /** 番号を待つ時計。試験では、実時間ではなく作り物の時計を進める物に差し替える */
 export interface WaitClock {
@@ -30,11 +30,6 @@ export interface RoomRouteDeps {
 /** フォームの応答が、gembase の番号を待つ長さ(ミリ秒) */
 export const NUMBER_WAIT_MS = 10_000
 const NUMBER_POLL_MS = 200
-
-/** カードの状態の見せ方(フォームの完了画面が番号を待つのに使う)。守る欄の一部だけで、受付の中身は返さない */
-export function cardView(card: RequestCardShape) {
-  return { no: card.no, syncState: card.syncState, syncError: card.syncError, status: card.status, intakeState: card.intakeState }
-}
 
 /**
  * 作ったカードに gembase の番号が付くのを、最大 NUMBER_WAIT_MS 待つ(カードを部屋の中で読み続けるだけで、HTTP は使わない)。
@@ -69,9 +64,9 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     res.status(201).json(await rooms.create(name))
   })
 
-  // 画面に渡す設定。トークンなどの秘密は入れない(gembase の画面の URL の型と、机の URL を開いてよい scheme だけ)
+  // 画面に渡す設定。トークンなどの秘密は入れない(gembase の画面の URL の型だけ。机の URL の形は shared/links.ts の決めで、画面もそこから読む)
   r.get('/api/board-config', auth.require('viewer'), (_req, res) => {
-    res.json({ recordUrl: deps.recordUrl, deskUrlSchemes: DESK_URL_SCHEMES })
+    res.json({ recordUrl: deps.recordUrl })
   })
 
   r.get('/api/rooms/:id/requests', auth.require('viewer'), async (req, res) => {
@@ -97,7 +92,8 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
   // 依頼フォームからの投入(カード作成はサーバー側。添付画像は先に /api/uploads へ PUT しておく)
   r.post('/api/rooms/:id/requests', auth.require('member'), express.json({ limit: '1mb' }), badBody, async (req: Request, res: Response) => {
     const b = req.body ?? {}
-    const str = (v: unknown, max = 200) => String(v ?? '').slice(0, max)
+    // どの文字欄も前後の空白を落としてから長さを切る(validateCard・mapping が読むときの trim と同じ。前の空白で上限を食わない)
+    const str = (v: unknown, max = 200) => String(v ?? '').trim().slice(0, max)
     const input = {
       title: str(b.title) || '検査依頼',
       project: str(b.project),
@@ -108,7 +104,7 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
       lot: str(b.lot),
       qty: str(b.qty, 20),
       note: str(b.note, 2000),
-      dueDate: str(b.dueDate, 20).trim(),
+      dueDate: str(b.dueDate, 20),
       priority: b.priority === '至急' ? ('至急' as const) : ('通常' as const),
       requester: str(b.requester, 40)
     }

@@ -457,12 +457,16 @@ export function toRequestRecord(card: RequestCardShape, boardName: string): Requ
   }
 }
 
-/** Excel で開ける CSV(BOM 付き UTF-8) */
+/** 表計算が式として実行しうる先頭の文字(= + - @ タブ CR)。セルの先頭にあれば ' を付けて文字として読ませる(CSV の式の注入) */
+const FORMULA_LEAD = /^[=+\-@\t\r]/
+
+/** Excel で開ける CSV(BOM 付き UTF-8)。見出し行はそのまま。セルは、先頭が式の文字なら ' を付けてから、引用符で囲む(" は二重にする) */
 export function toCsv(records: RequestRecord[]): string {
-  const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`
-  const head = REQUEST_RECORD_COLUMNS.map((c) => esc(c.label)).join(',')
+  const quote = (v: string) => `"${v.replace(/"/g, '""')}"`
+  const cell = (v: string) => quote(FORMULA_LEAD.test(v) ? `'${v}` : v)
+  const head = REQUEST_RECORD_COLUMNS.map((c) => quote(c.label)).join(',')
   const rows = records.map((r) =>
-    REQUEST_RECORD_COLUMNS.map((c) => esc(typeof r[c.key] === 'boolean' ? (r[c.key] ? '1' : '') : String(r[c.key]))).join(',')
+    REQUEST_RECORD_COLUMNS.map((c) => cell(typeof r[c.key] === 'boolean' ? (r[c.key] ? '1' : '') : String(r[c.key] ?? ''))).join(',')
   )
   return '﻿' + [head, ...rows].join('\r\n') + '\r\n'
 }

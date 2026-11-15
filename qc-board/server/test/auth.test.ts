@@ -940,6 +940,89 @@ test('POST /api/auth/login: 有効な Cookie を持ったままログインし�
   }
 })
 
+test('POST /api/auth/login: 失敗したログイン(打ち間違い・権限なし・窓口の不調・想定外)では、Cookie を持った今のセッションを終わらせない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    s.cognito.users.set('nogroup', { password: PW })
+    const first = await postJson(f, '/api/auth/login', { username: 'alice', password: PW })
+    const cookie = cookieOf(first.headers['set-cookie']![0]!)
+    const alive = async (): Promise<boolean> => (await call(f.port, { path: '/api/auth/me', headers: { cookie } })).status === 200
+    assert.ok(await alive())
+
+    const wrong = await postJson(f, '/api/auth/login', { username: 'alice', password: 'wrong-password' }, { cookie })
+    assert.equal(wrong.status, 401)
+    assert.ok(await alive(), '打ち間違いで今のセッションが終わった')
+
+    const denied = await postJson(f, '/api/auth/login', { username: 'nogroup', password: PW }, { cookie })
+    assert.equal(denied.status, 403)
+    assert.ok(await alive(), '権限なしのログインで今のセッションが終わった')
+
+    const empty = await postJson(f, '/api/auth/login', { username: '', password: '' }, { cookie })
+    assert.equal(empty.status, 401)
+    assert.ok(await alive(), '空の入力で今のセッションが終わった')
+
+    s.cognito.override = () => rawReply(503, {})
+    const down = await postJson(f, '/api/auth/login', { username: 'bob', password: PW }, { cookie })
+    assert.equal(down.status, 503)
+    assert.ok(await alive(), '窓口の不調で今のセッションが終わった')
+    s.cognito.override = undefined
+
+    // 失敗したログインは新しい Cookie も出さない
+    assert.equal(wrong.headers['set-cookie'], undefined)
+    assert.equal(down.headers['set-cookie'], undefined)
+    assert.equal(s.auth.activeSessions(), 1)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('POST /api/auth/login: 成功したあとに古いセッションを終わらせる(終わった接続の通知は 1 回、新しいセッションは残る)', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    const ended: string[] = []
+    s.auth.onSessionEnd((sid) => ended.push(sid))
+    const first = await postJson(f, '/api/auth/login', { username: 'alice', password: PW })
+    const oldCookie = cookieOf(first.headers['set-cookie']![0]!)
+    const oldSid = s.auth.userFromRequest(reqWith(oldCookie))!.sid
+    const second = await postJson(f, '/api/auth/login', { username: 'alice', password: PW }, { cookie: oldCookie })
+    assert.equal(second.status, 200)
+    assert.deepEqual(ended, [oldSid])
+    assert.equal((await call(f.port, { path: '/api/auth/me', headers: { cookie: cookieOf(second.headers['set-cookie']![0]!) } })).status, 200)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('credentialFor: 回転した更新トークンは、新しいアクセストークンの検査より先に受け取る(JWKS が一時的に取れなくても失わない)', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const first = [...s.cognito.refreshTokens.keys()][0]!
+  const rotated = 'refresh.rotated-before-verify.SECRET'
+  s.clock.t += 56 * MIN
+  s.cognito.override = (c) => {
+    if (c.body.AuthFlow !== 'REFRESH_TOKEN_AUTH') return undefined
+    s.cognito.refreshTokens.delete(first) // 回転: 古い更新トークンはここで使えなくなる
+    s.cognito.refreshTokens.set(rotated, 'alice')
+    // 鍵の入れ替わり(JWKS に無い kid)で JWKS を取り直しに行き、その取得が失敗する
+    return rawReply(200, {
+      AuthenticationResult: { AccessToken: mintToken(s.cognito.claimsFor('alice'), { header: { kid: 'rotated-kid' } }), RefreshToken: rotated, ExpiresIn: 3600, TokenType: 'Bearer' }
+    })
+  }
+  s.cognito.jwksOverride = () => rawReply(500, {})
+  assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice', '一時の失敗でセッションが消えた')
+
+  // JWKS が戻れば、回転した更新トークンで取り直せる(古い物で取り直して断られない)
+  s.cognito.override = undefined
+  s.cognito.jwksOverride = undefined
+  const next = await credential(s, a.user.sid)
+  assert.ok(next, '回転した更新トークンを失い、取り直しを断られた')
+  assert.equal(s.cognito.initiate.at(-1)!.body.AuthParameters?.['REFRESH_TOKEN'], rotated)
+  assert.equal(s.auth.activeSessions(), 1)
+})
+
 test('onSessionEnd: ログアウト・期限切れ(掃除・使われたとき)・取り直しの拒否のどれでも、そのセッションの sid で 1 回だけ呼ばれる', async () => {
   const s = setup()
   const ended: string[] = []

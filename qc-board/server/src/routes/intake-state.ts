@@ -7,7 +7,7 @@ import { MSG_NOT_FOUND, describeErrors, errName, msgRefused } from '../gembase/s
 import type { RoomManager } from '../rooms'
 import { INTAKE_ACTIONS, type IntakeAction } from '../../../shared/vocab'
 import { badBody } from './body'
-import { cardView } from './rooms'
+import { cardView } from './card-view'
 
 /**
  * ボードから動かせる受付の操作(確定・差戻し・取消)。admin だけ。
@@ -100,6 +100,8 @@ export function intakeStateRoutes(auth: Auth, rooms: RoomManager, deps: IntakeSt
       return
     }
 
+    let done: { revision: string }
+    let fromState: string
     try {
       // 今の受付を、その人のトークンで読み直す(カードの intakeState・版は古いことがある)
       const found = await deps.gembase.query('intake', intakesByIdQuery([card.gembaseId]), cred)
@@ -117,13 +119,19 @@ export function intakeStateRoutes(auth: Auth, rooms: RoomManager, deps: IntakeSt
         res.status(409).json({ error: `${from === '' ? '状態の分からない' : from}の受付は ${to} にできません` })
         return
       }
-      const done = await deps.gembase.update('intake', card.gembaseId, intakeStateUpdate(to, reason), intakeRevisionOf(intake) || null, cred)
-      // 版と、受付の状態の結果を先にカードへ写す(直しの待ちがあるカードは読み戻しが飛ばされるので、版が古いまま次の送信が衝突しないように)。読み戻しが本当の値で上書きする
-      room.setServerFields(shapeId, { gembaseRevision: done.revision, intakeState: to, status: displayState(to, []) }, user.name)
-      console.log(`[intake-state] ${shapeId} ${from} -> ${to} by ${user.name}`)
+      done = await deps.gembase.update('intake', card.gembaseId, intakeStateUpdate(to, reason), intakeRevisionOf(intake) || null, cred)
+      fromState = from
     } catch (e) {
       refuse(res, e)
       return
+    }
+    // ここから先は gembase の更新が済んだあと。ここで例外が出ても、更新の失敗(500)とは返さない(受付は変わっている。カードは下の読み戻しが本当の値にする)
+    try {
+      // 版と、受付の状態の結果を先にカードへ写す(直しの待ちがあるカードは読み戻しが飛ばされるので、版が古いまま次の送信が衝突しないように)。読み戻しが本当の値で上書きする
+      room.setServerFields(shapeId, { gembaseRevision: done.revision, intakeState: to, status: displayState(to, []) }, user.name)
+      console.log(`[intake-state] ${shapeId} ${fromState} -> ${to} by ${user.name}`)
+    } catch (e) {
+      console.error(`[intake-state] 受付は更新済み。カードへの写しに失敗しました(${errName(e)})。読み戻しで合わせます`)
     }
     await deps.sync.pullCard(roomId, shapeId)
     const after = room.getCard(shapeId)

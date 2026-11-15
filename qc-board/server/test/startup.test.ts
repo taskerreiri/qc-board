@@ -159,6 +159,10 @@ test('起動: 設定が揃えば立ち上がり、Cognito でログインでき�
     assert.equal((await call(port, { path: '/api/health' })).status, 200)
     assert.equal((await call(port, { path: '/api/health', headers: { host: 'evil.test' } })).status, 403)
     assert.equal((await call(port, { path: '/', headers: { host: `evil.test:${port}` } })).status, 403)
+    // もう一方の loopback 名(localhost)への GET は、公開 URL の同じ道筋へ 302
+    const alias = await call(port, { path: '/b/room1?card=s_1', headers: { host: `localhost:${port}` } })
+    assert.equal(alias.status, 302)
+    assert.equal(alias.headers['location'], `${publicUrl}/b/room1?card=s_1`)
 
     // オープンモード・代理ログインは無い
     assert.equal((await call(port, { path: '/api/auth/mode' })).status, 404)
@@ -189,7 +193,7 @@ test('起動: 設定が揃えば立ち上がり、Cognito でログインでき�
 
     // 画面に渡す設定(秘密を含まない)。外した道(kintone 送信・通知)は無い
     const config = await call(port, { path: '/api/board-config', headers: { cookie } })
-    assert.deepEqual(config.json(), { recordUrl: GOOD_JSON.recordUrl, deskUrlSchemes: ['http:', 'https:'] })
+    assert.deepEqual(config.json(), { recordUrl: GOOD_JSON.recordUrl })
     assert.equal((await call(port, { path: '/api/board-config' })).status, 401)
     assert.equal((await call(port, { path: '/api/notify/status', headers: { cookie } })).status, 404)
     assert.equal((await call(port, { path: '/api/notify/recent', headers: { cookie } })).status, 404)
