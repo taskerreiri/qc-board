@@ -1,0 +1,103 @@
+/**
+ * gembase 連携の設定。秘密でない物は config/gembase.json、秘密(2 つのトークン)は環境変数
+ * (起動時に .env を読み込んだ物。`node --env-file-if-exists=.env`)。
+ * 足りない物は「何が欠けているか」を文にして投げる。トークンの値は文に入れない。
+ */
+import { readFileSync } from 'node:fs'
+
+export interface GembaseConfig {
+  /** 例 https://<ホスト>/api(末尾の / なし) */
+  apiBase: string
+  /** gembase の画面の URL。`{id}` を受付の $id に置き換えて使う */
+  recordUrl: string
+  /** この図面ボードの公開 URL(末尾の / なし) */
+  publicUrl: string
+  cognito: { region: string; userPoolId: string; clientId: string }
+  /** Cognito の窓口。既定は https://cognito-idp.<region>.amazonaws.com/(QC_COGNITO_ENDPOINT で差し替え) */
+  cognitoEndpoint: string
+  /** JWKS の URL。既定は <窓口>の <poolId>/.well-known/jwks.json(QC_COGNITO_JWKS_URI で差し替え) */
+  cognitoJwksUri: string
+  /** ボード用トークン(intake の view/add/edit) */
+  intakeToken: string
+  /** 依頼の状態を読むトークン(request の view) */
+  requestToken: string
+}
+
+export interface GembaseConfigFs {
+  readFileSync(path: string, encoding: 'utf8'): string
+}
+
+export type GembaseEnv = Record<string, string | undefined>
+
+const DEFAULT_CONFIG_PATH = 'config/gembase.json'
+
+const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+function isHttpUrl(s: string): boolean {
+  try {
+    const u = new URL(s)
+    return u.protocol === 'http:' || u.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+const trimSlashes = (s: string): string => s.replace(/\/+$/, '')
+
+export function readGembaseConfig(env: GembaseEnv = process.env, fsImpl: GembaseConfigFs = { readFileSync }): GembaseConfig {
+  const path = text(env['QC_GEMBASE_CONFIG']) || DEFAULT_CONFIG_PATH
+
+  let raw: string
+  try {
+    raw = fsImpl.readFileSync(path, 'utf8')
+  } catch {
+    throw new Error(`${path} がありません(または読めません)。config/gembase.example.json をコピーして値を入れてください`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    // JSON.parse の文は本文の一部を含むので使わない
+    throw new Error(`${path} を JSON として読めません`)
+  }
+  const json = parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
+  const cog = json['cognito'] !== null && typeof json['cognito'] === 'object' ? (json['cognito'] as Record<string, unknown>) : {}
+
+  const apiBase = text(json['apiBase'])
+  const recordUrl = text(json['recordUrl'])
+  const publicUrl = text(json['publicUrl'])
+  const region = text(cog['region'])
+  const userPoolId = text(cog['userPoolId'])
+  const clientId = text(cog['clientId'])
+  const intakeToken = text(env['QC_GEMBASE_INTAKE_TOKEN'])
+  const requestToken = text(env['QC_GEMBASE_REQUEST_TOKEN'])
+
+  const problems: string[] = []
+  if (!apiBase) problems.push(`${path} の apiBase`)
+  else if (!isHttpUrl(apiBase)) problems.push(`${path} の apiBase(http か https の URL)`)
+  if (!recordUrl) problems.push(`${path} の recordUrl`)
+  else if (!isHttpUrl(recordUrl.replaceAll('{id}', '0')) || !recordUrl.includes('{id}')) problems.push(`${path} の recordUrl(http か https の URL で {id} を含める)`)
+  if (!publicUrl) problems.push(`${path} の publicUrl`)
+  else if (!isHttpUrl(publicUrl)) problems.push(`${path} の publicUrl(http か https の URL)`)
+  if (!region) problems.push(`${path} の cognito.region`)
+  if (!userPoolId) problems.push(`${path} の cognito.userPoolId`)
+  if (!clientId) problems.push(`${path} の cognito.clientId`)
+  if (!intakeToken) problems.push('環境変数(.env)の QC_GEMBASE_INTAKE_TOKEN')
+  if (!requestToken) problems.push('環境変数(.env)の QC_GEMBASE_REQUEST_TOKEN')
+  if (problems.length > 0) throw new Error(`gembase の設定が足りません: ${problems.join('、')}`)
+
+  const defaultEndpoint = `https://cognito-idp.${region}.amazonaws.com/`
+  const cognitoEndpoint = text(env['QC_COGNITO_ENDPOINT']) || defaultEndpoint
+  const cognitoJwksUri = text(env['QC_COGNITO_JWKS_URI']) || `${defaultEndpoint}${userPoolId}/.well-known/jwks.json`
+
+  return {
+    apiBase: trimSlashes(apiBase),
+    recordUrl,
+    publicUrl: trimSlashes(publicUrl),
+    cognito: { region, userPoolId, clientId },
+    cognitoEndpoint,
+    cognitoJwksUri,
+    intakeToken,
+    requestToken
+  }
+}

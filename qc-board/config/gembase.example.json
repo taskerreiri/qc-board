@@ -1,0 +1,10 @@
+{
+  "apiBase": "https://<gembase の API のアドレス>/api",
+  "recordUrl": "https://<gembase の画面のアドレス>/<受付の画面の道筋>/{id}",
+  "publicUrl": "http://127.0.0.1:<PORTS.md から採番したポート>",
+  "cognito": {
+    "region": "<リージョン>",
+    "userPoolId": "<ユーザープールID>",
+    "clientId": "<アプリクライアントID>"
+  }
+}
