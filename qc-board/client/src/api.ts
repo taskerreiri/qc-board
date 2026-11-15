@@ -32,22 +32,40 @@ export interface Me {
   role: Role
 }
 
+/** サーバーが返した失敗。status は HTTP の状態、errors は 400 で返る入力の不足の文(あれば) */
+export class ApiError extends Error {
+  readonly status: number
+  readonly errors: string[]
+  constructor(status: number, message: string, errors: string[] = []) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.errors = errors
+  }
+}
+
 async function json<T>(r: Response): Promise<T> {
   const body = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error((body as { error?: string }).error ?? `${r.status}`)
+  if (!r.ok) {
+    const b = body as { error?: unknown; errors?: unknown }
+    const errors = Array.isArray(b.errors) ? b.errors.filter((e): e is string => typeof e === 'string') : []
+    throw new ApiError(r.status, typeof b.error === 'string' ? b.error : (errors[0] ?? `${r.status}`), errors)
+  }
   return body as T
 }
 
-export async function authMode(): Promise<'open' | 'password'> {
-  return (await json<{ mode: 'open' | 'password' }>(await fetch('/api/auth/mode'))).mode
+/** ログイン画面へ(入り直したら今の頁へ戻る)。セッションが終わったとき・401 のときに使う */
+export function loginPath(): string {
+  return `/?next=${encodeURIComponent(window.location.pathname + window.location.search)}`
 }
 
-export async function login(name: string, password?: string): Promise<Me> {
+/** gembase と同じユーザー名・パスワードで入る */
+export async function login(username: string, password: string): Promise<Me> {
   return json(
     await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, password })
+      body: JSON.stringify({ username, password })
     })
   )
 }
@@ -62,45 +80,25 @@ export async function me(): Promise<Me | null> {
   return json(r)
 }
 
-// ---- kintone ------------------------------------------------------------
-export interface KintoneStatus {
-  mode: 'mock' | 'configured' | 'unconfigured'
-  baseUrl?: string
-  appId?: string
-}
-export async function kintoneStatus(): Promise<KintoneStatus> {
-  return json(await fetch('/api/kintone/status'))
-}
-export async function kintoneSync(roomId: string): Promise<{ created: number; updated: number; total: number }> {
-  return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/kintone/sync`, { method: 'POST' }))
-}
-
-/** 埋め込み用ワンタイムトークンをセッションに交換する */
-export async function redeemToken(token: string): Promise<Me> {
-  return json(
-    await fetch('/api/auth/token', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token })
-    })
-  )
-}
-
 // ---- 依頼フォーム・履歴 -------------------------------------------------
 export interface RequestInput {
-  title: string
+  project: string
+  requester: string
   dept: string
   partNo: string
+  inspMethod: string
+  weldNo: string
   lot: string
   qty: string
-  note: string
+  title: string
   dueDate: string
   priority: '通常' | '至急'
-  requester?: string
+  note: string
   images: Array<{ id: string; name: string; w: number; h: number }>
 }
 
-export async function submitRequest(roomId: string, input: RequestInput): Promise<{ id: string; no: string }> {
+/** 依頼を出す。受付番号は gembase から付きしだいで、間に合わなければ no は空(カードの状態は fetchCardState で読む) */
+export async function submitRequest(roomId: string, input: RequestInput): Promise<{ id: string; no: string; syncState: string }> {
   return json(
     await fetch(`/api/rooms/${encodeURIComponent(roomId)}/requests`, {
       method: 'POST',
@@ -108,6 +106,42 @@ export async function submitRequest(roomId: string, input: RequestInput): Promis
       body: JSON.stringify(input)
     })
   )
+}
+
+/** カード 1 枚の同期の状態(番号・同期の札・理由・表示の状態・受付の状態)。受付の中身は返らない */
+export interface CardState {
+  no: string
+  syncState: string
+  syncError: string
+  status: string
+  intakeState: string
+}
+export async function fetchCardState(roomId: string, shapeId: string): Promise<CardState> {
+  return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/cards/${encodeURIComponent(shapeId)}`))
+}
+
+/** 受付の操作(admin だけ)。差戻し・取消は理由が要る。結果のカードは同期で画面に届く */
+export async function setIntakeState(roomId: string, shapeId: string, to: '確定' | '差戻し' | '取消', reason?: string): Promise<CardState> {
+  return json(
+    await fetch(`/api/rooms/${encodeURIComponent(roomId)}/cards/${encodeURIComponent(shapeId)}/intake-state`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(reason === undefined ? { to } : { to, reason })
+    })
+  )
+}
+
+/** 「gembase へ送る」: ボードで作って止めていたカードを送る(member 以上)。足りない欄は 400 の errors で返る */
+export async function sendCard(roomId: string, shapeId: string): Promise<CardState> {
+  return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/cards/${encodeURIComponent(shapeId)}/send`, { method: 'POST' }))
+}
+
+/** 画面に渡す設定(秘密は入っていない)。recordUrl は gembase の画面の URL の型({id} を受付の $id に置き換える) */
+export interface BoardConfig {
+  recordUrl: string
+}
+export async function fetchBoardConfig(): Promise<BoardConfig> {
+  return json(await fetch('/api/board-config'))
 }
 
 /** 画像をアップロードして id を返す(依頼フォーム・キャンバス共通) */

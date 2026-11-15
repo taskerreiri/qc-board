@@ -3,15 +3,19 @@ import { createServer } from 'node:http'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Auth } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, KINTONE_CONFIG, NOTIFY_CONFIG, PORT, UPLOAD_DIR, USERS_FILE, VERSION } from './config'
-import { Kintone } from './kintone'
+import { Auth, loadOrCreateSecret } from './auth'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, resolveHost, resolvePublicUrl } from './config'
+import { createGembaseClient } from './gembase/client'
+import { loadClientKey } from './gembase/client-key'
+import { readGembaseConfig, type GembaseConfig } from './gembase/config'
+import { createBoardSync, realSetTimer } from './gembase/sync'
 import { backup } from './maintenance'
-import { Notifier } from './notify'
+import { originGuard } from './origin'
 import { RoomManager } from './rooms'
 import { securityHeaders } from './security'
 import { adminRoutes } from './routes/admin'
 import { authRoutes } from './routes/auth'
+import { intakeStateRoutes } from './routes/intake-state'
 import { roomRoutes } from './routes/rooms'
 import { templateRoutes } from './routes/templates'
 import { uploadRoutes } from './routes/uploads'
@@ -19,25 +23,50 @@ import { versionRoutes } from './routes/versions'
 import { attachWebSocket } from './ws'
 
 
+// ---- 起動の前提: gembase・Cognito の設定が揃っていること(オープンモードは無い)----
+function refuseToStart(why: string): never {
+  console.error(`[qc-board] 起動できません: ${why}`)
+  process.exit(2)
+}
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) refuseToStart('環境変数 PORT が 1〜65535 の整数ではありません')
+let gembase: GembaseConfig
+let publicUrl: string
+let host: string
+try {
+  host = resolveHost(process.env)
+  gembase = readGembaseConfig()
+  publicUrl = resolvePublicUrl(process.env, gembase, PORT)
+} catch (e) {
+  // 設定の不足を文にした物。トークンの値は入っていない
+  refuseToStart(e instanceof Error ? e.message : 'gembase の設定を読めません')
+}
+
 await mkdir(UPLOAD_DIR, { recursive: true })
 
 const rooms = new RoomManager(join(DATA_DIR, 'rooms'))
 await rooms.init()
-const auth = new Auth(USERS_FILE, join(DATA_DIR, 'secret'), process.env['QC_EMBED_KEY'], BEHIND_HTTPS_PROXY)
-await auth.init()
-const kintone = new Kintone(KINTONE_CONFIG, process.env['KINTONE_MOCK'] === '1')
-await kintone.init()
-const notifier = new Notifier(NOTIFY_CONFIG)
-await notifier.init()
-if (process.env['QC_NOTIFY_WEBHOOK']) {
-  notifier.configure({ webhookUrl: process.env['QC_NOTIFY_WEBHOOK'], format: 'json' })
-}
-rooms.onHistory = (roomId, entries, room) => {
-  rooms
-    .meta(roomId)
-    .then((meta) => notifier.fromHistory(entries, roomId, meta?.name ?? roomId, (id) => room.getCard(id)))
-    .catch((err) => console.error('[notify] failed', err))
-}
+// Cookie の署名鍵(バックアップに入れない)と、clientKey の鍵(バックアップに入る)は別のファイル
+const secret = await loadOrCreateSecret(join(DATA_DIR, 'secret'))
+const clientKey = await loadClientKey(DATA_DIR)
+const auth = Auth.init({
+  secret,
+  cognito: { ...gembase.cognito, endpoint: gembase.cognitoEndpoint, jwksUri: gembase.cognitoJwksUri },
+  secureCookie: BEHIND_HTTPS_PROXY
+})
+// 期限が切れたセッションを定期に捨てる(その人の WebSocket もここで切れる)
+setInterval(() => auth.sweepExpired(), 60_000).unref()
+
+// ---- gembase との同期: 受付を作る・変更を送る・状態を読み戻す(開始は、待ち受けを始めたあと)----
+const gembaseClient = createGembaseClient({ apiBase: gembase.apiBase })
+const sync = createBoardSync({
+  rooms,
+  gembase: gembaseClient,
+  auth,
+  config: { intakeToken: gembase.intakeToken, requestToken: gembase.requestToken, publicUrl, retrySec: GEMBASE_RETRY_SEC, pullSec: GEMBASE_PULL_SEC },
+  clientKey,
+  now: Date.now,
+  setTimer: realSetTimer
+})
 
 // ---- 定期保守: バックアップ・自動アーカイブ ----------------------------------
 async function runBackup(): Promise<string | null> {
@@ -63,6 +92,8 @@ if (AUTO_ARCHIVE_DAYS > 0) {
 const app = express()
 app.disable('x-powered-by')
 if (BEHIND_HTTPS_PROXY) app.set('trust proxy', 1)
+// Host と Origin の検査(同じ端末の別の頁から Cookie 付きで届く操作を断つ)。静的配信を含む全部の要求に掛けるので一番手前に置く
+app.use(originGuard(publicUrl, PORT))
 // CSP などのセキュリティヘッダ。前段(Caddy)が居ない社内 LAN 構成でも効くよう、アプリ自身が付ける
 app.use(securityHeaders(BEHIND_HTTPS_PROXY))
 // 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要、内容は最小限)
@@ -70,10 +101,11 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, version: VERSION, rooms: rooms.openCount() })
 })
 app.use(authRoutes(auth))
-app.use(roomRoutes(auth, rooms, kintone))
+app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl }))
+app.use(intakeStateRoutes(auth, rooms, { gembase: gembaseClient, sync }))
 app.use(templateRoutes(auth))
 app.use(versionRoutes(auth, rooms))
-app.use(adminRoutes(auth, rooms, notifier, runBackup))
+app.use(adminRoutes(auth, rooms, runBackup))
 app.use(uploadRoutes(auth))
 
 // ---- 静的配信(ビルド済みクライアント) -------------------------------
@@ -91,16 +123,24 @@ if (existsSync(CLIENT_DIR)) {
 }
 
 const server = createServer(app)
-attachWebSocket(server, auth, rooms)
+attachWebSocket(server, auth, rooms, { port: PORT, publicUrl })
+
+// 巡回の開始。落ちていた間の送信待ちも、この一巡で同じ clientKey で送り直す
+void sync.start().catch((err) => console.error('[sync] 起動時の巡回に失敗', err instanceof Error ? err.name : typeof err))
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    rooms.closeAll().finally(() => process.exit(0))
+    // 飛んでいる送信は最大 3 秒だけ待つ(待たずに閉じても、送信待ちの印が残るので次の起動で同じ clientKey で送り直せる)
+    Promise.race([sync.stop(), new Promise<void>((resolve) => setTimeout(resolve, 3000).unref())])
+      .then(() => rooms.closeAll())
+      .finally(() => process.exit(0))
   })
 }
 
-server.listen(PORT, async () => {
+// 既定は 127.0.0.1(この端末の中だけ)。QC_HOST を変えない限り、LAN・ほかの端末からは繋がらない
+server.listen(PORT, host, () => {
+  // 起動の表示。gembase は apiBase のホスト名だけ、cognito はプール ID だけ(トークン・クライアント ID は出さない)
   console.log(
-    `[qc-board] http://localhost:${PORT}  data=${DATA_DIR}  auth=${await auth.mode()}  embed=${auth.embedEnabled() ? 'on' : 'off'}  kintone=${kintone.status().mode}  notify=${notifier.status().enabled ? 'on' : 'off'}  backup=${BACKUP_DIR || 'off'}  autoArchive=${AUTO_ARCHIVE_DAYS || 'off'}  httpsProxy=${BEHIND_HTTPS_PROXY ? 'on' : 'off'}`
+    `[qc-board] ${publicUrl}  host=${host}  port=${PORT}  gembase=${new URL(gembase.apiBase).hostname}  cognito=${gembase.cognito.userPoolId}  data=${DATA_DIR}  auth=cognito  backup=${BACKUP_DIR || 'off'}  autoArchive=${AUTO_ARCHIVE_DAYS || 'off'}  httpsProxy=${BEHIND_HTTPS_PROXY ? 'on' : 'off'}`
   )
 })

@@ -1,34 +1,15 @@
 /**
- * ボード上の図形データの定義。クライアント(描画)とサーバー(同期・kintone)の両方から参照する。
+ * ボード上の図形データの定義。クライアント(描画)とサーバー(同期・gembase)の両方から参照する。
  * Yjs の `shapes` マップに shapeId → Y.Map(この形の平坦なオブジェクト)で保持する。
  */
-export const REQUEST_STATUSES = ['未受付', '受付', '検査中', '保留', '差戻し', '完了', '取消'] as const
-export type RequestStatus = (typeof REQUEST_STATUSES)[number]
-/** 終了扱いの状態(アーカイブ対象) */
-export const CLOSED_STATUSES: readonly RequestStatus[] = ['完了', '取消']
+import { LEGACY_STATUS, type DisplayState, type IntakeState, type SyncState } from './vocab'
+
+/** 終了扱いの表示(アーカイブ対象) */
+export const CLOSED_STATUSES: readonly DisplayState[] = ['完了', '取消']
 export const PRIORITIES = ['通常', '至急'] as const
 export type Priority = (typeof PRIORITIES)[number]
 export const RESULTS = ['未判定', '合格', '条件付合格', '不合格'] as const
 export type InspectionResult = (typeof RESULTS)[number]
-
-/**
- * 状態遷移ルール(現在の状態 → 移れる状態)。運用に合わせてここを書き換える。
- * - 差戻し: 情報不足で依頼者に返す。依頼者が直したら「受付」へ
- * - 保留: 一時停止。再開は「受付」または「検査中」
- * - 完了 → 検査中: 不合格の再検査など
- */
-export const STATUS_TRANSITIONS: Record<RequestStatus, readonly RequestStatus[]> = {
-  未受付: ['受付', '差戻し', '取消'],
-  受付: ['検査中', '保留', '差戻し', '取消'],
-  検査中: ['完了', '保留', '差戻し', '受付'],
-  保留: ['受付', '検査中', '取消'],
-  差戻し: ['受付', '取消'],
-  完了: ['検査中'],
-  取消: ['未受付']
-}
-export function canTransition(from: RequestStatus, to: RequestStatus): boolean {
-  return from === to || (STATUS_TRANSITIONS[from] ?? []).includes(to)
-}
 
 export type ShapeType =
   | 'draw'
@@ -170,14 +151,23 @@ export interface FrameShape extends ShapeBase {
 }
 export interface RequestCardShape extends ShapeBase {
   type: 'request-card'
-  /** 受付番号(サーバーが採番。例 QC-2026-0001)。人が参照する主キー */
+  /** 受付番号(gembase が採番。例 20261116-001)。人が参照する主キー。古いカードの QC-YYYY-NNNN はそのまま残る */
   no: string
   title: string
+  /** 依頼部門(gembase の requester_dept) */
   dept: string
+  /** 工事名(gembase の project) */
+  project: string
+  /** 品番(gembase の items[0].target_id) */
   partNo: string
+  /** 検査方法(INSP_METHODS のどれか) */
+  inspMethod: string
+  /** 溶接線番号(UT のとき必須) */
+  weldNo: string
   lot: string
   qty: string
-  status: RequestStatus
+  /** 表示用の状態。受付と依頼の状態から丸めた結果で、ボードでは動かせない */
+  status: DisplayState
   /** 依頼者名(カード作成時のユーザー名を自動記録) */
   requester: string
   /** 依頼日 YYYY-MM-DD */
@@ -196,12 +186,58 @@ export interface RequestCardShape extends ShapeBase {
   judgedBy: string
   /** 判定日 YYYY-MM-DD */
   judgedAt: string
-  /** ボードから外した(一覧・kintone には残る) */
+  /** ボードから外した(一覧・gembase には残る) */
   archived: boolean
   /** 紐付けた図面・写真(画像図形)の id */
   linkedShapeIds: string[]
-  /** kintone 連携済みならレコード番号。未連携は空文字 */
-  kintoneRecordId: string
+  /** 机(別システム)の画面への URL。画面でリンクにするのは deskHref を通った物だけ */
+  deskUrl: string
+  /** gembase の受付レコード番号($id)。未送信は空文字 */
+  gembaseId: string
+  /** 最後に読んだ gembase の版($revision) */
+  gembaseRevision: string
+  /** gembase の受付の状態(要確認・確定・差戻し・取消)。未送信は空文字 */
+  intakeState: IntakeState | ''
+  /** gembase との同期の状態。空文字は同期済み */
+  syncState: SyncState
+  /** 同期に失敗した理由(画面に出す文) */
+  syncError: string
+  /** 受付が仕分けられた日時(gembase の受付の値の写し)。仕分け前は空。空でなければ両方向の欄はボードでは直せない(朝の画面で直す) */
+  sortedAt: string
+  /** 表示が 完了・取消 になった時刻(ミリ秒)。そうでなければ 0。自動アーカイブはここから数える */
+  closedAt: number
+  /** ボードで作った(クライアントから現れた)カード。人が「gembase へ送る」を押すまで gembase へ送らない */
+  sendHeld: boolean
+}
+
+/**
+ * 依頼カードの守る欄。クライアントが書いてもサーバーが戻す(書けるのはサーバー起点の更新だけ)。
+ * 値の出どころは gembase か、サーバーの判断(受付番号・受付の状態・同期の状態・検査の判定)
+ */
+export const PROTECTED_CARD_FIELDS = [
+  'no',
+  'gembaseId',
+  'gembaseRevision',
+  'status',
+  'intakeState',
+  'syncState',
+  'syncError',
+  'result',
+  'resultNote',
+  'judgedBy',
+  'judgedAt',
+  'sortedAt',
+  'closedAt',
+  'sendHeld'
+] as const satisfies readonly (keyof RequestCardShape)[]
+export type ProtectedCardField = (typeof PROTECTED_CARD_FIELDS)[number]
+
+/** gembase の受付と写し合う欄(カードの欄名)。どの欄コードに写すかは server/src/gembase/mapping.ts だけが知る */
+export const TWO_WAY_CARD_FIELDS = ['priority', 'project', 'dept', 'requester', 'dueDate', 'partNo', 'inspMethod', 'weldNo', 'lot', 'qty', 'note'] as const satisfies readonly (keyof RequestCardShape)[]
+
+/** 仕分け済みの受付のカードで、ボードからは直せない欄か(両方向の欄。件名・担当・机の URL などボードだけの欄は直せる) */
+export function sortedLocked(card: Pick<RequestCardShape, 'sortedAt'>, key: string): boolean {
+  return card.sortedAt !== '' && (TWO_WAY_CARD_FIELDS as readonly string[]).includes(key)
 }
 
 export type Shape =
@@ -274,11 +310,14 @@ export function defaultsFor(type: ShapeType): ShapeDefaults {
         h: CARD_H,
         no: '',
         title: '検査依頼',
-        dept: '製造1課',
+        dept: '',
+        project: '',
         partNo: '',
+        inspMethod: '',
+        weldNo: '',
         lot: '',
         qty: '',
-        status: '未受付',
+        status: '受付',
         requester: '',
         requestedAt: '',
         note: '',
@@ -291,7 +330,15 @@ export function defaultsFor(type: ShapeType): ShapeDefaults {
         judgedAt: '',
         archived: false,
         linkedShapeIds: [],
-        kintoneRecordId: ''
+        deskUrl: '',
+        gembaseId: '',
+        gembaseRevision: '',
+        intakeState: '',
+        syncState: '',
+        syncError: '',
+        sortedAt: '',
+        closedAt: 0,
+        sendHeld: false
       }
   }
 }
@@ -302,7 +349,7 @@ export function normalizeShape(raw: Record<string, unknown>): Shape | null {
   if (!type || typeof raw['id'] !== 'string') return null
   try {
     const d = defaultsFor(type)
-    return {
+    const s = {
       ...d,
       ...raw,
       x: Number(raw['x'] ?? 0),
@@ -314,6 +361,14 @@ export function normalizeShape(raw: Record<string, unknown>): Shape | null {
       locked: raw['locked'] === true,
       groupId: typeof raw['groupId'] === 'string' ? raw['groupId'] : null
     } as Shape
+    if (s.type === 'request-card') {
+      // 古い状態語(未受付・検査中)を今の表示に読み替える
+      const st = String(s.status)
+      if (Object.hasOwn(LEGACY_STATUS, st)) s.status = LEGACY_STATUS[st]!
+      // 古い QC-YYYY-NNNN のカードは gembase へ送らない。札だけ付けてそのまま残す
+      if (String(s.no).startsWith('QC-') && !s.gembaseId) s.syncState = '旧番号'
+    }
+    return s
   } catch {
     return null
   }
@@ -327,38 +382,42 @@ export function todayString(now = new Date()): string {
   return `${y}-${m}-${d}`
 }
 
-// ---- kintone 連携・CSV 用の平坦なレコード --------------------------------
+// ---- 一覧・CSV 用の平坦なレコード --------------------------------------------
 export interface RequestRecord {
   shapeId: string
   boardName: string
   no: string
   title: string
+  project: string
   dept: string
   partNo: string
+  inspMethod: string
+  weldNo: string
   lot: string
   qty: string
-  status: RequestStatus
+  status: DisplayState
+  /** gembase との同期の状態。空文字は同期済み */
+  syncState: SyncState
   requester: string
   requestedAt: string
   note: string
   assignee: string
   dueDate: string
   priority: Priority
-  result: InspectionResult
-  resultNote: string
-  judgedBy: string
-  judgedAt: string
   archived: boolean
-  kintoneRecordId: string
 }
 
 export const REQUEST_RECORD_COLUMNS: Array<{ key: keyof RequestRecord; label: string }> = [
   { key: 'no', label: '受付番号' },
   { key: 'status', label: '状態' },
+  { key: 'syncState', label: '同期' },
   { key: 'priority', label: '優先度' },
   { key: 'title', label: '件名' },
+  { key: 'project', label: '工事名' },
   { key: 'dept', label: '依頼部門' },
   { key: 'partNo', label: '品番' },
+  { key: 'inspMethod', label: '検査方法' },
+  { key: 'weldNo', label: '溶接線' },
   { key: 'lot', label: 'ロット' },
   { key: 'qty', label: '数量' },
   { key: 'requester', label: '依頼者' },
@@ -366,12 +425,7 @@ export const REQUEST_RECORD_COLUMNS: Array<{ key: keyof RequestRecord; label: st
   { key: 'dueDate', label: '希望納期' },
   { key: 'assignee', label: '担当' },
   { key: 'note', label: '備考' },
-  { key: 'result', label: '結果' },
-  { key: 'resultNote', label: '所見' },
-  { key: 'judgedBy', label: '判定者' },
-  { key: 'judgedAt', label: '判定日' },
   { key: 'archived', label: 'アーカイブ' },
-  { key: 'kintoneRecordId', label: 'kintone' },
   { key: 'boardName', label: 'ボード' },
   { key: 'shapeId', label: 'ID' }
 ]
@@ -392,7 +446,7 @@ export function shapeTexts(s: Shape): string[] {
     case 'image':
       return [s.name]
     case 'request-card':
-      return [s.no, s.title, s.dept, s.partNo, s.lot, s.requester, s.note, s.assignee]
+      return [s.no, s.title, s.project, s.dept, s.partNo, s.weldNo, s.lot, s.requester, s.note, s.assignee]
     default:
       return []
   }
@@ -404,32 +458,35 @@ export function toRequestRecord(card: RequestCardShape, boardName: string): Requ
     boardName,
     no: card.no,
     title: card.title,
+    project: card.project,
     dept: card.dept,
     partNo: card.partNo,
+    inspMethod: card.inspMethod,
+    weldNo: card.weldNo,
     lot: card.lot,
     qty: card.qty,
     status: card.status,
+    syncState: card.syncState,
     requester: card.requester,
     requestedAt: card.requestedAt,
     note: card.note,
     assignee: card.assignee,
     dueDate: card.dueDate,
     priority: card.priority,
-    result: card.result,
-    resultNote: card.resultNote,
-    judgedBy: card.judgedBy,
-    judgedAt: card.judgedAt,
-    archived: card.archived,
-    kintoneRecordId: card.kintoneRecordId
+    archived: card.archived
   }
 }
 
-/** Excel で開ける CSV(BOM 付き UTF-8) */
+/** 表計算が式として実行しうる先頭の文字(= + - @ タブ CR)。セルの先頭にあれば ' を付けて文字として読ませる(CSV の式の注入) */
+const FORMULA_LEAD = /^[=+\-@\t\r]/
+
+/** Excel で開ける CSV(BOM 付き UTF-8)。見出し行はそのまま。セルは、先頭が式の文字なら ' を付けてから、引用符で囲む(" は二重にする) */
 export function toCsv(records: RequestRecord[]): string {
-  const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`
-  const head = REQUEST_RECORD_COLUMNS.map((c) => esc(c.label)).join(',')
+  const quote = (v: string) => `"${v.replace(/"/g, '""')}"`
+  const cell = (v: string) => quote(FORMULA_LEAD.test(v) ? `'${v}` : v)
+  const head = REQUEST_RECORD_COLUMNS.map((c) => quote(c.label)).join(',')
   const rows = records.map((r) =>
-    REQUEST_RECORD_COLUMNS.map((c) => esc(typeof r[c.key] === 'boolean' ? (r[c.key] ? '1' : '') : String(r[c.key]))).join(',')
+    REQUEST_RECORD_COLUMNS.map((c) => cell(typeof r[c.key] === 'boolean' ? (r[c.key] ? '1' : '') : String(r[c.key] ?? ''))).join(',')
   )
   return '﻿' + [head, ...rows].join('\r\n') + '\r\n'
 }
@@ -447,106 +504,7 @@ export interface HistoryEntry {
   no?: string
 }
 
-// ---- CSV 取り込み(紙・Excel からの移行用) ------------------------------
-/** RFC4180 風の CSV を行×列に分解する(BOM・引用符・改行入りセル対応) */
-export function parseCsv(text: string): string[][] {
-  const src = text.replace(/^﻿/, '')
-  const rows: string[][] = []
-  let row: string[] = []
-  let cell = ''
-  let quoted = false
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i]!
-    if (quoted) {
-      if (ch === '"') {
-        if (src[i + 1] === '"') {
-          cell += '"'
-          i++
-        } else quoted = false
-      } else cell += ch
-    } else if (ch === '"') quoted = true
-    else if (ch === ',') {
-      row.push(cell)
-      cell = ''
-    } else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && src[i + 1] === '\n') i++
-      row.push(cell)
-      rows.push(row)
-      row = []
-      cell = ''
-    } else cell += ch
-  }
-  if (cell !== '' || row.length) {
-    row.push(cell)
-    rows.push(row)
-  }
-  return rows.filter((r) => r.some((c) => c.trim() !== ''))
-}
-
-/** 取り込める列(見出し名 → 項目)。CSV 出力と同じ日本語見出しに加え、英語キーも受け付ける */
-const IMPORT_ALIASES: Record<string, keyof RequestRecord> = Object.fromEntries([
-  ...REQUEST_RECORD_COLUMNS.map((c) => [c.label, c.key] as const),
-  ...REQUEST_RECORD_COLUMNS.map((c) => [c.key, c.key] as const),
-  ['部門', 'dept'],
-  ['納期', 'dueDate'],
-  ['担当者', 'assignee'],
-  ['検査結果', 'result'],
-  ['メモ', 'note']
-])
-
-export interface ImportedRow {
-  no: string
-  fields: Partial<RequestCardShape>
-}
-
-/** CSV の行を依頼カードの項目に写す。先頭行は見出し。不明な列は無視 */
-export function csvToRequests(rows: string[][]): { rows: ImportedRow[]; unknownHeaders: string[] } {
-  if (rows.length === 0) return { rows: [], unknownHeaders: [] }
-  const header = rows[0]!.map((h) => h.trim())
-  const keys = header.map((h) => IMPORT_ALIASES[h])
-  const unknownHeaders = header.filter((h, i) => !keys[i] && h)
-  const out: ImportedRow[] = []
-  for (const r of rows.slice(1)) {
-    const fields: Partial<RequestCardShape> = {}
-    let no = ''
-    keys.forEach((k, i) => {
-      const v = (r[i] ?? '').trim()
-      if (!k || v === '') return
-      switch (k) {
-        case 'no':
-          no = v
-          break
-        case 'status':
-          if ((REQUEST_STATUSES as readonly string[]).includes(v)) fields.status = v as RequestStatus
-          break
-        case 'priority':
-          if ((PRIORITIES as readonly string[]).includes(v)) fields.priority = v as Priority
-          break
-        case 'result':
-          if ((RESULTS as readonly string[]).includes(v)) fields.result = v as InspectionResult
-          break
-        case 'requestedAt':
-        case 'dueDate':
-        case 'judgedAt':
-          fields[k] = normalizeDate(v)
-          break
-        case 'archived':
-          fields.archived = v === '1' || v.toLowerCase() === 'true'
-          break
-        case 'shapeId':
-        case 'boardName':
-        case 'kintoneRecordId':
-          break
-        default:
-          fields[k] = v
-      }
-    })
-    if (Object.keys(fields).length === 0 && !no) continue
-    out.push({ no, fields })
-  }
-  return { rows: out, unknownHeaders }
-}
-
+// ---- 日付 --------------------------------------------------------------
 /** 2026/9/5, 2026-09-05, 9/5/2026 などを YYYY-MM-DD に寄せる。解釈できなければ空 */
 export function normalizeDate(v: string): string {
   const m1 = v.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/)

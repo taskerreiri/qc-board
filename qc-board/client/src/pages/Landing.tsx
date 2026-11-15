@@ -1,13 +1,13 @@
 import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
 import { navigate } from '../App'
-import { authMode, createRoom, listRooms, login, logout, me, type Me, type RoomMeta } from '../api'
+import { createRoom, listRooms, login, logout, me, type Me, type RoomMeta } from '../api'
 import { getUserName, setUserName } from '../user'
-import { isEmbed } from '../embed'
 
 export function Landing(): JSX.Element {
-  const [mode, setMode] = useState<'open' | 'password' | null>(null)
   const [user, setUser] = useState<Me | null>(null)
+  // 今のログインを確かめ終えるまでは、ログインの欄もボードの一覧も出さない(入っている人にログインの欄が一瞬出るのを避ける)
+  const [checked, setChecked] = useState(false)
   const [name, setName] = useState(getUserName)
   const [password, setPassword] = useState('')
   const [rooms, setRooms] = useState<RoomMeta[]>([])
@@ -15,13 +15,13 @@ export function Landing(): JSX.Element {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    authMode().then(setMode).catch((e) => setError(String(e)))
     me()
       .then((u) => {
         setUser(u)
         if (u) setName(u.name)
       })
       .catch(() => undefined)
+      .finally(() => setChecked(true))
   }, [])
 
   useEffect(() => {
@@ -32,9 +32,11 @@ export function Landing(): JSX.Element {
   const doLogin = async () => {
     setError('')
     try {
-      const u = await login(name, mode === 'password' ? password : undefined)
+      const u = await login(name, password)
       setUserName(u.name)
       setUser(u)
+      // パスワードは入れた直後に捨てる(画面の状態に残さない)
+      setPassword('')
       const next = new URLSearchParams(window.location.search).get('next')
       if (next && next.startsWith('/')) navigate(next)
     } catch (e) {
@@ -67,10 +69,12 @@ export function Landing(): JSX.Element {
     <div className="landing">
       <div className="landing__card">
         <h1>QC Board</h1>
-        <p className="landing__lead">検査依頼ボード。{user ? 'ボードを選んでください。' : 'ログインしてください。'}</p>
+        <p className="landing__lead">{!checked ? '' : user ? 'ボードを選んでください。' : 'gembase と同じアカウントでログインします'}</p>
         {error && <p className="error">{error}</p>}
 
-        {!user ? (
+        {!checked ? (
+          <p className="muted">確認しています…</p>
+        ) : !user ? (
           <form
             className="stack"
             onSubmit={(e) => {
@@ -79,21 +83,16 @@ export function Landing(): JSX.Element {
             }}
           >
             <label className="field">
-              <span>名前</span>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例: 山田" autoFocus />
+              <span>ユーザー名</span>
+              <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="username" autoFocus />
             </label>
-            {mode === 'password' && (
-              <label className="field">
-                <span>パスワード</span>
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} />
-              </label>
-            )}
-            <button className="btn btn--primary btn--lg" type="submit" disabled={!name.trim() || mode === null}>
-              {mode === 'password' ? 'ログイン' : '入る'}
+            <label className="field">
+              <span>パスワード</span>
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+            </label>
+            <button className="btn btn--primary btn--lg" type="submit" disabled={!name.trim() || !password}>
+              ログイン
             </button>
-            {mode === 'open' && (
-              <p className="muted">パスワード無しのオープンモードです。config/users.json を作るとログイン必須になります。</p>
-            )}
           </form>
         ) : (
           <>
@@ -101,11 +100,9 @@ export function Landing(): JSX.Element {
               <span>
                 <b>{user.name}</b> <span className="role">{roleLabel(user.role)}</span>
               </span>
-              {!isEmbed() && (
-                <button className="link" onClick={doLogout}>
-                  ログアウト
-                </button>
-              )}
+              <button className="link" onClick={doLogout}>
+                ログアウト
+              </button>
             </div>
             <h2>ボード</h2>
             <ul className="rooms">

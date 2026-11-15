@@ -1,18 +1,11 @@
 import express, { Router } from 'express'
 import type { Auth } from '../auth'
-import type { Notifier } from '../notify'
 import type { RoomManager } from '../rooms'
 import { AUTO_ARCHIVE_DAYS } from '../config'
 
-/** 通知・保守(管理者向け) */
-export function adminRoutes(auth: Auth, rooms: RoomManager, notifier: Notifier, runBackup: () => Promise<string | null>): Router {
+/** 保守(管理者向け): バックアップ・自動アーカイブ */
+export function adminRoutes(auth: Auth, rooms: RoomManager, runBackup: () => Promise<string | null>): Router {
   const r = Router()
-  r.get('/api/notify/status', auth.require('viewer'), (_req, res) => {
-    res.json(notifier.status())
-  })
-  r.get('/api/notify/recent', auth.require('admin'), (_req, res) => {
-    res.json(notifier.sent.slice(-50))
-  })
   r.post('/api/admin/backup', auth.require('admin'), async (_req, res) => {
     try {
       const dest = await runBackup()

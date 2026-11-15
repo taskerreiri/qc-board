@@ -109,7 +109,7 @@ button { font: inherit; }
 .qc-card__head { display: flex; justify-content: space-between; font-weight: 600; }
 .qc-card__status { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--qc-panel-2); }
 .qc-card__status[data-status='受付'] { background: var(--qc-blue-soft); }
-.qc-card__status[data-status='検査中'] { background: var(--qc-accent-soft); }
+.qc-card__status[data-status='実施中'] { background: var(--qc-accent-soft); }
 .qc-card__status[data-status='完了'] { background: var(--qc-green-soft); }
 .qc-card__row { display: flex; gap: 6px; color: var(--qc-muted); }
 .qc-card__row b { color: var(--qc-text); min-width: 3em; }
@@ -128,7 +128,7 @@ button { font: inherit; }
 .counts { display: flex; flex-wrap: wrap; gap: 4px; }
 .counts__item { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--qc-panel-2); }
 .counts__item[data-status='受付'] { background: var(--qc-blue-soft); }
-.counts__item[data-status='検査中'] { background: var(--qc-accent-soft); }
+.counts__item[data-status='実施中'] { background: var(--qc-accent-soft); }
 .counts__item[data-status='完了'] { background: var(--qc-green-soft); }
 .list { width: 100%; border-collapse: collapse; font-size: 12px; }
 .list th { text-align: left; color: var(--qc-muted); font-weight: 500; padding: 4px 4px; border-bottom: 1px solid var(--qc-border); }
@@ -188,6 +188,9 @@ button { font: inherit; }
 .sheet__bar select { font: inherit; font-size: 12px; padding: 4px 6px; border: 1px solid var(--qc-border); border-radius: 6px; background: #fff; }
 .sheet__spacer { flex: 1; }
 .sheet__msg { padding: 4px 12px; font-size: 12px; background: var(--qc-green-soft); color: var(--qc-green); }
+.sheet__msg--warn { display: flex; align-items: center; gap: 10px; background: var(--qc-yellow-soft); color: #8a5a14; }
+.sheet__msg--warn > span { min-width: 0; overflow-wrap: anywhere; }
+.sheet__msg--warn .link { flex: none; white-space: nowrap; }
 .sheet__scroll { overflow: auto; min-height: 0; flex: 1; }
 .grid { border-collapse: collapse; font-size: 12px; table-layout: fixed; min-width: 100%; }
 .grid th[data-th] { overflow: hidden; text-overflow: ellipsis; }
@@ -199,17 +202,14 @@ button { font: inherit; }
 .grid td input, .grid td select { width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; padding: 5px 6px; border: 1px solid transparent; background: transparent; border-radius: 0; }
 .grid td input:focus, .grid td select:focus { outline: none; border-color: var(--qc-accent); background: #fff; }
 .grid td[data-range='true'] { background: rgba(217,119,87,0.14); box-shadow: inset 0 0 0 1px rgba(217,119,87,0.45); }
-.grid__ro { display: block; padding: 5px 6px; color: var(--qc-muted); }
+.grid__ro { display: block; padding: 5px 6px; color: var(--qc-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grid__ro[data-tone='info'] { color: #3f6f9e; }
+.grid__ro[data-tone='warn'] { color: #8a5a14; }
+.grid__ro[data-tone='error'] { color: var(--qc-red); font-weight: 500; }
 .grid td.muted { padding: 10px; }
 
 /* ---- カード内バッジ ---- */
-.qc-card__clip, .qc-card__k { font-size: 10px; font-weight: 400; margin-left: 6px; color: var(--qc-muted); }
-.qc-card__k { color: var(--qc-green); }
-
-/* ---- 埋め込みモード(ホストアプリ内)---- */
-.app[data-embed='true'] .app__header { height: 36px; }
-.app[data-embed='true'] { grid-template-rows: 36px 1fr; }
-.app[data-embed='true'][data-drawer='true'] { grid-template-rows: 36px 1fr var(--drawer-h, 260px); }
+.qc-card__clip { font-size: 10px; font-weight: 400; margin-left: 6px; color: var(--qc-muted); }
 
 /* ---- 自作キャンバス ---- */
 .board { position: absolute; inset: 0; overflow: hidden; background: #f7f8fa;
@@ -234,10 +234,10 @@ button { font: inherit; }
   font-family: var(--font-ui); z-index: 310; box-sizing: content-box; }
 
 /* ---- 状態・優先度 ---- */
+.qc-card__status[data-status='準備中'], .counts__item[data-status='準備中'] { background: var(--qc-yellow-soft); }
 .qc-card__status[data-status='保留'], .counts__item[data-status='保留'] { background: var(--qc-purple-soft); }
 .qc-card__status[data-status='差戻し'], .counts__item[data-status='差戻し'] { background: var(--qc-red-soft); }
 .qc-card__status[data-status='取消'], .counts__item[data-status='取消'] { background: var(--qc-panel-2); color: var(--qc-muted); }
-.qc-card__status[data-status='未受付'], .counts__item[data-status='未受付'] { background: var(--qc-panel-2); }
 .badge--urgent { background: var(--qc-red); color: #fff; }
 .badges { display: flex; gap: 6px; flex-wrap: wrap; }
 .grid td[data-priority='至急'] select { color: var(--qc-red); font-weight: 600; }
@@ -258,13 +258,6 @@ button { font: inherit; }
 .rooms__row > button:first-child { flex: 1; width: auto; min-width: 0; }
 .rooms__form { white-space: nowrap; }
 @media (max-width: 600px) { .form__row { grid-template-columns: 1fr; } }
-
-/* ---- 検査結果 ---- */
-.result-row { display: flex; gap: 4px; flex-wrap: wrap; }
-.chip[data-result='合格'][data-active='true'] { background: var(--qc-green); border-color: var(--qc-green); }
-.chip[data-result='条件付合格'][data-active='true'] { background: var(--qc-accent); border-color: var(--qc-accent); }
-.chip[data-result='不合格'][data-active='true'] { background: var(--qc-red); border-color: var(--qc-red); }
-.chip[data-result='未判定'][data-active='true'] { background: var(--qc-faint); border-color: var(--qc-faint); }
 
 /* ---- タブレット・狭い画面 ---- */
 .sidebar-toggle { display: none; }
@@ -306,12 +299,13 @@ button { font: inherit; }
 .tile[data-tone='bad'] .tile__value { color: var(--qc-red); }
 .tile[data-tone='warn'] .tile__value { color: var(--qc-accent-strong); }
 .tile[data-tone='ok'] .tile__value { color: var(--qc-green); }
-.summary__tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
-.breakdown { border: 1px solid var(--qc-border); border-radius: 10px; padding: 10px 12px; background: var(--qc-panel); }
+.summary__tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; }
+.breakdown { border: 1px solid var(--qc-border); border-radius: 10px; padding: 10px 12px; background: var(--qc-panel); overflow-x: auto; }
 .breakdown h3 { margin: 0 0 6px; font-size: 13px; }
 .mini { width: 100%; border-collapse: collapse; font-size: 12px; }
 .mini th { text-align: left; font-weight: 500; color: var(--qc-muted); padding: 3px 6px; border-bottom: 1px solid var(--qc-border); white-space: nowrap; }
 .mini td { padding: 4px 6px; border-bottom: 1px solid var(--qc-border); }
+.mini td:first-child { white-space: nowrap; }
 .mini .num { text-align: right; white-space: nowrap; }
 .mini .bad { color: var(--qc-red); }
 
@@ -319,7 +313,7 @@ button { font: inherit; }
 .sheet__period { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--qc-muted); }
 .sheet__period input { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--qc-border); border-radius: 6px; background: #fff; }
 .cols { position: relative; }
-.cols__pop { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 20; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; min-width: 160px;
+.cols__pop { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 400; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; min-width: 160px;
   background: var(--qc-panel); border: 1px solid var(--qc-border); border-radius: 10px; box-shadow: var(--shadow); font-size: 12px; }
 .cols__pop label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .grid__resizer { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; }
@@ -381,3 +375,47 @@ button { font: inherit; }
 .tpl__head { margin-top: 6px; font-size: 12px; color: var(--qc-muted); }
 .tpl__custom { display: flex; align-items: center; }
 .tpl__custom .tpl__item { flex: 1; }
+
+/* ---- 依頼カード: 同期の札・受付の操作・gembase へのリンク ---- */
+.req { color: var(--qc-red); font-weight: 600; }
+.error__list { margin: 0; padding-left: 18px; }
+.badge--intake[data-intake='要確認'] { background: var(--qc-yellow-soft); color: #8a5a14; }
+.badge--intake[data-intake='差戻し'] { background: var(--qc-red-soft); color: var(--qc-red); }
+.badge--intake[data-intake='取消'] { background: var(--qc-panel-2); color: var(--qc-muted); }
+.badge--sync { max-width: 100%; white-space: normal; line-height: 1.5; }
+.badge--sync[data-tone='info'] { background: var(--qc-blue-soft); color: #3f6f9e; }
+.badge--sync[data-tone='warn'] { background: var(--qc-yellow-soft); color: #8a5a14; }
+.badge--sync[data-tone='error'] { background: var(--qc-red-soft); color: var(--qc-red); }
+.hint--sync { background: var(--qc-panel-2); color: var(--qc-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.editor__links { display: flex; flex-wrap: wrap; gap: 6px; }
+a.btn { display: inline-block; text-decoration: none; color: var(--qc-text); }
+.editor__pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.editor__pair .field { min-width: 0; }
+.editor .field input, .editor .field select, .editor .field textarea { min-width: 0; box-sizing: border-box; width: 100%; }
+.intake-actions { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--qc-border); border-radius: 8px; background: var(--qc-panel); }
+.intake-actions__row { display: flex; flex-wrap: wrap; gap: 6px; }
+.intake-actions__reason { display: flex; flex-direction: column; gap: 6px; }
+.btn[data-active='true'] { border-color: var(--qc-accent); background: var(--qc-accent-soft); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+
+/* ---- 依頼フォーム完了画面: 番号待ち ---- */
+.form-done__wait { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 16px; }
+.form-done__wait-msg { margin: 0; font-size: 15px; font-weight: 600; }
+.form-done__state { margin: 0; font-size: 12px; padding: 4px 10px; border-radius: 999px; align-self: center; background: var(--qc-panel-2); overflow-wrap: anywhere; }
+.form-done__state[data-tone='info'] { background: var(--qc-blue-soft); color: #3f6f9e; }
+.form-done__state[data-tone='warn'] { background: var(--qc-yellow-soft); color: #8a5a14; }
+.form-done__state[data-tone='error'] { background: var(--qc-red-soft); color: var(--qc-red); }
+.form-done .error { text-align: left; }
+.form-done .form-done__reason { text-align: center; }
+
+/* ---- 深いリンク(?card=)の知らせ ---- */
+.card-banner { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: calc(100% - 24px);
+  padding: 6px 8px 6px 14px; border-radius: 999px; font-size: 12px; background: var(--qc-accent-soft); color: var(--qc-accent-strong); box-shadow: 0 2px 8px rgba(0,0,0,.08); z-index: 330; }
+.card-banner > span { min-width: 0; overflow-wrap: anywhere; }
+.card-banner .btn { flex: none; white-space: nowrap; }
+.form-done > .muted { margin: 0 0 16px; }
+/* 狭い画面: 枠の幅に余白を含め、横にはみ出さない(余白は 32px → 16px) */
+@media (max-width: 600px) {
+  .landing__card { box-sizing: border-box; padding: 20px 16px; }
+  .card-banner { border-radius: 14px; }
+}

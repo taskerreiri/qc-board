@@ -7,15 +7,19 @@ services:
     restart: unless-stopped
     environment:
       QC_BEHIND_HTTPS_PROXY: "1"
-      QC_EMBED_KEY: ${QC_EMBED_KEY:-}
+      # 公開のアドレス。書込の Origin の検査と、gembase へ書くカードへのリンクの元
+      QC_PUBLIC_URL: https://${QC_DOMAIN}
+      QC_GEMBASE_INTAKE_TOKEN: ${QC_GEMBASE_INTAKE_TOKEN:-}
+      QC_GEMBASE_REQUEST_TOKEN: ${QC_GEMBASE_REQUEST_TOKEN:-}
       QC_FRAME_ANCESTORS: ${QC_FRAME_ANCESTORS:-}
       QC_AUTO_ARCHIVE_DAYS: ${QC_AUTO_ARCHIVE_DAYS:-14}
       QC_BACKUP_KEEP: ${QC_BACKUP_KEEP:-30}
       QC_BACKUP_INTERVAL_HOURS: ${QC_BACKUP_INTERVAL_HOURS:-24}
-      KINTONE_MOCK: ${KINTONE_MOCK:-0}
     volumes:
       - ./data:/data
       - ./backups:/backups
+      # gembase の接続先(秘密でない値)。先に ../config/gembase.example.json をコピーして ../config/gembase.json を作っておく
+      - ../config/gembase.json:/app/config/gembase.json:ro
     expose:
       - "3000"
   caddy:

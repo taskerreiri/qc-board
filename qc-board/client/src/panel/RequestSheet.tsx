@@ -1,24 +1,9 @@
 import type { JSX } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  CARD_H,
-  CARD_W,
-  CLOSED_STATUSES,
-  PRIORITIES,
-  REQUEST_STATUSES,
-  canTransition,
-  csvToRequests,
-  parseCsv,
-  todayString,
-  toCsv,
-  toRequestRecord,
-  type ImportedRow,
-  type Priority,
-  type RequestCardShape,
-  type RequestStatus
-} from '@shared/shapes'
-import { kintoneStatus, kintoneSync, type KintoneStatus } from '../api'
+import { CLOSED_STATUSES, PRIORITIES, sortedLocked, todayString, toCsv, toRequestRecord, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
+import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
+import { syncBadge, type BadgeTone } from '../cardView'
 import { addCardAtCenter, focusShape, updateCard, useCards, useSingleSelection } from './useCards'
 
 import { COLUMNS, COLS_KEY, WIDTHS_KEY, dueState, loadJson, saveJson, type Column, type SortKey } from './sheetColumns'
@@ -26,10 +11,9 @@ import { Summary } from './Summary'
 import { Cell } from './SheetCell'
 import { isMulti, parseTsv, pastePatches, rectOf, toTsv, type CellPos, type CellRange } from './sheetRange'
 
-/** 下部ドロワー: 依頼カードのスプレッドシート(セル直接編集・キーボード移動・一括変更・並べ替え・絞り込み・集計・CSV・kintone 送信) */
+/** 下部ドロワー: 依頼カードのスプレッドシート(セル直接編集・キーボード移動・一括変更・並べ替え・絞り込み・集計・CSV 出力)。受付番号・状態・同期は読むだけ */
 export function RequestSheet({
   editor,
-  roomId,
   boardName,
   readonly
 }: {
@@ -42,30 +26,23 @@ export function RequestSheet({
   const selected = useSingleSelection(editor)
   const [view, setView] = useState<'list' | 'summary'>('list')
   const [query, setQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<RequestStatus | ''>('')
+  const [statusFilter, setStatusFilter] = useState<DisplayState | ''>('')
   const [deptFilter, setDeptFilter] = useState('')
   const [overdueOnly, setOverdueOnly] = useState(false)
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'no', dir: -1 })
   const [showArchived, setShowArchived] = useState(false)
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
-  const [hidden, setHidden] = useState<Set<SortKey>>(() => new Set(loadJson<SortKey[]>(COLS_KEY, [])))
+  // 前の版で隠した列のうち、今は無い列の key は捨てる(隠せる数の判定に数えない)
+  const [hidden, setHidden] = useState<Set<SortKey>>(() => new Set(loadJson<SortKey[]>(COLS_KEY, []).filter((k) => COLUMNS.some((c) => c.key === k))))
   const [widths, setWidths] = useState<Partial<Record<SortKey, number>>>(() => loadJson(WIDTHS_KEY, {}))
   const [colsOpen, setColsOpen] = useState(false)
-  const [importPreview, setImportPreview] = useState<{ rows: ImportedRow[]; unknown: string[]; create: number; update: number } | null>(null)
-  const [importMsg, setImportMsg] = useState('')
-  const fileRef = useRef<HTMLInputElement>(null)
+  // 貼り付けで書けずに飛ばしたセルの知らせ(無ければ空)
+  const [pasteMsg, setPasteMsg] = useState('')
   const [checked, setChecked] = useState<Set<string>>(new Set())
-  const [kstatus, setKstatus] = useState<KintoneStatus | null>(null)
-  const [syncMsg, setSyncMsg] = useState('')
-  const [syncing, setSyncing] = useState(false)
   const tableRef = useRef<HTMLTableElement>(null)
   const [range, setRange] = useState<CellRange | null>(null)
   const today = todayString()
-
-  useEffect(() => {
-    kintoneStatus().then(setKstatus).catch(() => setKstatus({ mode: 'unconfigured' }))
-  }, [])
 
   const depts = useMemo(() => [...new Set(cards.map((c) => c.dept).filter(Boolean))].sort(), [cards])
 
@@ -110,19 +87,6 @@ export function RequestSheet({
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
-  const doSync = async () => {
-    setSyncing(true)
-    setSyncMsg('')
-    try {
-      const r = await kintoneSync(roomId)
-      setSyncMsg(`kintone へ送信: 新規 ${r.created} 件 / 更新 ${r.updated} 件(全 ${r.total} 件)`)
-    } catch (e) {
-      setSyncMsg(`送信失敗: ${e instanceof Error ? e.message : String(e)}`)
-    } finally {
-      setSyncing(false)
-    }
-  }
-
   // ---- セル範囲(Shift+クリック / Shift+矢印で広げ、Ctrl+C / Ctrl+V で表としてやり取り) ------
   const cellPosOf = (el: EventTarget | null): CellPos | null => {
     if (!(el instanceof HTMLElement)) return null
@@ -159,8 +123,9 @@ export function RequestSheet({
     const start = rect ? { r: rect.r0, c: rect.c0 } : cellPosOf(e.target)
     if (!start) return
     e.preventDefault()
-    const patches = pastePatches(grid, start, rect, rows.map((r) => r.card), visible, { by: editor.userName, at: today })
+    const { patches, skipped } = pastePatches(grid, start, rect, rows.map((r) => r.card), visible)
     if (patches.length) editor.updateShapes(patches)
+    setPasteMsg(skipped > 0 ? `貼り付け: ${skipped} 件を飛ばしました(受付番号・状態・同期は読むだけの欄です。仕分け済みの受付の欄と、受け付けない値も含みます)` : '')
   }
 
   // ---- キーボード移動: ↑↓ Enter で同じ列の隣の行へ、Esc でフォーカスを外す ----------
@@ -204,8 +169,6 @@ export function RequestSheet({
   const bulk = (patch: Partial<RequestCardShape>) => {
     editor.updateShapes(checkedCards.map((c) => ({ id: c.id, patch })))
   }
-  /** 選択中の全カードから移れる状態だけ */
-  const bulkStatuses = REQUEST_STATUSES.filter((s) => checkedCards.length > 0 && checkedCards.every((c) => canTransition(c.status, s)))
   const [bulkAssignee, setBulkAssignee] = useState('')
 
   const addCard = () => addCardAtCenter(editor)
@@ -241,53 +204,11 @@ export function RequestSheet({
     window.addEventListener('pointerup', up)
   }
 
-  // ---- CSV 取り込み ------------------------------------------------------
-  const onImportFile = async (file: File | undefined) => {
-    if (!file) return
-    setImportMsg('')
-    const text = await file.text()
-    const { rows: parsed, unknownHeaders } = csvToRequests(parseCsv(text))
-    const byNo = new Map(cards.map((c) => [c.no, c]))
-    const update = parsed.filter((r) => r.no && byNo.has(r.no)).length
-    setImportPreview({ rows: parsed, unknown: unknownHeaders, create: parsed.length - update, update })
-    if (fileRef.current) fileRef.current.value = ''
-  }
-  const applyImport = () => {
-    if (!importPreview) return
-    const byNo = new Map(cards.map((c) => [c.no, c]))
-    const updates: Array<{ id: string; patch: Partial<RequestCardShape> }> = []
-    let created = 0
-    let index = cards.filter((c) => !c.archived).length
-    for (const r of importPreview.rows) {
-      const existing = r.no ? byNo.get(r.no) : undefined
-      if (existing) {
-        updates.push({ id: existing.id, patch: r.fields })
-        continue
-      }
-      const col = index % 4
-      const row = Math.floor(index / 4)
-      index++
-      editor.createShape<RequestCardShape>({
-        type: 'request-card',
-        x: 40 + col * (CARD_W + 30),
-        y: 40 + row * (CARD_H + 30),
-        requester: editor.userName,
-        requestedAt: todayString(),
-        ...r.fields
-      })
-      created++
-    }
-    if (updates.length) editor.updateShapes(updates)
-    setImportMsg(`CSV 取り込み: 新規 ${created} 件 / 更新 ${updates.length} 件`)
-    setImportPreview(null)
-  }
-
   const active = cards.filter((c) => !c.archived)
-  const counts = REQUEST_STATUSES.map((st) => [st, active.filter((c) => c.status === st).length] as const).filter(([, n]) => n > 0)
+  const counts = DISPLAY_STATES.map((st) => [st, active.filter((c) => c.status === st).length] as const).filter(([, n]) => n > 0)
   const overdue = active.filter((c) => dueState(c, today) === 'overdue').length
   const archivable = active.filter((c) => CLOSED_STATUSES.includes(c.status))
   const archiveClosed = () => editor.updateShapes(archivable.map((c) => ({ id: c.id, patch: { archived: true } })))
-  const kintoneLabel = kstatus?.mode === 'mock' ? 'kintone へ送信(モック)' : kstatus?.mode === 'configured' ? 'kintone へ送信' : 'kintone 未設定'
 
   return (
     <div className="sheet" data-testid="sheet">
@@ -315,9 +236,9 @@ export function RequestSheet({
         {view === 'list' && (
           <>
             <input className="sheet__search" placeholder="検索(品番・部門・備考など)" value={query} onChange={(e) => setQuery(e.target.value)} data-testid="sheet-search" />
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as RequestStatus | '')} data-testid="sheet-filter">
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as DisplayState | '')} data-testid="sheet-filter">
               <option value="">すべての状態</option>
-              {REQUEST_STATUSES.map((s) => (
+              {DISPLAY_STATES.map((s) => (
                 <option key={s}>{s}</option>
               ))}
             </select>
@@ -344,7 +265,7 @@ export function RequestSheet({
         )}
         <span className="sheet__spacer" />
         {!readonly && archivable.length > 0 && (
-          <button className="btn" onClick={archiveClosed} title="完了・取消のカードをボードから外します(一覧と kintone には残ります)" data-testid="sheet-archive">
+          <button className="btn" onClick={archiveClosed} title="完了・取消のカードをボードから外します(一覧と gembase には残ります)" data-testid="sheet-archive">
             完了・取消をアーカイブ({archivable.length})
           </button>
         )}
@@ -384,49 +305,12 @@ export function RequestSheet({
         <button className="btn" onClick={exportCsv} disabled={rows.length === 0} data-testid="sheet-csv">
           CSV
         </button>
-        {!readonly && (
-          <>
-            <button className="btn" onClick={() => fileRef.current?.click()} title="CSV を取り込む(見出しは CSV 出力と同じ。受付番号があれば更新)" data-testid="sheet-import">
-              取込
-            </button>
-            <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => void onImportFile(e.target.files?.[0])} data-testid="import-file" />
-          </>
-        )}
-        {!readonly && (
-          <button
-            className="btn"
-            onClick={doSync}
-            disabled={syncing || !kstatus || kstatus.mode === 'unconfigured' || cards.length === 0}
-            title={kstatus?.mode === 'unconfigured' ? 'config/kintone.json を設定してください' : ''}
-            data-testid="sheet-kintone"
-          >
-            {syncing ? '送信中…' : kintoneLabel}
-          </button>
-        )}
       </div>
-      {syncMsg && (
-        <div className="sheet__msg" data-testid="sync-msg">
-          {syncMsg}
-        </div>
-      )}
-      {importMsg && (
-        <div className="sheet__msg" data-testid="import-msg">
-          {importMsg}
-        </div>
-      )}
-      {importPreview && (
-        <div className="sheet__bulk" data-testid="import-preview">
-          <strong>CSV 取り込みの確認</strong>
-          <span>
-            新規 {importPreview.create} 件 / 更新 {importPreview.update} 件(受付番号が一致)
-            {importPreview.unknown.length > 0 && ` / 無視する列: ${importPreview.unknown.join(', ')}`}
-          </span>
-          <span className="sheet__spacer" />
-          <button className="btn btn--primary" onClick={applyImport} disabled={importPreview.rows.length === 0} data-testid="import-apply">
-            取り込む
-          </button>
-          <button className="link" onClick={() => setImportPreview(null)}>
-            やめる
+      {pasteMsg && (
+        <div className="sheet__msg sheet__msg--warn" data-testid="paste-msg">
+          <span>{pasteMsg}</span>
+          <button className="link" onClick={() => setPasteMsg('')}>
+            閉じる
           </button>
         </div>
       )}
@@ -434,12 +318,6 @@ export function RequestSheet({
       {view === 'list' && !readonly && checkedCards.length > 0 && (
         <div className="sheet__bulk" data-testid="bulk-bar">
           <strong>{checkedCards.length} 件を選択中</strong>
-          <select value="" onChange={(e) => e.target.value && bulk({ status: e.target.value as RequestStatus })} data-testid="bulk-status">
-            <option value="">状態を変更…</option>
-            {bulkStatuses.map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
           <select value="" onChange={(e) => e.target.value && bulk({ priority: e.target.value as Priority })} data-testid="bulk-priority">
             <option value="">優先度を変更…</option>
             {PRIORITIES.map((s) => (
@@ -572,16 +450,9 @@ export function RequestSheet({
                     >
                       <Cell
                         column={c}
-                        value={String(rec[c.key] ?? '')}
-                        readonly={readonly}
-                        status={rec.status}
-                        onChange={(v) => {
-                          if (c.key === 'result') {
-                            updateCard(editor, card.id, v === '未判定' ? { result: '未判定', judgedBy: '', judgedAt: '' } : { result: v as never, judgedBy: editor.userName, judgedAt: todayString() })
-                            return
-                          }
-                          updateCard(editor, card.id, { [c.key]: v } as Partial<RequestCardShape>)
-                        }}
+                        {...cellDisplay(c, card, rec)}
+                        readonly={readonly || sortedLocked(card, c.key)}
+                        onChange={(v) => updateCard(editor, card.id, { [c.key]: v } as Partial<RequestCardShape>)}
                       />
                     </td>
                   ))}
@@ -593,4 +464,11 @@ export function RequestSheet({
       )}
     </div>
   )
+}
+
+/** セルに出す文字と(同期の列だけ)札の調子。同期の列は syncBadge の文(同期済みで理由も無ければ空)、ほかは写しの値 */
+function cellDisplay(c: Column, card: RequestCardShape, rec: RequestRecord): { value: string; tone?: BadgeTone } {
+  if (c.kind !== 'sync') return { value: String(rec[c.key] ?? '') }
+  const b = syncBadge(card)
+  return { value: b?.text ?? '', tone: b?.tone }
 }

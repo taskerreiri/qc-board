@@ -1,6 +1,7 @@
 import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
 import type { RequestCardShape } from '@shared/shapes'
+import type { Role } from '../api'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { addCardAtCenter, focusShape, updateCard, useCards, useImages, useSingleSelection } from './useCards'
 import { CardEditor } from './CardEditor'
@@ -9,7 +10,7 @@ import { CardEditor } from './CardEditor'
  * 左サイドバー: 選択中の依頼カードの編集フォーム + 図面・写真の一覧。
  * キャンバスの外にあるので editor を props で受け取り、スナップショットを購読する。
  */
-export function Sidebar({ editor, roomId, readonly }: { editor: Editor; roomId: string; readonly: boolean }): JSX.Element {
+export function Sidebar({ editor, roomId, readonly, role, recordUrl }: { editor: Editor; roomId: string; readonly: boolean; role: Role; recordUrl: string | null }): JSX.Element {
   const cards = useCards(editor)
   const images = useImages(editor)
   const selected = useSingleSelection(editor)
@@ -50,10 +51,13 @@ export function Sidebar({ editor, roomId, readonly }: { editor: Editor; roomId: 
     <div className="panel">
       {card ? (
         <CardEditor
+          key={card.id}
           editor={editor}
           roomId={roomId}
           card={card}
           readonly={readonly}
+          role={role}
+          recordUrl={recordUrl}
           linking={linkingFor === card.id}
           onStartLink={() => setLinkingFor(card.id)}
           onCancelLink={() => setLinkingFor(null)}

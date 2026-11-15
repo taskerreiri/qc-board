@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  QC Board(検査依頼デジタル化ホワイトボード)を EC2 1 台 + Docker Compose + Caddy(HTTPS 自動)で動かす。
+  QC Board(検査依頼デジタル化ホワイトボード)を EC2 1 台 + Docker Compose + Caddy(HTTPS 自動)で動かす参考の構成(現在の運用は検査の窓口の PC への常駐。docs/deploy.md)。
   作られるもの: EC2、Elastic IP、セキュリティグループ、IAM ロール(SSM 接続 + バックアップ用 S3)、S3 バケット。
   他のシステムと同じ AWS アカウントに相乗りできるよう、VPC/サブネットは明示指定、資源名はスタック名由来、
   すべてに Project タグ(コスト配分用)を付ける。既存資源は一切変更しない。
@@ -58,11 +58,6 @@ Parameters:
     Type: String
     Default: main
     Description: 配備するブランチまたはタグ
-  EmbedKey:
-    Type: String
-    Default: ''
-    NoEcho: true
-    Description: Mission Bridge 埋め込みの共有鍵(16 文字以上)。使わなければ空
   AutoArchiveDays:
     Type: Number
     Default: 14
@@ -219,11 +214,11 @@ Resources:
           cat > .env <<EOF
           QC_DOMAIN=${DomainName}
           QC_ALLOW_IPS=${AllowIps}
-          QC_EMBED_KEY=${EmbedKey}
+          QC_GEMBASE_INTAKE_TOKEN=
+          QC_GEMBASE_REQUEST_TOKEN=
           QC_AUTO_ARCHIVE_DAYS=${AutoArchiveDays}
           QC_BACKUP_KEEP=30
           QC_BACKUP_INTERVAL_HOURS=24
-          KINTONE_MOCK=0
           EOF
           chmod 600 .env
           docker compose --env-file .env up -d --build
@@ -268,6 +263,6 @@ Outputs:
   SetupLog:
     Description: 初期設定の進行状況(接続後に確認)
     Value: sudo tail -f /var/log/qc-board-setup.log
-  AddUserCommand:
-    Description: ユーザー登録(接続後、/opt/qc-board-repo/qc-board/deploy で実行)
-    Value: sudo docker compose exec qc-board node scripts/add-user.mjs <名前> '<パスワード>' admin
+  GembaseSetup:
+    Description: 接続後に行う gembase の設定(config/gembase.json を作り、deploy/.env にトークン 2 つを書いて再起動。config/README.md)
+    Value: cd /opt/qc-board-repo/qc-board && cp config/gembase.example.json config/gembase.json && cd deploy && sudo docker compose --env-file .env up -d

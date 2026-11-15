@@ -4,6 +4,8 @@ import type { KonvaEventObject } from 'konva/lib/Node'
 import { Arrow, Ellipse, Group, Image as KImage, Line, Rect, Text } from 'react-konva'
 import { getStroke } from 'perfect-freehand'
 import { dashArray, type DrawShape, type EllipseShape, type FrameShape, type ImageShape, type NoteShape, type RectShape, type RequestCardShape, type Shape, type TableShape, type TextShape } from '@shared/shapes'
+import type { DisplayState } from '@shared/vocab'
+import { syncBadge, type BadgeTone } from '../../cardView'
 import { useImage } from '../useImage'
 
 export interface ShapeHandlers {
@@ -25,7 +27,26 @@ export interface ShapeViewProps {
 
 const FONT = "'Yu Gothic UI', 'Hiragino Sans', 'Noto Sans JP', 'Segoe UI', system-ui, sans-serif"
 const DISPLAY = "'Lora', 'Yu Mincho', 'Hiragino Mincho ProN', 'Noto Serif JP', Georgia, serif"
-const STATUS_BG: Record<string, string> = { 未受付: '#e8e6dc', 受付: '#dfe9f2', 検査中: '#f6e4da', 保留: '#ebe4f0', 差戻し: '#f3dcd4', 完了: '#e4e9d9', 取消: '#e8e6dc' }
+/** 7 つの表示の色(styles.css の [data-status] と同じ。DisplayState のキーなので 1 つでも欠けると型で落ちる) */
+const STATUS_BG: Record<DisplayState, string> = { 受付: '#dfe9f2', 準備中: '#f7ebcf', 実施中: '#f6e4da', 保留: '#ebe4f0', 差戻し: '#f3dcd4', 完了: '#e4e9d9', 取消: '#e8e6dc' }
+/** 同期の札の色(背景・文字) */
+const TONE_COLORS: Record<BadgeTone, { bg: string; fg: string }> = {
+  info: { bg: '#dfe9f2', fg: '#3f6f9e' },
+  warn: { bg: '#f7ebcf', fg: '#8a5a14' },
+  error: { bg: '#f3dcd4', fg: '#b5462b' }
+}
+/** 受付の状態(確定以外)の札の色 */
+const INTAKE_COLORS: Record<string, { bg: string; fg: string }> = {
+  要確認: { bg: '#f7ebcf', fg: '#8a5a14' },
+  差戻し: { bg: '#f3dcd4', fg: '#b5462b' },
+  取消: { bg: '#e8e6dc', fg: '#6f6d64' }
+}
+/** 札の幅の見積り(全角は字の大きさ、半角は 0.58 倍)。Konva に測らせずに、札の枠を先に決めるため */
+function textWidth(text: string, fontSize: number): number {
+  let w = 0
+  for (const ch of text) w += ch.charCodeAt(0) > 0x2e7f ? fontSize : fontSize * 0.58
+  return w
+}
 
 /** 1 図形 = 1 Group。Group に shapeId 属性を付け、当たり判定から図形を逆引きする */
 export function ShapeView({ shape, draft, draggable, handlers }: ShapeViewProps): JSX.Element {
@@ -343,12 +364,26 @@ function CardView({ shape: s }: { shape: RequestCardShape }): JSX.Element {
   const rowY = [40, 62, 84]
   const status = s.status
   const badge = STATUS_BG[status] ?? '#e5e7eb'
-  const badges = [
-    s.linkedShapeIds.length ? `📎 図面 ${s.linkedShapeIds.length}` : '',
-    s.kintoneRecordId ? `kintone #${s.kintoneRecordId}` : ''
-  ]
-    .filter(Boolean)
-    .join('   ')
+  const clip = s.linkedShapeIds.length ? `📎 ${s.linkedShapeIds.length}` : ''
+  // 札の列: 受付の状態(確定以外)・同期の札を左から。右端に図面の数。入りきらない文は ... で切る(全文は左のパネル)
+  const pills: Array<{ text: string; bg: string; fg: string; testId: string }> = []
+  if (s.intakeState !== '' && s.intakeState !== '確定') {
+    const c = INTAKE_COLORS[s.intakeState] ?? INTAKE_COLORS['取消']!
+    pills.push({ text: s.intakeState, bg: c.bg, fg: c.fg, testId: 'intake' })
+  }
+  const sync = syncBadge(s)
+  if (sync) pills.push({ text: sync.text, bg: TONE_COLORS[sync.tone].bg, fg: TONE_COLORS[sync.tone].fg, testId: 'sync' })
+  const clipW = clip ? textWidth(clip, 10) + 8 : 0
+  const PILL_GAP = 4
+  let px = 10
+  const pillRight = w - 10 - clipW
+  const placed = pills.map((pl) => {
+    const room = Math.max(0, pillRight - px)
+    const width = Math.min(textWidth(pl.text, 10) + 14, room)
+    const out = { ...pl, x: px, width }
+    px += width + PILL_GAP
+    return out
+  })
   const urgent = s.priority === '至急'
   const cancelled = s.status === '取消'
   const head = s.no ? `${s.no}` : s.title
@@ -371,7 +406,13 @@ function CardView({ shape: s }: { shape: RequestCardShape }): JSX.Element {
       {s.no && s.title && s.title !== '検査依頼' && (
         <Text text={s.title} x={12} y={27} width={w - 80} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />
       )}
-      {badges && <Text text={badges} x={10} y={h - 38} width={w - 20} fontSize={10} fontFamily={FONT} fill="#5f7a45" ellipsis wrap="none" />}
+      {placed.map((pl) => (
+        <Group key={pl.testId} name={`pill-${pl.testId}`}>
+          <Rect x={pl.x} y={h - 42} width={pl.width} height={16} fill={pl.bg} cornerRadius={8} />
+          <Text text={pl.text} x={pl.x + 7} y={h - 42} width={Math.max(0, pl.width - 14)} height={16} verticalAlign="middle" fontSize={10} fontFamily={FONT} fill={pl.fg} ellipsis wrap="none" />
+        </Group>
+      ))}
+      {clip && <Text text={clip} x={w - 10 - clipW} y={h - 42} width={clipW} height={16} align="right" verticalAlign="middle" fontSize={10} fontFamily={FONT} fill="#5f7a45" wrap="none" />}
       <Rect x={w - 66} y={9} width={56} height={20} fill={badge} cornerRadius={10} />
       <Text text={status} x={w - 66} y={9} width={56} height={20} align="center" verticalAlign="middle" fontSize={11} fontFamily={FONT} fill="#141413" />
       <Text text="部門" x={10} y={rowY[0]} fontSize={12} fontStyle="bold" fontFamily={FONT} fill="#141413" />

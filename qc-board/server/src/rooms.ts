@@ -8,12 +8,15 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { WebSocket } from 'ws'
 import { appendFile } from 'node:fs/promises'
+import type { SessionUser } from './auth'
 import { rotateLog, rotatedName } from './maintenance'
 import {
   CARD_H,
   CARD_W,
   CLOSED_STATUSES,
+  PROTECTED_CARD_FIELDS,
   defaultsFor,
+  type ProtectedCardField,
   type VersionInfo,
   normalizeShape,
   toRequestRecord,
@@ -29,7 +32,7 @@ export interface RoomMeta {
   createdAt: string
 }
 
-const DEFAULT_ROOMS = ['品質管理室', '製造1課', '製造2課']
+const DEFAULT_ROOMS = ['ボード1']
 const PERSIST_DELAY_MS = 1000
 const ROOM_ID = /^[A-Za-z0-9_-]{1,40}$/
 
@@ -37,39 +40,86 @@ const ROOM_ID = /^[A-Za-z0-9_-]{1,40}$/
 const MSG_SYNC = 0
 const MSG_AWARENESS = 1
 
-interface Conn {
+/** 接続 1 本。クライアントの更新を適用するときの origin になる(user が「最後に書いた人」の元) */
+export interface Conn {
   ws: WebSocket
   readonly: boolean
-  user: string
+  user: SessionUser
   /** この接続が管理する awareness clientID(切断時に消す) */
   controlled: Set<number>
 }
 
 /** サーバー起点の変更の origin。誰の操作かを履歴に残すため名前を含める */
-interface ServerOrigin {
+export interface ServerOrigin {
   server: true
   user: string
+  /** サーバー自身の整理の書込(守る欄の戻し・重複の整理)。onServerChange には知らせない(クライアントの変更の一部として扱う) */
+  internal?: true
 }
 const isConn = (o: unknown): o is Conn => !!o && typeof o === 'object' && 'controlled' in (o as object)
 const isServerOrigin = (o: unknown): o is ServerOrigin => !!o && typeof o === 'object' && (o as ServerOrigin).server === true
+
+/** 守る欄の値(カードの型のまま) */
+type ProtectedValues = { [K in ProtectedCardField]: RequestCardShape[K] }
+/** 守る欄の既定値(新しく現れたカードはこの値に戻す)。status = 受付、result = 未判定、ほかは空 */
+const PROTECTED_DEFAULTS: ProtectedValues = (() => {
+  const d = defaultsFor('request-card') as RequestCardShape
+  return Object.fromEntries(PROTECTED_CARD_FIELDS.map((k) => [k, d[k]])) as ProtectedValues
+})()
+/** ボードで作った(クライアントから現れた)カードの案内。「gembase へ送る」を押すまで送らない */
+export const MSG_SEND_HELD = 'ボードで作ったカードです。内容を確かめて『gembase へ送る』を押してください'
+/** クライアントから現れたカードの守る欄: 既定値に、送らずに止める印(sendHeld)と 下書き・案内を重ねた物 */
+const HELD_DEFAULTS: ProtectedValues = { ...PROTECTED_DEFAULTS, sendHeld: true, syncState: '下書き', syncError: MSG_SEND_HELD }
+/** 影の索引の 1 件: 守る欄の最後のサーバー値と、そのカードを最後に書いたクライアントのセッション */
+interface Shadow {
+  values: ProtectedValues
+  sid: string
+}
+/** 守る欄の今の値。欠けている欄は既定値として読む(古い保存データ) */
+function readProtected(m: Y.Map<unknown>): ProtectedValues {
+  const out: Record<string, unknown> = {}
+  for (const k of PROTECTED_CARD_FIELDS) out[k] = m.get(k) ?? PROTECTED_DEFAULTS[k]
+  return out as ProtectedValues
+}
+const isRequestCard = (m: Y.Map<unknown> | undefined): m is Y.Map<unknown> => !!m && m.get('type') === 'request-card'
 
 /**
  * 1 ボード = 1 Y.Doc。接続ごとに y-websocket 互換プロトコルで同期する。
  * 閲覧のみ(readonly)の接続からの更新は無視する(サーバー側で権限を強制)。
  * 永続化: 変更の 1 秒後、または最後の接続が切れた時に data/rooms/<id>.yjs へバイナリ更新を保存。
+ * 依頼カードの守る欄(PROTECTED_CARD_FIELDS)は、クライアント起点の更新で変わったらサーバーが戻す。
  */
 export class Room {
   readonly doc = new Y.Doc()
   readonly awareness = new awarenessProtocol.Awareness(this.doc)
   readonly conns = new Set<Conn>()
   private timer: NodeJS.Timeout | null = null
+  /** 影の索引: shapeId → 守る欄の最後のサーバー値と、最後に書いたクライアントのセッション。入る順が「現れた順」 */
+  private readonly shadow = new Map<string, Shadow>()
+  /** 今の更新のまとまりでクライアントが触ったカード(shapeId → 触った人)。まとまりが終わったときに onClientUpdate へ渡す */
+  private touched = new Map<string, SessionUser>()
+  /**
+   * クライアントが消した(図形ごと消した・依頼カードでなくした)、受付に紐付いていたカードの id。
+   * 同じ id でまたクライアントから現れたとき(取り消し・やり直し)は止めずに送る(同じ clientKey なので gembase は同じ受付を返す)
+   */
+  private readonly relinkable = new Set<string>()
+  /**
+   * クライアント起点の更新で依頼カードが変わった(現れた)ときに呼ばれる。サーバー起点・load では呼ばない。
+   * 守る欄の戻し・新しいカードの初期化が終わったあとの、落ち着いた状態で呼ばれる。shapeIds は依頼カードだけ
+   */
+  onClientUpdate: ((shapeIds: string[], user: SessionUser) => void) | null = null
+  /** 版の復元が終わったときに呼ばれる(gembase との突き合わせを促す) */
+  onRestored: (() => void) | null = null
+  /**
+   * サーバー起点・load の変更で依頼カードが変わった(現れた)ときに呼ばれる(自動アーカイブ・版の復元・サーバーの書込)。
+   * クライアント起点の変更と、そのための守る欄の戻しは含まない。shapeIds は依頼カードだけ
+   */
+  onServerChange: ((shapeIds: string[]) => void) | null = null
 
   constructor(
     readonly id: string,
     private readonly file: string,
-    private readonly logFile: string,
-    private readonly nextNumber: () => Promise<string>,
-    private readonly onHistory: (entries: HistoryEntry[]) => void
+    private readonly logFile: string
   ) {
     this.awareness.setLocalState(null)
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
@@ -78,12 +128,14 @@ export class Room {
       syncProtocol.writeUpdate(enc, update)
       this.broadcast(encoding.toUint8Array(enc), origin)
       this.schedulePersist()
-      if (origin !== 'load') void this.assignNumbers()
     })
+    this.shapes.observeDeep((events, txn) => this.onShapesChanged(events, txn))
+    this.doc.on('afterAllTransactions', () => this.flushClientTouches())
     // 変更履歴: 誰が(接続ユーザー)いつ何を変えたかを追記型ログに残す
     this.shapes.observeDeep((events, txn) => {
       if (txn.origin === 'load') return
-      const user = isConn(txn.origin) ? txn.origin.user : isServerOrigin(txn.origin) ? txn.origin.user : 'server'
+      const fromClient = isConn(txn.origin)
+      const user = isConn(txn.origin) ? txn.origin.user.name : isServerOrigin(txn.origin) ? txn.origin.user : 'server'
       const entries: HistoryEntry[] = []
       const ts = Date.now()
       for (const ev of events) {
@@ -104,18 +156,18 @@ export class Room {
           const shapeId = [...this.shapes.entries()].find(([, v]) => v === m)?.[0]
           if (!shapeId) continue
           const fields: Record<string, unknown> = {}
+          const guarded = fromClient && isRequestCard(m)
           ev.changes.keys.forEach((_c, key) => {
             if (key === 'updatedAt' || key === 'by') return
+            // クライアントが守る欄に書いても、サーバーが戻す(効かない書込)。その人の変更として履歴・通知に載せない
+            if (guarded && (PROTECTED_CARD_FIELDS as readonly string[]).includes(key)) return
             fields[key] = m.get(key)
           })
           if (Object.keys(fields).length === 0) continue
           entries.push({ ts, user, shapeId, shapeType: m.get('type') as Shape['type'], action: 'update', fields, no: m.get('no') as string | undefined })
         }
       }
-      if (entries.length) {
-        void this.appendLog(entries)
-        this.onHistory(entries)
-      }
+      if (entries.length) void this.appendLog(entries)
     })
     this.awareness.on(
       'update',
@@ -156,29 +208,169 @@ export class Room {
     return out
   }
 
-  private numbering = false
-  private numberingRequested = false
-  /** 受付番号が空の依頼カードに採番する(作成経路を問わずサーバーが付ける)。実行中に来た依頼も取りこぼさない */
-  private async assignNumbers(): Promise<void> {
-    this.numberingRequested = true
-    if (this.numbering) return
-    this.numbering = true
-    try {
-      while (this.numberingRequested) {
-        this.numberingRequested = false
-        const pending: string[] = []
-        this.shapes.forEach((m, id) => {
-          if (m.get('type') === 'request-card' && !m.get('no')) pending.push(id)
-        })
-        for (const id of pending) {
-          const no = await this.nextNumber()
-          const m = this.shapes.get(id)
-          if (m && !m.get('no')) this.doc.transact(() => m.set('no', no), { server: true, user: 'system' } satisfies ServerOrigin)
-        }
+  /** gembaseId のある依頼カード(id と同期の状態)。生の値だけ見る(図形を JSON にしない) */
+  linkedCards(): Array<{ id: string; syncState: string }> {
+    const out: Array<{ id: string; syncState: string }> = []
+    this.shapes.forEach((m, id) => {
+      if (isRequestCard(m) && m.get('gembaseId')) out.push({ id, syncState: String(m.get('syncState') ?? '') })
+    })
+    return out
+  }
+
+  /** gembaseId が空の依頼カードの id(受付を作る候補)。クライアントの更新のたびに呼ばれるので、図形を JSON にせず生の値だけ見る */
+  unlinkedCardIds(): string[] {
+    const out: string[] = []
+    this.shapes.forEach((m, id) => {
+      if (isRequestCard(m) && !m.get('gembaseId')) out.push(id)
+    })
+    return out
+  }
+
+  /**
+   * サーバーがカードの欄を書く(守る欄も書ける唯一の道)。全接続者に同期される。
+   * 値の変わらない欄は書かない。カードが無い(消された)・依頼カードでないときは false
+   */
+  setServerFields(shapeId: string, patch: Partial<RequestCardShape>, user = 'system'): boolean {
+    const m = this.shapes.get(shapeId)
+    if (!isRequestCard(m)) return false
+    const changed = Object.entries(patch).filter(([k, v]) => m.get(k) !== v)
+    if (changed.length === 0) return true
+    this.doc.transact(() => {
+      for (const [k, v] of changed) m.set(k, v)
+    }, { server: true, user } satisfies ServerOrigin)
+    return true
+  }
+
+  /** そのカードを最後に書いたクライアントのセッション(作成の資格に使う)。分からなければ undefined */
+  writerSid(shapeId: string): string | undefined {
+    return this.shadow.get(shapeId)?.sid || undefined
+  }
+
+  /**
+   * 「gembase へ送る」: 止めていたカード(sendHeld)を送れるようにする。押した人が作った人になる(その人のセッションで送る)。
+   * 止めていないカード・依頼カードでないときは false。中身の検査は呼び手(routes/rooms.ts)がする
+   */
+  releaseHold(shapeId: string, user: SessionUser): boolean {
+    const m = this.shapes.get(shapeId)
+    if (!isRequestCard(m) || m.get('sendHeld') !== true || m.get('gembaseId')) return false
+    this.setServerFields(shapeId, { sendHeld: false, syncState: '送信待ち', syncError: '' }, user.name)
+    this.noteWriter(shapeId, user.sid)
+    return true
+  }
+
+  /** サーバーがカードを作ったとき、作った人のセッションを覚える(依頼フォーム) */
+  noteWriter(shapeId: string, sid: string): void {
+    const s = this.shadow.get(shapeId)
+    if (s) s.sid = sid
+  }
+
+  // ---- 守る欄のガード --------------------------------------------------------
+  private onShapesChanged(events: Array<Y.YEvent<any>>, txn: Y.Transaction): void {
+    const ids = new Set<string>()
+    for (const ev of events) {
+      if (ev.target === this.shapes) {
+        for (const id of ev.changes.keys.keys()) ids.add(id)
+      } else {
+        const first = ev.path[0]
+        if (typeof first === 'string') ids.add(first)
       }
-    } finally {
-      this.numbering = false
     }
+    if (ids.size === 0) return
+    if (isConn(txn.origin)) {
+      this.guardClientChanges(ids, txn.origin)
+      return
+    }
+    this.trustServerChanges(ids)
+    if (isServerOrigin(txn.origin) && txn.origin.internal) return
+    const cards = [...ids].filter((id) => isRequestCard(this.shapes.get(id)))
+    if (cards.length === 0) return
+    try {
+      this.onServerChange?.(cards)
+    } catch (err) {
+      console.error(`[room] onServerChange failed ${this.id}`, err)
+    }
+  }
+
+  /** サーバー起点・load の変更はそのまま信じ、影の索引を今の値に合わせる(消えたカード・依頼カードでなくなった図形は外す) */
+  private trustServerChanges(ids: Iterable<string>): void {
+    for (const id of ids) {
+      const m = this.shapes.get(id)
+      if (isRequestCard(m)) {
+        this.shadow.set(id, { values: readProtected(m), sid: this.shadow.get(id)?.sid ?? '' })
+        this.relinkable.delete(id)
+      } else this.shadow.delete(id)
+    }
+  }
+
+  /**
+   * クライアント起点の変更の検査。
+   * 影の索引に無い依頼カード(新しく現れた: 作成・複製・貼り付け・雛形・CSV・番号付きのままの持ち込み)は、守る欄を既定値にし、
+   * 送らずに止める(sendHeld・下書き。人が「gembase へ送る」を押すまで送らない)。
+   * 影の索引にあるカードは、守る欄が最後のサーバー値と違えば戻す。戻しはサーバー起点の更新で行う
+   */
+  private guardClientChanges(ids: Iterable<string>, conn: Conn): void {
+    const fixes: Array<[Y.Map<unknown>, Array<[string, unknown]>]> = []
+    for (const id of ids) {
+      const m = this.shapes.get(id)
+      if (!isRequestCard(m)) {
+        if (this.shadow.get(id)?.values.gembaseId) this.relinkable.add(id)
+        this.shadow.delete(id)
+        continue
+      }
+      this.touched.set(id, conn.user)
+      const known = this.shadow.get(id)
+      // 新しく現れたカードは送らずに止める。前に受付に紐付いていた同じ id(取り消しで戻った)だけは、今までどおり送って紐付け直す
+      const want = known ? known.values : this.relinkable.delete(id) ? PROTECTED_DEFAULTS : HELD_DEFAULTS
+      const now = readProtected(m)
+      const diff = PROTECTED_CARD_FIELDS.filter((k) => now[k] !== want[k]).map((k) => [k, want[k]] as [string, unknown])
+      if (known) known.sid = conn.user.sid
+      else this.shadow.set(id, { values: { ...want }, sid: conn.user.sid })
+      if (diff.length > 0) fixes.push([m, diff])
+    }
+    if (fixes.length === 0) return
+    // 観測の最中の transact は、いまの更新のまとまりが終わったあとに続けて走る(その更新を受けた他の接続者には、そのあとで戻しが届く)
+    this.doc.transact(() => {
+      for (const [m, diff] of fixes) for (const [k, v] of diff) m.set(k, v)
+    }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
+  }
+
+  /** 更新のまとまりが終わったあと: 同じ gembaseId を持つカードの後から現れた方を空にし、触られたカードを onClientUpdate へ渡す */
+  private flushClientTouches(): void {
+    if (this.touched.size === 0) return
+    const touched = this.touched
+    this.touched = new Map()
+    this.clearDuplicateLinks()
+    const bySid = new Map<string, { user: SessionUser; ids: string[] }>()
+    for (const [id, user] of touched) {
+      if (!isRequestCard(this.shapes.get(id))) continue
+      const g = bySid.get(user.sid) ?? { user, ids: [] }
+      g.ids.push(id)
+      bySid.set(user.sid, g)
+    }
+    for (const g of bySid.values()) {
+      try {
+        this.onClientUpdate?.(g.ids, g.user)
+      } catch (err) {
+        console.error(`[room] onClientUpdate failed ${this.id}`, err)
+      }
+    }
+  }
+
+  /** 1 つの受付を 2 枚のカードが指さないようにする。影の索引の並び(現れた順)で先のカードを残し、後のカードの守る欄を既定値に戻して止める */
+  private clearDuplicateLinks(): void {
+    const owner = new Set<string>()
+    const later: Y.Map<unknown>[] = []
+    for (const id of this.shadow.keys()) {
+      const m = this.shapes.get(id)
+      const gid = m ? String(m.get('gembaseId') ?? '') : ''
+      if (!m || gid === '') continue
+      if (owner.has(gid)) later.push(m)
+      else owner.add(gid)
+    }
+    if (later.length === 0) return
+    this.doc.transact(() => {
+      for (const m of later) for (const k of PROTECTED_CARD_FIELDS) m.set(k, HELD_DEFAULTS[k])
+    }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
   }
 
   private logQueue: Promise<void> = Promise.resolve()
@@ -194,6 +386,11 @@ export class Room {
         if (++this.logWrites % 100 === 0) await rotateLog(this.logFile, Room.LOG_MAX_BYTES, Room.LOG_GENERATIONS)
       })
       .catch((err) => console.error('[room] log failed', err))
+    return this.logQueue
+  }
+
+  /** 追記待ちの履歴をすべて書き終えるまで待つ(閉じる前に) */
+  flushLog(): Promise<void> {
     return this.logQueue
   }
 
@@ -218,14 +415,18 @@ export class Room {
     return out
   }
 
-  /** 完了・取消のまま days 日以上経ったカードをアーカイブする。返り値は件数 */
-  autoArchive(days: number): number {
-    const limit = Date.now() - days * 86400_000
+  /**
+   * 完了・取消になってから days 日以上経ったカードをアーカイブする。返り値は件数。
+   * 数え始めは closedAt(読み戻しが 完了・取消 を見た時刻)。closedAt が 0 のカード(古い保存データなど)は外さない
+   */
+  autoArchive(days: number, now = Date.now()): number {
+    const limit = now - days * 86400_000
     const targets: string[] = []
     this.shapes.forEach((m, id) => {
       if (m.get('type') !== 'request-card' || m.get('archived')) return
       if (!CLOSED_STATUSES.includes(m.get('status') as never)) return
-      if (Number(m.get('updatedAt') ?? 0) < limit) targets.push(id)
+      const closedAt = Number(m.get('closedAt') ?? 0)
+      if (closedAt > 0 && closedAt < limit) targets.push(id)
     })
     if (targets.length) {
       this.doc.transact(() => {
@@ -279,6 +480,11 @@ export class Room {
       for (const [k, v] of Object.entries(src.pages)) pages.set(k, v)
     }, { server: true, user: by } satisfies ServerOrigin)
     tmp.destroy()
+    try {
+      this.onRestored?.()
+    } catch (err) {
+      console.error(`[room] onRestored failed ${this.id}`, err)
+    }
     return true
   }
   async deleteVersion(id: string): Promise<boolean> {
@@ -311,7 +517,7 @@ export class Room {
     return z
   }
 
-  connect(ws: WebSocket, user: string, readonly: boolean): void {
+  connect(ws: WebSocket, user: SessionUser, readonly: boolean): void {
     const conn: Conn = { ws, readonly, user, controlled: new Set() }
     this.conns.add(conn)
     ws.binaryType = 'arraybuffer'
@@ -320,7 +526,7 @@ export class Room {
       try {
         this.onMessage(conn, new Uint8Array(data as ArrayBuffer))
       } catch (err) {
-        console.error(`[room] bad message from ${user}`, err)
+        console.error(`[room] bad message from ${user.name}`, err)
       }
     })
     const close = () => {
@@ -400,23 +606,24 @@ export class Room {
   }
 }
 
-/** ボード(ルーム)の生成・読込・永続化・kintone 書き戻しを担当 */
+/** ボード(ルーム)の生成・読込・永続化を担当 */
 export class RoomManager {
   private readonly live = new Map<string, Room>()
-  private counter: Record<string, number> = {}
-  private counterQueue: Promise<unknown> = Promise.resolve()
-  /** 履歴が追記されたときに呼ばれる(通知用) */
-  onHistory: ((roomId: string, entries: HistoryEntry[], room: Room) => void) | null = null
+  /** 読込中のルーム。同じ id を同時に 2 回開いて別々の Room ができるのを防ぐ */
+  private readonly opening = new Map<string, Promise<Room | null>>()
+  /** クライアントの更新・依頼フォームの投入で依頼カードが変わったときに呼ばれる(gembase への送信用)。shapeIds は依頼カードだけ */
+  onClientUpdate: ((roomId: string, shapeIds: string[], user: SessionUser, room: Room) => void) | null = null
+  /** 版の復元が終わったときに呼ばれる(復元で古くなった値を gembase から読み直す) */
+  onRestored: ((roomId: string) => void) | null = null
+  /** ルームを読み込み終えたときに呼ばれる(gembase との比べる元を、保存済みの値から用意する) */
+  onOpen: ((room: Room) => void) | null = null
+  /** サーバー起点・load の変更で依頼カードが変わったときに呼ばれる(Room.onServerChange と同じ。部屋の id と Room つき) */
+  onServerChange: ((roomId: string, shapeIds: string[], room: Room) => void) | null = null
 
   constructor(private readonly dir: string) {}
 
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true })
-    try {
-      this.counter = JSON.parse(await readFile(this.counterPath(), 'utf8'))
-    } catch {
-      this.counter = {}
-    }
     if ((await this.list()).length === 0) {
       for (const name of DEFAULT_ROOMS) await this.create(name)
     }
@@ -450,16 +657,26 @@ export class RoomManager {
   async get(id: string): Promise<Room | null> {
     const existing = this.live.get(id)
     if (existing) return existing
+    const pending = this.opening.get(id)
+    if (pending) return pending
+    const opened = this.open(id).finally(() => this.opening.delete(id))
+    this.opening.set(id, opened)
+    return opened
+  }
+
+  private async open(id: string): Promise<Room | null> {
     if (!(await this.meta(id))) return null
-    const room = new Room(
-      id,
-      join(this.dir, `${id}.yjs`),
-      join(this.dir, `${id}.log.jsonl`),
-      () => this.nextNumber(),
-      (entries) => this.onHistory?.(id, entries, room)
-    )
+    const room = new Room(id, join(this.dir, `${id}.yjs`), join(this.dir, `${id}.log.jsonl`))
+    room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
+    room.onRestored = () => this.onRestored?.(id)
+    room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)
     await room.load()
     this.live.set(id, room)
+    try {
+      this.onOpen?.(room)
+    } catch (err) {
+      console.error(`[room] onOpen failed ${id}`, err)
+    }
     console.log(`[room] open ${id}`)
     return room
   }
@@ -475,36 +692,6 @@ export class RoomManager {
       .map((s) => toRequestRecord(s, meta.name))
   }
 
-  /** kintone レコード番号をカードに書き戻す(全接続者に同期される) */
-  async setKintoneIds(id: string, ids: Record<string, string>, user = 'kintone'): Promise<void> {
-    const room = await this.get(id)
-    if (!room) return
-    room.doc.transact(() => {
-      for (const [shapeId, recordId] of Object.entries(ids)) {
-        const m = room.shapes.get(shapeId)
-        if (!m || m.get('type') !== 'request-card') continue
-        if (m.get('kintoneRecordId') !== recordId) m.set('kintoneRecordId', recordId)
-      }
-    }, { server: true, user } satisfies ServerOrigin)
-  }
-
-  private counterPath(): string {
-    return join(this.dir, 'counter.json')
-  }
-
-  /** 受付番号 QC-YYYY-NNNN を年ごとに連番で採番(直列化してファイルに書き込む) */
-  nextNumber(): Promise<string> {
-    const p = this.counterQueue.then(async () => {
-      const year = String(new Date().getFullYear())
-      const n = (this.counter[year] ?? 0) + 1
-      this.counter[year] = n
-      await writeFile(this.counterPath(), JSON.stringify(this.counter))
-      return `QC-${year}-${String(n).padStart(4, '0')}`
-    })
-    this.counterQueue = p.catch(() => undefined)
-    return p
-  }
-
   async history(id: string, shapeId?: string): Promise<HistoryEntry[] | null> {
     const room = await this.get(id)
     return room ? room.history(shapeId) : null
@@ -516,7 +703,7 @@ export class RoomManager {
    */
   async createRequest(
     id: string,
-    user: string,
+    user: SessionUser,
     input: Partial<RequestCardShape>,
     images: Array<{ src: string; name: string; w: number; h: number }>
   ): Promise<RequestCardShape | null> {
@@ -542,39 +729,36 @@ export class RoomManager {
         w: Math.round(img.w * k),
         h: Math.round(img.h * k),
         z: z++,
-        by: user,
+        by: user.name,
         updatedAt: now,
         src: img.src,
         name: img.name
       } as Shape
-      room.putShape(shape, user)
+      room.putShape(shape, user.name)
       linkedShapeIds.push(shape.id)
       ix += shape.w + 20
     }
     const card: RequestCardShape = {
       ...defaultsFor('request-card'),
       ...input,
+      // 守る欄は入力で決めない(受付番号・状態は gembase へ送ったあとにサーバーが付ける)
+      ...PROTECTED_DEFAULTS,
       type: 'request-card',
       id: `s_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
       x,
       y,
       z: z++,
-      by: user,
+      by: user.name,
       updatedAt: now,
-      requester: input.requester || user,
+      requester: input.requester || user.name,
       requestedAt: input.requestedAt || new Date().toISOString().slice(0, 10),
       linkedShapeIds,
-      no: '',
-      kintoneRecordId: '',
       archived: false
     } as RequestCardShape
-    room.putShape(card, user)
-    // 採番を待って番号付きで返す
-    for (let i = 0; i < 50; i++) {
-      const no = room.shapes.get(card.id)?.get('no') as string | undefined
-      if (no) return { ...card, no }
-      await new Promise((r) => setTimeout(r, 20))
-    }
+    room.putShape(card, user.name)
+    // 作った人のセッションで gembase へ送る。番号はまだ付いていない(送信が終わると、サーバーがカードに書く)
+    room.noteWriter(card.id, user.sid)
+    this.onClientUpdate?.(id, [card.id], user, room)
     return card
   }
 
@@ -595,6 +779,7 @@ export class RoomManager {
 
   async closeAll(): Promise<void> {
     for (const r of this.live.values()) {
+      await r.flushLog()
       await r.persist()
       r.destroy()
     }

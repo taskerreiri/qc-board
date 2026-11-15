@@ -8,3 +8,5 @@ config/kintone.json
 config/notify.json
 backups/
 deploy/.env
+config/gembase.json
+.env

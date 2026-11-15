@@ -1,33 +1,36 @@
 import { CLOSED_STATUSES, todayString, type RequestRecord } from '@shared/shapes'
 
 export type SortKey = keyof RequestRecord
+/** 列の種類。readonly(受付番号・状態)と sync(同期の札)は読むだけで、セルからは書けない */
+export type ColumnKind = 'text' | 'date' | 'priority' | 'method' | 'readonly' | 'sync'
 export interface Column {
   key: SortKey
   label: string
   width: number
-  kind: 'select' | 'priority' | 'result' | 'text' | 'date' | 'readonly'
+  kind: ColumnKind
 }
 
-/** 一覧の列定義。順番がそのまま表示順 */
+/** セルから書ける種類。これ以外の種類の列は、入力欄にも貼り付けにもならない */
+export const WRITABLE_KINDS: readonly ColumnKind[] = ['text', 'date', 'priority', 'method']
+
+/** 一覧の列定義。順番がそのまま表示順。受付番号・状態・同期は gembase とサーバーが決める値なので読むだけ */
 export const COLUMNS: Column[] = [
   { key: 'no', label: '受付番号', width: 118, kind: 'readonly' },
-  { key: 'status', label: '状態', width: 100, kind: 'select' },
+  { key: 'status', label: '状態', width: 84, kind: 'readonly' },
+  { key: 'syncState', label: '同期', width: 210, kind: 'sync' },
   { key: 'priority', label: '優先度', width: 84, kind: 'priority' },
   { key: 'title', label: '件名', width: 120, kind: 'text' },
+  { key: 'project', label: '工事名', width: 130, kind: 'text' },
   { key: 'dept', label: '依頼部門', width: 100, kind: 'text' },
   { key: 'partNo', label: '品番', width: 110, kind: 'text' },
+  { key: 'inspMethod', label: '検査方法', width: 96, kind: 'method' },
   { key: 'lot', label: 'ロット', width: 100, kind: 'text' },
   { key: 'qty', label: '数量', width: 64, kind: 'text' },
   { key: 'requester', label: '依頼者', width: 90, kind: 'text' },
   { key: 'requestedAt', label: '依頼日', width: 130, kind: 'date' },
   { key: 'dueDate', label: '希望納期', width: 130, kind: 'date' },
   { key: 'assignee', label: '担当', width: 90, kind: 'text' },
-  { key: 'note', label: '備考', width: 200, kind: 'text' },
-  { key: 'result', label: '結果', width: 110, kind: 'result' },
-  { key: 'resultNote', label: '所見', width: 160, kind: 'text' },
-  { key: 'judgedBy', label: '判定者', width: 80, kind: 'readonly' },
-  { key: 'judgedAt', label: '判定日', width: 96, kind: 'readonly' },
-  { key: 'kintoneRecordId', label: 'kintone', width: 80, kind: 'readonly' }
+  { key: 'note', label: '備考', width: 200, kind: 'text' }
 ]
 
 export const DAY = 86400_000
