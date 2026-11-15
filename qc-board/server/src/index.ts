@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
 import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, resolveHost, resolvePublicUrl } from './config'
 import { createGembaseClient } from './gembase/client'
+import { loadClientKey } from './gembase/client-key'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { createBoardSync, realSetTimer } from './gembase/sync'
 import { backup } from './maintenance'
@@ -44,7 +45,9 @@ await mkdir(UPLOAD_DIR, { recursive: true })
 
 const rooms = new RoomManager(join(DATA_DIR, 'rooms'))
 await rooms.init()
+// Cookie の署名鍵(バックアップに入れない)と、clientKey の鍵(バックアップに入る)は別のファイル
 const secret = await loadOrCreateSecret(join(DATA_DIR, 'secret'))
+const clientKey = await loadClientKey(DATA_DIR)
 const auth = Auth.init({
   secret,
   cognito: { ...gembase.cognito, endpoint: gembase.cognitoEndpoint, jwksUri: gembase.cognitoJwksUri },
@@ -60,7 +63,7 @@ const sync = createBoardSync({
   gembase: gembaseClient,
   auth,
   config: { intakeToken: gembase.intakeToken, requestToken: gembase.requestToken, publicUrl, retrySec: GEMBASE_RETRY_SEC, pullSec: GEMBASE_PULL_SEC },
-  secret: Buffer.from(secret, 'utf8'),
+  clientKey,
   now: Date.now,
   setTimer: realSetTimer
 })

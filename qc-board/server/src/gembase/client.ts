@@ -28,7 +28,7 @@ export class GembaseError extends Error {
 }
 
 export interface GembaseClientOptions {
-  /** 例 https://<ホスト>/api(末尾の / は落とす) */
+  /** gembase の API の根(GEMBASE_API_URL と同じ値。例 https://<ホスト>。/api は付けない。末尾の / は落とす) */
   apiBase: string
   fetchImpl?: typeof fetch
   timeoutMs?: number

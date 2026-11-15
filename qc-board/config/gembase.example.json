@@ -1,5 +1,5 @@
 {
-  "apiBase": "https://<gembase の API のアドレス>/api",
+  "apiBase": "https://<gembase の API のアドレス(gembase の GEMBASE_API_URL と同じ値。/api は付けない)>",
   "recordUrl": "https://<gembase の画面のアドレス>/<受付の画面の道筋>/{id}",
   "publicUrl": "http://127.0.0.1:<PORTS.md から採番したポート>",
   "cognito": {

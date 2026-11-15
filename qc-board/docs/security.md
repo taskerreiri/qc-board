@@ -47,6 +47,7 @@
 | セッション | **サーバーのメモリ**(sid → 利用者・アクセストークン・更新トークン)。トークンはディスク・画面・Cookie・ログに出さない。再起動で消える | `auth.ts:Auth` |
 | Cookie | `{sid, exp}` に **HMAC-SHA256 署名**しただけの物。改竄すると署名検証で落ちる。`HttpOnly` / `SameSite=Lax` / HTTPS 前段のときは `Secure` | `auth.ts:issueCookie` / `sidFromCookie` |
 | 署名鍵 | 起動時に 32 byte を乱数生成し `data/secret` へ。**ファイル権限 0o600** | `auth.ts:loadOrCreateSecret` |
+| clientKey の鍵 | 署名鍵とは別に、初回の起動で 32 byte を乱数生成し `data/client-key` へ(0o600、作り直さない)。受付の作成の clientKey(HMAC)に使う。署名鍵と違ってバックアップに入る(失うと送信待ちのカードが二重に作られうる) | `gembase/client-key.ts:loadClientKey` |
 | セッション期限 | 12 時間。期限は Cookie の署名対象に含むため延長できない。1 分ごとに期限切れを捨て、その人の WebSocket も切る | `auth.ts:SESSION_TTL_MS` / `sweepExpired` |
 | トークンの取り直し | アクセストークンの残りが 5 分を切ると、更新トークンで取り直す。断られた・別人・グループが外れた場合はセッションを終わらせる。繋がらないだけならセッションは残す | `auth.ts:credentialFor` |
 | 再ログイン | 有効な Cookie を持ったままのログインは、**成功したあとで**古いセッションを終わらせる(打ち間違いで別の画面のセッションを巻き込まない) | `routes/auth.ts` |

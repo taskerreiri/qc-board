@@ -225,6 +225,10 @@ test('起動: 設定が揃えば立ち上がり、Cognito でログインでき�
     assert.equal(startup.includes('gembase.test/api'), false, 'gembase の道筋まで出した')
     assert.ok(startup.includes('cognito=ap-northeast-1_TESTPOOL'), startup)
     assert.equal(startup.includes('testclientid'), false, 'クライアント ID を出した')
+    // clientKey の鍵(data/client-key)は起動時に作られ、Cookie の鍵(data/secret)とは別
+    const clientKeyText = readFileSync(join(dir, 'data', 'client-key'), 'utf8')
+    assert.match(clientKeyText, /^[0-9a-f]{64}$/)
+    assert.notEqual(clientKeyText, readFileSync(join(dir, 'data', 'secret'), 'utf8').trim())
 
     // 既定は 127.0.0.1 だけで待ち受ける(同じ端末の別の loopback 宛て・LAN からは繋がらない)
     assert.equal(await tcpReachable('127.0.0.1', port), true)

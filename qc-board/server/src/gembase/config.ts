@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs'
 
 export interface GembaseConfig {
-  /** 例 https://<ホスト>/api(末尾の / なし) */
+  /** gembase の API の根(gembase の GEMBASE_API_URL と同じ値。例 https://<ホスト>)。/k/v1/* はこの直下なので /api は付けない。末尾の / なし */
   apiBase: string
   /** gembase の画面の URL。`{id}` を受付の $id に置き換えて使う */
   recordUrl: string

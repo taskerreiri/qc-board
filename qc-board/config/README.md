@@ -11,7 +11,7 @@
 
 | 欄 | 意味 |
 |---|---|
-| `apiBase` | gembase の API のアドレス(例 `https://<ホスト>/api`)。末尾の `/` は付けない |
+| `apiBase` | gembase の API の根(gembase の `GEMBASE_API_URL` と同じ値。例 `https://<ホスト>`)。`/k/v1/*` はこの根の直下にあるので、**`/api` は付けない**。末尾の `/` も付けない |
 | `recordUrl` | gembase の受付の画面のアドレス。`{id}` を受付の `$id` に置き換えて、カードの「gembase で開く」に使う |
 | `publicUrl` | この図面ボードの公開 URL。省略できる(下の `QC_PUBLIC_URL`・既定値と合わせて決まる) |
 | `cognito.region` / `cognito.userPoolId` / `cognito.clientId` | ログインに使う Cognito。**gembase と同じユーザープール・アプリクライアント** |
@@ -39,6 +39,13 @@
 ### 同じホスト名で複数のボードを動かさない
 
 セッションの Cookie(`qc_session`)は**ポートで分かれない**(Cookie は host 単位)。`127.0.0.1` で 2 つのボードをポート違いで動かすと、片方のログインがもう片方の Cookie を上書きし、署名が合わず互いにログアウトされる。**ボード 1 つにつき、ホスト名を 1 つ**にする(2 つ目は `localhost` などの別名で開く。公開 URL もその名前で書く)。
+
+### clientKey の鍵(`data/client-key`)
+
+受付の作成は、送り直しても二重にならないよう clientKey(カードごとに決まる値)を付けて送る。その鍵が `data/client-key`(初めての起動で作る 32 バイトの乱数。作り直さない)。
+
+- Cookie の署名鍵 `data/secret` とは別の物。`data/secret` はバックアップに入れない(戻すと全員が再ログインになるだけ)が、**`data/client-key` はバックアップに入り、戻すときは `data/` ごと一緒に戻す**
+- `送信待ち` のカードが残っているときに `data/client-key` を失う・作り直すと、clientKey が変わり、gembase に同じ依頼の受付が二重にできうる。消さない・手で書き換えない
 
 ### 止めるときの注意
 

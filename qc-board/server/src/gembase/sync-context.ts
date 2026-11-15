@@ -33,8 +33,8 @@ export interface BoardSyncDeps {
   gembase: GembaseClient
   auth: Pick<Auth, 'credentialFor'>
   config: BoardSyncConfig
-  /** clientKey の HMAC の鍵(data/secret) */
-  secret: Buffer
+  /** clientKey の HMAC の鍵(data/client-key。Cookie の鍵 data/secret とは別で、バックアップに入る。変えると送信待ちのカードが二重に作られうる) */
+  clientKey: Buffer
   now: () => number
   setTimer: SetTimer
 }
@@ -51,6 +51,7 @@ export const MSG_CONFLICT = 'ほかで変わったので読み直しました'
 export const MSG_MULTI_ROW = '複数行の受付は朝の画面で直してください'
 export const MSG_WAITING = 'gembase に届かないので待っています'
 export const MSG_NOT_FOUND = 'gembase に受付が見つかりません'
+export const MSG_SORTED = '仕分け後は朝の画面で直してください'
 export const msgRefused = (message: string): string => `gembase が変更を断りました: ${message}`.slice(0, MAX_ERROR_TEXT)
 
 export const errName = (e: unknown): string => (e instanceof Error ? e.name : typeof e)

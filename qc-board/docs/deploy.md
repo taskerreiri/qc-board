@@ -54,9 +54,9 @@ QC_PUBLIC_URL=http://127.0.0.1:<PORT>
 | 変数 | 推奨 | 意味 |
 |---|---|---|
 | `QC_DATA_DIR` | `D:/qc-board-data` | データ保存先。OS ドライブと分ける |
-| `QC_BACKUP_DIR` | 別ドライブ・共有フォルダ | 定期バックアップ先 |
-| `QC_BACKUP_KEEP` | 30 | 保持世代 |
-| `QC_AUTO_ARCHIVE_DAYS` | 14 | 完了・取消から 14 日でボードから外す |
+| `QC_BACKUP_DIR` | この PC のローカルの別ドライブ(例 `D:/qc-board-backups`) | 定期バックアップ先。**この PC の中のフォルダにする**(図面は端末の外へ出さない。共有フォルダ・OneDrive などの同期フォルダにしない) |
+| `QC_BACKUP_KEEP` | (書かない。既定 14) | 保持世代 |
+| `QC_AUTO_ARCHIVE_DAYS` | 14 | 完了・取消になってから 14 日でボードから外す(既定 0 = しない) |
 | `QC_HOST` | (書かない) | 待ち受け先。既定の `127.0.0.1` のまま |
 | `QC_BEHIND_HTTPS_PROXY` | (書かない) | HTTPS の前段を置くときだけ 1(§5) |
 
@@ -142,8 +142,9 @@ sudo systemctl enable --now qc-board
 ## 6. バックアップと復旧
 
 - 自動: `QC_BACKUP_DIR` を設定すれば起動時と 24 時間ごとに `data/` を丸ごとコピー(`QC_BACKUP_KEEP` 世代)
-- 手動: `npm run backup`(サーバー稼働中でも可)
+- 手動: `npm run backup`(サーバー稼働中でも可。`.env` を読み、保存先は 引数 > `QC_BACKUP_DIR` > `backups`。`npm run backup -- D:/qc-board-backups 14` のようにも渡せる)
 - 復旧: タスクを止め、`QC_DATA_DIR` の中身をバックアップの世代フォルダの中身で置き換えて再起動。`data/secret`(セッション署名鍵)はバックアップに含めていないので、復旧後は全員が再ログインになる
+- `data/client-key`(受付の作成を二重にしないための clientKey の鍵)はバックアップに入る。**必ず `data/` と一緒に戻す**。`送信待ち` のカードがあるときにこの鍵を失う・作り直すと、同じ依頼の受付が gembase に二重にできうる
 - ボードの内容(カードの配置・図面・履歴)はこの PC の `data/` にだけある。受付そのものは gembase にあるので失われないが、カードの配置と図面は `data/` のバックアップからしか戻せない
 
 ## 7. 更新(新しい版を入れる)

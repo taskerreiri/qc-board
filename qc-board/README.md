@@ -82,13 +82,15 @@ server/src/
   送信するとボードにカードと図面が置かれ、gembase に受付ができて受付番号が表示される(10 秒待っても付かなければ「送信待ち」で、付いたらカードに入る)。スマホ・タブレット対応
 - 状態(表示用・ボードでは動かせない): 受付 / 準備中 / 実施中 / 完了 / 保留 / 差戻し / 取消。gembase の受付と依頼の状態から丸めた結果。優先度: 通常 / 至急(カードに赤帯)
 - 受付の操作(管理者): カードの編集画面から 確定 / 差戻し / 取消(差戻し・取消は理由が要る)。gembase が断れば理由を出し、カードは変えない
+- ボードで作ったカード: キャンバス・一覧の「+ 依頼」・複製・貼り付け・雛形・取り消しで現れたカードは、`下書き` のまま gembase へ送らない。内容を確かめてカードの編集画面の「gembase へ送る」(依頼者・管理者)を押すと、押した人のトークンで受付を作る。依頼フォームのカードは押さなくても送る
+- 仕分け済みの受付: 朝の画面で仕分けた受付(`sorted_at` あり)のカードは、工事名・品番・検査方法などの gembase と写し合う欄を読むだけにする(朝の画面で直す)。件名・担当・机の URL はボードで直せる
 - 同期: カードの欄の変更は、2 秒まとめて、**直した人のトークン**で gembase の受付へ送る。送れなかった物は「送信待ち」「更新待ち」として残り、戻れば自動で送る。`gembase が変更を断りました`・`ほかで変わったので読み直しました` などの理由はカードに出る
 - 削除: 依頼カードは物理削除せず、アーカイブにする(Delete キーも同じ)。記録として残る
 - アーカイブ: 完了・取消のカードを一覧の「アーカイブ」でボードから外す。一覧(チェックで表示)には残る
 - 変更履歴: 誰がいつ何を変えたかをサーバーが `data/rooms/<id>.log.jsonl` に追記(5MB で 5 世代ローテーション)。カード編集画面の「変更履歴」と `GET /api/rooms/:id/history` で参照
 - 状態の丸め: gembase の受付と依頼の状態から 7 つの表示に丸める。規則は `server/src/gembase/mapping.ts` の `displayState` 1 箇所
-- バックアップ: `QC_BACKUP_DIR` を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持)。手動は `npm run backup`、管理者 API `POST /api/admin/backup`
-- 自動アーカイブ: `QC_AUTO_ARCHIVE_DAYS=N` で完了・取消のまま N 日経ったカードを毎時アーカイブ。手動は `POST /api/admin/archive {days}`
+- バックアップ: `QC_BACKUP_DIR`(この PC のローカルのフォルダ)を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持、既定 14)。`data/secret` は入れず、`data/client-key` は入れる。手動は `npm run backup`(保存先は 引数 > `QC_BACKUP_DIR` > `backups`)、管理者 API `POST /api/admin/backup`
+- 自動アーカイブ: `QC_AUTO_ARCHIVE_DAYS=N` で、完了・取消になってから(読み戻しがそれを見た時刻 `closedAt` から)N 日経ったカードを毎時アーカイブ。既定は 0(しない)。手動は `POST /api/admin/archive {days}`
 - PDF 図面: ドロップ・貼り付け・依頼フォーム添付で PDF をページごとに画像化して取り込む(ブラウザ側で変換、最大 10 ページ)
 - タブレット: 900px 以下でサイドバーを折りたたみ(☰)、2 本指でピンチズーム
 - 依頼一覧: 下部ドロワーのスプレッドシート。セル直接編集(↑↓ Enter で行移動、Esc で解除)、行のチェックで一括変更(優先度・担当・アーカイブ)、
@@ -109,7 +111,7 @@ cp config/gembase.example.json config/gembase.json   # 値を入れる(config/RE
 npm run dev          # server と Vite(5173)を同時起動。server には PORT・トークンを環境変数で渡す(dev は .env を読まない)
 npm run typecheck
 npm run test:unit    # 単体・結合の試験
-npm run backup       # data/ を backups/<日時>/ にコピー(14 世代保持)
+npm run backup       # data/ を <QC_BACKUP_DIR か backups>/<日時>/ にコピー(QC_BACKUP_KEEP 世代、既定 14)。npm run backup -- <保存先> <世代数> でも
 ```
 
 `npm start` と常駐(`scripts/windows/run.ps1`)は `.env` を読み込んで起動する(`node --env-file-if-exists=.env`)。試験・検証のスクリプトは `.env` を読まず、必要な環境変数を自分で渡す(手元の `.env` が試験に混ざらない)。

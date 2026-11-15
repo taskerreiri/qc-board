@@ -13,7 +13,8 @@ export async function backup(dataDir: string, backupDir: string, keep: number): 
   const resolvedBackup = resolve(backupDir)
   await cp(dataDir, dest, {
     recursive: true,
-    // 署名鍵は除外。バックアップ先が data/ の中にある場合は自分自身を除外
+    // Cookie の署名鍵(secret)は除外(戻すと全員が再ログインになるだけ)。clientKey の鍵(client-key)は入れる(戻さないと送信待ちが二重に作られうる)。
+    // バックアップ先が data/ の中にある場合は自分自身を除外
     filter: (src) => !src.endsWith('secret') && !resolve(src).startsWith(resolvedBackup)
   })
   // 古い世代を削除
