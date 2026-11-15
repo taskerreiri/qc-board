@@ -313,7 +313,7 @@ button { font: inherit; }
 .sheet__period { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--qc-muted); }
 .sheet__period input { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--qc-border); border-radius: 6px; background: #fff; }
 .cols { position: relative; }
-.cols__pop { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 20; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; min-width: 160px;
+.cols__pop { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 400; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; min-width: 160px;
   background: var(--qc-panel); border: 1px solid var(--qc-border); border-radius: 10px; box-shadow: var(--shadow); font-size: 12px; }
 .cols__pop label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .grid__resizer { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; }

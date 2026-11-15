@@ -12,9 +12,10 @@ const lines = readFileSync(SRC, 'utf8').split('\n')
 const items = []
 let section = 'その他'
 
-for (const line of lines) {
-  // ok('ラベル', 条件) を拾う。テンプレートリテラル・シングル・ダブルのいずれも
-  const hit = /\bok\(\s*[`'"](.+?)[`'"]/.exec(line)
+for (const [i, line] of lines.entries()) {
+  // ok('ラベル', 条件) を拾う。テンプレートリテラル・シングル・ダブルのいずれも。ok( で行が終わるときは、ラベルは次の行
+  const target = /\bok\(\s*$/.test(line) ? `ok(${lines[i + 1] ?? ''}` : line
+  const hit = /\bok\(\s*[`'"](.+?)[`'"]/.exec(target)
   if (hit) {
     items.push({ section, label: hit[1] })
     continue
@@ -46,6 +47,7 @@ out.push('「実装したつもり」の機能は載らない。更新は `npm r
 out.push('')
 out.push('検証方法: ブラウザ 2 つ(A / B)を同時に起動し、A の操作が B に反映されることを確認する。')
 out.push('つまり**多人数同時編集を含めて**検証している。CI でも毎回実行される。')
+out.push('ログインと gembase は作り物(scripts/fake-cognito.mjs・scripts/fake-gembase.mjs)に対して動かすので、本物の Cognito・gembase には触れない。')
 out.push('')
 out.push(`**合計 ${items.length} 項目 / ${groups.size} 分類**`)
 out.push('')
