@@ -1,8 +1,10 @@
 import type { JSX } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { RequestCardShape } from '@shared/shapes'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { navigate } from '../App'
-import { listRooms, me, type Me } from '../api'
+import { fetchBoardConfig, listRooms, loginPath, me, type Me } from '../api'
+import { cardParamRequested, parseCardParam } from '../cardView'
 import { Board, type BoardStatus } from '../canvas/Board'
 import { Sidebar } from '../panel/Sidebar'
 import { RequestSheet } from '../panel/RequestSheet'
@@ -13,6 +15,8 @@ import { VersionsMenu } from '../canvas/VersionsMenu'
 const DRAWER_KEY = 'qc.drawerOpen'
 const DRAWER_H_KEY = 'qc.drawerHeight'
 const DRAWER_MIN = 160
+/** サーバーが「ログインの有効期限が切れた」と伝える WebSocket の閉じコード(server/src/ws.ts の WS_SESSION_ENDED) */
+const WS_SESSION_ENDED = 4001
 
 export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   const [user, setUser] = useState<Me | null | undefined>(undefined)
@@ -20,6 +24,8 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   const [status, setStatus] = useState<BoardStatus>('connecting')
   const [peers, setPeers] = useState(0)
   const [editor, setEditor] = useState<Editor | null>(null)
+  // gembase の画面の URL の型({id} を受付の $id に置き換える)。読めるまでは空で、「gembase で開く」を出さない
+  const [recordUrl, setRecordUrl] = useState('')
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900)
   const [drawerH, setDrawerH] = useState(() => {
     try {
@@ -62,11 +68,28 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   useEffect(() => {
     me()
       .then((u) => {
-        if (!u) navigate('/')
+        if (!u) navigate(loginPath())
         else setUser(u)
       })
       .catch(() => navigate('/'))
   }, [])
+
+  useEffect(() => {
+    if (!user) return
+    fetchBoardConfig()
+      .then((c) => setRecordUrl(c.recordUrl))
+      .catch(() => undefined)
+  }, [user])
+
+  // ログインの期限が切れたらサーバーが接続を 4001 で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す
+  useEffect(() => {
+    if (!editor) return
+    const onClose = (ev: CloseEvent | null) => {
+      if (ev?.code === WS_SESSION_ENDED) navigate(loginPath())
+    }
+    editor.provider.on('connection-close', onClose)
+    return () => editor.provider.off('connection-close', onClose)
+  }, [editor])
 
   useEffect(() => {
     if (!user) return
@@ -119,7 +142,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
         </span>
       </header>
       <aside className="app__sidebar">
-        {editor ? <Sidebar editor={editor} roomId={roomId} readonly={readonly} /> : <p className="muted">読み込み中…</p>}
+        {editor ? <Sidebar editor={editor} roomId={roomId} readonly={readonly} role={user.role} recordUrl={recordUrl} /> : <p className="muted">読み込み中…</p>}
       </aside>
       <main className="app__board">
         <Board
@@ -131,6 +154,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
           onPeers={setPeers}
           onEditor={setEditor}
         />
+        {editor && <DeepLink editor={editor} />}
       </main>
       {drawerOpen && (
         <section className="app__drawer">
@@ -139,6 +163,77 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
             <RequestSheet editor={editor} roomId={roomId} boardName={title} readonly={readonly} />
           ) : null}
         </section>
+      )}
+    </div>
+  )
+}
+
+/**
+ * `?card=<shapeId>` で開かれたとき、そのカードの頁へ切り替えて選び、真ん中へ寄せる(接続が済んでから 1 回だけ)。
+ * 無ければ「カードが見つかりません」、ボードから外されたカードなら外されている旨と、選ぶボタンを出す(黙って何もしない、をしない)
+ */
+function DeepLink({ editor }: { editor: Editor }): JSX.Element | null {
+  const snap = useEditorSnapshot(editor)
+  const search = window.location.search
+  const requested = cardParamRequested(search)
+  const cardId = parseCardParam(search)
+  const [notice, setNotice] = useState<'none' | 'missing' | 'archived'>('none')
+  const handled = useRef(false)
+  const timer = useRef<number | null>(null)
+  const stopTimer = () => {
+    if (timer.current !== null) window.clearTimeout(timer.current)
+    timer.current = null
+  }
+
+  useEffect(() => {
+    if (!requested || handled.current || snap.status !== 'online') return
+    const shape = cardId ? snap.byId.get(cardId) : undefined
+    const card = shape?.type === 'request-card' ? (shape as RequestCardShape) : null
+    if (card) {
+      handled.current = true
+      stopTimer()
+      if (card.archived) setNotice('archived')
+      else editor.zoomTo(card.id)
+      return
+    }
+    // 形が不正なら待たずに「無い」。形が合うのに見つからないときは、同期の続きが届くのを少し待ってから「無い」
+    if (cardId === null) {
+      handled.current = true
+      setNotice('missing')
+      return
+    }
+    if (timer.current === null) {
+      timer.current = window.setTimeout(() => {
+        timer.current = null
+        if (handled.current) return
+        handled.current = true
+        setNotice('missing')
+      }, 1500)
+    }
+  }, [requested, cardId, snap.status, snap.byId, editor])
+  // 画面を離れるときに待ちを残さない
+  useEffect(() => stopTimer, [])
+
+  if (notice === 'none') return null
+  return (
+    <div className="card-banner" role="status" data-testid="deeplink-banner" data-notice={notice}>
+      <span>{notice === 'missing' ? 'カードが見つかりません' : 'このカードはボードから外されています'}</span>
+      {notice === 'archived' && cardId && (
+        <button
+          className="btn"
+          data-testid="deeplink-show"
+          onClick={() => {
+            editor.zoomTo(cardId)
+            setNotice('none')
+          }}
+        >
+          表示する
+        </button>
+      )}
+      {notice === 'missing' && (
+        <button className="btn" data-testid="deeplink-close" onClick={() => setNotice('none')}>
+          閉じる
+        </button>
       )}
     </div>
   )

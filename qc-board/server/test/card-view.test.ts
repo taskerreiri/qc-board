@@ -1,0 +1,269 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { cardParamRequested, intakeActions, parseCardParam, pollCardNumber, recordHref, syncBadge, syncNote, type PollClock } from '../../client/src/cardView'
+import { deskHref, webHref } from '../../shared/links'
+import { DISPLAY_STATES, type SyncState } from '../../shared/vocab'
+
+const sync = (syncState: SyncState, syncError = '') => ({ syncState, syncError })
+
+// ---- syncBadge ---------------------------------------------------------------
+test('syncBadge: 同期済み(札も理由も無い)は null', () => {
+  assert.equal(syncBadge(sync('')), null)
+})
+
+test('syncBadge: 5 つの札の文', () => {
+  assert.equal(syncBadge(sync('下書き'))?.text, '未送信（入力が足りません）')
+  assert.equal(syncBadge(sync('送信待ち'))?.text, 'gembase へ送信待ち')
+  assert.equal(syncBadge(sync('更新待ち'))?.text, '更新待ち')
+  assert.equal(syncBadge(sync('旧番号'))?.text, '旧番号（gembase に未登録）')
+  assert.equal(syncBadge(sync('エラー', 'gembase が断りました'))?.text, 'gembase が断りました')
+})
+
+test('syncBadge: エラーは syncError をそのまま出し、空なら「エラー」', () => {
+  assert.equal(syncBadge(sync('エラー', '品番が空です'))?.text, '品番が空です')
+  assert.equal(syncBadge(sync('エラー', ''))?.text, 'エラー')
+  assert.equal(syncBadge(sync('エラー', '  '))?.text, 'エラー')
+})
+
+test('syncBadge: 色の調子(エラーは error、待ちは info、下書き・旧番号は warn)', () => {
+  assert.equal(syncBadge(sync('エラー', 'x'))?.tone, 'error')
+  assert.equal(syncBadge(sync('送信待ち'))?.tone, 'info')
+  assert.equal(syncBadge(sync('更新待ち'))?.tone, 'info')
+  assert.equal(syncBadge(sync('下書き'))?.tone, 'warn')
+  assert.equal(syncBadge(sync('旧番号'))?.tone, 'warn')
+})
+
+test('syncBadge: 同期済みでも syncError があれば、その文を出す(読み直した・元に戻した、の知らせ)', () => {
+  const b = syncBadge(sync('', '送れなかった変更を元に戻しました'))
+  assert.equal(b?.text, '送れなかった変更を元に戻しました')
+  assert.equal(b?.tone, 'warn')
+})
+
+// ---- syncNote ----------------------------------------------------------------
+test('syncNote: 札の文に足りない syncError だけを返す(札が同じ文を出しているときは空)', () => {
+  assert.equal(syncNote(sync('送信待ち', 'gembase に届かないので待っています')), 'gembase に届かないので待っています')
+  assert.equal(syncNote(sync('下書き', '工事名を入れてください、依頼者を入れてください')), '工事名を入れてください、依頼者を入れてください')
+  assert.equal(syncNote(sync('送信待ち')), '')
+  // エラー・同期済みは札が syncError そのものなので、注記は重ねない
+  assert.equal(syncNote(sync('エラー', 'x')), '')
+  assert.equal(syncNote(sync('', 'x')), '')
+})
+
+// ---- recordHref --------------------------------------------------------------
+test('recordHref: {id} を受付の $id に置き換える', () => {
+  assert.equal(recordHref('https://g/apps/intake/{id}', '12'), 'https://g/apps/intake/12')
+  assert.equal(recordHref('https://g/show?app=3&record={id}', '12'), 'https://g/show?app=3&record=12')
+})
+
+test('recordHref: gembaseId が空なら null', () => {
+  assert.equal(recordHref('https://g/apps/intake/{id}', ''), null)
+  assert.equal(recordHref('https://g/apps/intake/{id}', '  '), null)
+})
+
+test('recordHref: 型が空・{id} が無い・http(s) 以外なら null', () => {
+  assert.equal(recordHref('', '12'), null)
+  assert.equal(recordHref('https://g/apps/intake', '12'), null)
+  assert.equal(recordHref('javascript:alert({id})', '12'), null)
+  assert.equal(recordHref('//g/apps/{id}', '12'), null)
+  assert.equal(recordHref('/apps/intake/{id}', '12'), null)
+})
+
+test('recordHref: id は URL 用に符号化する(経路を変えられない)', () => {
+  assert.equal(recordHref('https://g/apps/intake/{id}', '1/../2'), 'https://g/apps/intake/1%2F..%2F2')
+  assert.equal(recordHref('https://g/apps/intake/{id}', 'a b?c#d'), 'https://g/apps/intake/a%20b%3Fc%23d')
+})
+
+// ---- intakeActions -----------------------------------------------------------
+const acts = (intakeState: string, role: string) => intakeActions({ intakeState: intakeState as never }, role)
+
+test('intakeActions: admin だけ。要確認 → 確定・差戻し・取消', () => {
+  assert.deepEqual(acts('要確認', 'admin'), ['確定', '差戻し', '取消'])
+})
+test('intakeActions: 確定 → 差戻し・取消', () => {
+  assert.deepEqual(acts('確定', 'admin'), ['差戻し', '取消'])
+})
+test('intakeActions: 差戻し → 確定・取消', () => {
+  assert.deepEqual(acts('差戻し', 'admin'), ['確定', '取消'])
+})
+test('intakeActions: 取消と、gembase に未送信(空)は操作なし', () => {
+  assert.deepEqual(acts('取消', 'admin'), [])
+  assert.deepEqual(acts('', 'admin'), [])
+})
+test('intakeActions: member・viewer・知らない役割は、どの状態でも空', () => {
+  for (const s of ['要確認', '確定', '差戻し', '取消', '']) {
+    assert.deepEqual(acts(s, 'member'), [], `member ${s}`)
+    assert.deepEqual(acts(s, 'viewer'), [], `viewer ${s}`)
+    assert.deepEqual(acts(s, ''), [], `none ${s}`)
+  }
+})
+
+// ---- parseCardParam ----------------------------------------------------------
+test('parseCardParam: s_ に英数字 1〜40 字だけ通す', () => {
+  assert.equal(parseCardParam('?card=s_abc'), 's_abc')
+  assert.equal(parseCardParam('card=s_abc'), 's_abc')
+  assert.equal(parseCardParam('?x=1&card=s_AbC123&y=2'), 's_AbC123')
+  assert.equal(parseCardParam(`?card=s_${'a'.repeat(40)}`), `s_${'a'.repeat(40)}`)
+})
+
+test('parseCardParam: 経路・記号・長すぎ・空・無いときは null', () => {
+  for (const bad of ['?card=../x', '?card=s_', '?card=s_a/b', '?card=s_a.b', '?card=s_a%20b', '?card=s_a-b', `?card=s_${'a'.repeat(41)}`, '?card=x_abc', '?card=', '?card=S_abc', '?card=s_abc%0A', '', '?other=s_abc']) {
+    assert.equal(parseCardParam(bad), null, bad)
+  }
+})
+
+test('parseCardParam: 末尾の改行を含む値は通さない($ が改行の前で合う誤り)', () => {
+  assert.equal(parseCardParam('?card=s_abc%0A'), null)
+})
+
+test('cardParamRequested: card= が付いているか(形が不正でも true)', () => {
+  assert.equal(cardParamRequested('?card=s_abc'), true)
+  assert.equal(cardParamRequested('?card=../x'), true)
+  assert.equal(cardParamRequested('?card='), true)
+  assert.equal(cardParamRequested(''), false)
+  assert.equal(cardParamRequested('?demo=1'), false)
+})
+
+// ---- webHref・deskHref(shared/links) ----------------------------------------
+test('webHref: http(s) の絶対 URL だけ。deskHref とは別に固定', () => {
+  assert.equal(webHref('https://g/x'), 'https://g/x')
+  assert.equal(webHref('javascript:alert(1)'), null)
+  assert.equal(webHref('//g/x'), null)
+  assert.equal(webHref('https:\\\\g/x'), null)
+  assert.equal(deskHref('https://x/y'), 'https://x/y')
+})
+
+// ---- styles.css の状態の色 ----------------------------------------------------
+test('styles.css: 状態の色の selector は DISPLAY_STATES の 7 つと過不足なく一致する', () => {
+  const css = readFileSync(fileURLToPath(new URL('../../client/src/styles.css', import.meta.url)), 'utf8')
+  for (const cls of ['.qc-card__status', '.counts__item']) {
+    // `.cls[data-status='X']` の X を集める(.cls と [ の間に何も挟まない形だけ)
+    const found = new Set([...css.matchAll(new RegExp(`${cls.replace('.', '\\.')}\\[data-status='([^']+)'\\]`, 'g'))].map((m) => m[1]!))
+    assert.deepEqual([...found].sort(), [...DISPLAY_STATES].sort(), `${cls} の [data-status]`)
+  }
+})
+
+// ---- pollCardNumber ----------------------------------------------------------
+/** 作り物の時計。advance で時間を進めると、期限の来た予約が順に走る */
+class FakeClock implements PollClock {
+  private t = 0
+  private seq = 0
+  private timers = new Map<number, { at: number; fn: () => void }>()
+  now = (): number => this.t
+  setTimeout = (fn: () => void, ms: number): unknown => {
+    const id = ++this.seq
+    this.timers.set(id, { at: this.t + ms, fn })
+    return id
+  }
+  clearTimeout = (h: unknown): void => {
+    this.timers.delete(h as number)
+  }
+  pending(): number {
+    return this.timers.size
+  }
+  async advance(ms: number): Promise<void> {
+    const end = this.t + ms
+    for (;;) {
+      const next = [...this.timers.entries()].filter(([, v]) => v.at <= end).sort((a, b) => a[1].at - b[1].at)[0]
+      if (!next) break
+      this.timers.delete(next[0])
+      this.t = next[1].at
+      next[1].fn()
+      // 読みの Promise と、その続きを流す
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+    }
+    this.t = end
+  }
+}
+
+function harness(read: () => Promise<{ no: string }>, opts: { fatal?: (e: unknown) => boolean } = {}) {
+  const clock = new FakeClock()
+  const log = { updates: [] as string[], done: [] as string[], timeouts: 0, errors: 0, reads: 0 }
+  const stop = pollCardNumber({
+    read: () => {
+      log.reads++
+      return read()
+    },
+    onUpdate: (v) => log.updates.push(v.no),
+    onDone: (v) => log.done.push(v.no),
+    onTimeout: () => void log.timeouts++,
+    onError: () => void log.errors++,
+    clock,
+    ...opts
+  })
+  return { clock, log, stop }
+}
+
+test('pollCardNumber: 3 秒ごとに読み、番号が付いたら onDone して予約を残さない', async () => {
+  let n = 0
+  const { clock, log } = harness(async () => ({ no: ++n >= 3 ? 'Z9-R0001' : '' }))
+  await clock.advance(2999)
+  assert.equal(log.reads, 0, '3 秒より前には読まない')
+  await clock.advance(1)
+  assert.equal(log.reads, 1)
+  await clock.advance(3000)
+  assert.equal(log.reads, 2)
+  await clock.advance(3000)
+  assert.equal(log.reads, 3)
+  assert.deepEqual(log.done, ['Z9-R0001'])
+  assert.equal(clock.pending(), 0, '番号が付いたら次の予約はしない')
+  await clock.advance(60_000)
+  assert.equal(log.reads, 3)
+})
+
+test('pollCardNumber: 番号が付かなければ 2 分で打ち切り、onTimeout は 1 回、予約は残らない', async () => {
+  const { clock, log } = harness(async () => ({ no: '' }))
+  await clock.advance(10 * 60_000)
+  assert.equal(log.timeouts, 1)
+  assert.equal(log.reads, 40, '3 秒ごとに 2 分 = 40 回')
+  assert.equal(log.done.length, 0)
+  assert.equal(clock.pending(), 0)
+})
+
+test('pollCardNumber: stop() で予約を消し、以後は読まない', async () => {
+  const { clock, log, stop } = harness(async () => ({ no: '' }))
+  await clock.advance(3000)
+  assert.equal(log.reads, 1)
+  assert.equal(clock.pending(), 1)
+  stop()
+  assert.equal(clock.pending(), 0, 'stop で次の予約が消える')
+  await clock.advance(60_000)
+  assert.equal(log.reads, 1)
+  assert.equal(log.timeouts, 0)
+})
+
+test('pollCardNumber: 読みの最中に stop() したら、その結果は使わず次も予約しない(画面を離れたあと)', async () => {
+  let release: (v: { no: string }) => void = () => undefined
+  const { clock, log, stop } = harness(() => new Promise<{ no: string }>((r) => (release = r)))
+  await clock.advance(3000)
+  assert.equal(log.reads, 1)
+  stop()
+  release({ no: 'Z9-R0002' })
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+  assert.deepEqual(log.updates, [])
+  assert.deepEqual(log.done, [])
+  assert.equal(clock.pending(), 0)
+})
+
+test('pollCardNumber: 一時的な失敗は続け、401・404 は止めて onError', async () => {
+  let n = 0
+  const a = harness(async () => {
+    if (++n === 1) throw new Error('network')
+    return { no: 'Z9-R0003' }
+  })
+  await a.clock.advance(3000)
+  assert.equal(a.log.errors, 1)
+  assert.equal(a.clock.pending(), 1, '一時的な失敗のあとも読み続ける')
+  await a.clock.advance(3000)
+  assert.deepEqual(a.log.done, ['Z9-R0003'])
+
+  for (const status of [401, 404]) {
+    const b = harness(async () => {
+      throw Object.assign(new Error('x'), { status })
+    })
+    await b.clock.advance(3000)
+    assert.equal(b.log.errors, 1, String(status))
+    assert.equal(b.clock.pending(), 0, `${status} は読み続けない`)
+  }
+})

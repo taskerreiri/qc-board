@@ -1,11 +1,30 @@
 import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
+import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
-import { listRooms, me, submitRequest, uploadImage, type Me, type RequestInput } from '../api'
+import { fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
+import { pollCardNumber, syncBadge } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
+import { ErrorNote } from '../ErrorNote'
 
 type Attached = { id: string; name: string; w: number; h: number; src: string }
+type FormValues = Omit<RequestInput, 'images'>
+
+const EMPTY_FORM: FormValues = {
+  project: '',
+  requester: '',
+  dept: '',
+  partNo: '',
+  inspMethod: '',
+  weldNo: '',
+  lot: '',
+  qty: '',
+  title: '',
+  dueDate: '',
+  priority: '通常',
+  note: ''
+}
 
 /**
  * 依頼フォーム(/form/:roomId)。依頼者はボードを開かずにここから依頼を出す。
@@ -14,26 +33,26 @@ type Attached = { id: string; name: string; w: number; h: number; src: string }
 export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const [user, setUser] = useState<Me | null | undefined>(undefined)
   const [boardName, setBoardName] = useState('')
-  const [form, setForm] = useState<Omit<RequestInput, 'images'>>({
-    title: '',
-    dept: '',
-    partNo: '',
-    lot: '',
-    qty: '',
-    note: '',
-    dueDate: '',
-    priority: '通常'
-  })
+  const [form, setForm] = useState<FormValues>(EMPTY_FORM)
   const [images, setImages] = useState<Attached[]>([])
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [done, setDone] = useState<{ no: string } | null>(null)
+  const [error, setError] = useState<unknown>('')
+  const [done, setDone] = useState<{ id: string; no: string; syncState: string } | null>(null)
+  // 完了画面: 番号がまだ付いていないときの、カードの今の状態と、読み取りの終わり方
+  const [live, setLive] = useState<CardState | null>(null)
+  const [pollEnd, setPollEnd] = useState<'timeout' | 'error' | null>(null)
+  const [pollError, setPollError] = useState<unknown>(null)
+  const [pollRun, setPollRun] = useState(0)
 
   useEffect(() => {
     me()
       .then((u) => {
         if (!u) navigate(`/?next=${encodeURIComponent(`/form/${roomId}`)}`)
-        else setUser(u)
+        else {
+          setUser(u)
+          // 依頼者の既定はログイン名(入れ替わっていれば触らない)
+          setForm((f) => (f.requester === '' ? { ...f, requester: u.name } : f))
+        }
       })
       .catch(() => navigate('/'))
     listRooms()
@@ -41,7 +60,31 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
       .catch(() => undefined)
   }, [roomId])
 
-  const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }))
+  const set = <K extends keyof FormValues>(k: K, v: FormValues[K]) => setForm((f) => ({ ...f, [k]: v }))
+
+  // 完了画面で番号が付いていなければ、3 秒ごとに最大 2 分、カードの状態を読む。画面を離れる・番号が付く・やり直すと止める
+  const waiting = done !== null && done.no === ''
+  const doneId = done?.id ?? ''
+  useEffect(() => {
+    if (!waiting) return
+    setLive(null)
+    setPollEnd(null)
+    setPollError(null)
+    return pollCardNumber({
+      read: () => fetchCardState(roomId, doneId),
+      onUpdate: (v) => {
+        setLive(v)
+        setPollError(null) // 一時的な失敗のあとに読めたら、前の失敗の知らせは消す
+      },
+      onDone: setLive,
+      onTimeout: () => setPollEnd('timeout'),
+      onError: (e) => {
+        setPollError(e)
+        const st = (e as { status?: number }).status
+        if (st === 401 || st === 403 || st === 404) setPollEnd('error')
+      }
+    })
+  }, [waiting, doneId, roomId, pollRun])
 
   const attach = async (files: FileList | null) => {
     if (!files) return
@@ -73,24 +116,21 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   }
 
   const submit = async () => {
-    if (!form.partNo.trim() && !form.title.trim()) {
-      setError('品番か件名のどちらかは入力してください')
-      return
-    }
     setBusy(true)
     setError('')
     try {
       const r = await submitRequest(roomId, { ...form, images: images.map(({ id, name, w, h }) => ({ id, name, w, h })) })
-      setDone({ no: r.no })
+      setDone({ id: r.id, no: r.no, syncState: r.syncState })
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(e)
     } finally {
       setBusy(false)
     }
   }
 
+  // 続けて依頼する: 工事名・依頼者・依頼部門はそのまま、品物ごとに変わる欄だけ空にする
   const reset = () => {
-    setForm({ title: '', dept: form.dept, partNo: '', lot: '', qty: '', note: '', dueDate: '', priority: '通常' })
+    setForm({ ...EMPTY_FORM, project: form.project, requester: form.requester, dept: form.dept })
     setImages([])
     setDone(null)
   }
@@ -98,14 +138,42 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   if (!user) return <p className="muted center">読み込み中…</p>
 
   if (done) {
+    const shownNo = done.no || live?.no || ''
+    const state = live ?? { syncState: done.syncState, syncError: '' }
+    const badge = shownNo === '' ? syncBadge({ syncState: state.syncState as SyncState, syncError: state.syncError }) : null
     return (
       <div className="landing">
         <div className="landing__card form-done" data-testid="form-done">
           <h1>受け付けました</h1>
-          <p className="form-done__no" data-testid="form-no">
-            {done.no}
-          </p>
-          <p className="muted">受付番号です。問い合わせの際はこの番号をお伝えください。</p>
+          {shownNo !== '' ? (
+            <>
+              <p className="form-done__no" data-testid="form-no">
+                {shownNo}
+              </p>
+              <p className="muted">受付番号です。問い合わせの際はこの番号をお伝えください。</p>
+            </>
+          ) : (
+            <div className="form-done__wait" data-testid="form-wait">
+              <p className="form-done__wait-msg">受付番号は gembase から付きしだい表示します</p>
+              {pollEnd === null && <p className="muted">番号を確認しています…(最長 2 分)</p>}
+              {badge && (
+                <p className="form-done__state" data-tone={badge.tone} data-testid="form-state">
+                  {badge.text}
+                </p>
+              )}
+              {pollEnd === 'timeout' && (
+                <div className="stack">
+                  <p className="error" data-testid="form-timeout">
+                    まだ番号が付いていません。しばらくしてから、ボードでカードを確認してください。
+                  </p>
+                  <button className="btn" onClick={() => setPollRun((n) => n + 1)} data-testid="form-recheck">
+                    もう一度確認する
+                  </button>
+                </div>
+              )}
+              <ErrorNote error={pollError} testId="form-poll-error" />
+            </div>
+          )}
           <div className="stack">
             <button className="btn btn--primary btn--lg" onClick={reset} data-testid="form-again">
               続けて依頼する
@@ -122,6 +190,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     )
   }
 
+  const isUt = form.inspMethod === 'UT'
   return (
     <div className="landing landing--top">
       <form
@@ -138,12 +207,59 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
           </span>
           <span className="muted">{user.name}</span>
         </div>
-        {error && <p className="error">{error}</p>}
+        <ErrorNote error={error} testId="form-error" />
 
         <label className="field">
-          <span>品番 *</span>
-          <input value={form.partNo} onChange={(e) => set('partNo', e.target.value)} placeholder="例: A-1234" data-field="partNo" autoFocus />
+          <span>
+            工事名<b className="req"> *</b>
+          </span>
+          <input value={form.project} onChange={(e) => set('project', e.target.value)} placeholder="例: 試験工事" data-field="project" required autoFocus />
         </label>
+        <div className="form__row">
+          <label className="field">
+            <span>
+              依頼者<b className="req"> *</b>
+            </span>
+            <input value={form.requester} onChange={(e) => set('requester', e.target.value)} data-field="requester" required />
+          </label>
+          <label className="field">
+            <span>依頼部門</span>
+            <input value={form.dept} onChange={(e) => set('dept', e.target.value)} data-field="dept" />
+          </label>
+        </div>
+        <label className="field">
+          <span>
+            品番<b className="req"> *</b>
+          </span>
+          <input value={form.partNo} onChange={(e) => set('partNo', e.target.value)} placeholder="例: A-1234" data-field="partNo" required />
+        </label>
+        <div className="form__row">
+          <label className="field">
+            <span>
+              検査方法<b className="req"> *</b>
+            </span>
+            <select value={form.inspMethod} onChange={(e) => set('inspMethod', e.target.value)} data-field="inspMethod" required>
+              <option value="">選択してください</option>
+              {INSP_METHODS.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>
+              溶接線{isUt && <b className="req"> *</b>}
+            </span>
+            <input
+              value={form.weldNo}
+              onChange={(e) => set('weldNo', e.target.value)}
+              placeholder={isUt ? '例: W-01(UT は必須)' : '例: W-01'}
+              data-field="weldNo"
+              required={isUt}
+            />
+          </label>
+        </div>
         <div className="form__row">
           <label className="field">
             <span>ロット</span>
@@ -151,21 +267,19 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
           </label>
           <label className="field">
             <span>数量</span>
-            <input value={form.qty} onChange={(e) => set('qty', e.target.value)} inputMode="numeric" data-field="qty" />
+            <input value={form.qty} onChange={(e) => set('qty', e.target.value)} inputMode="decimal" placeholder="例: 3" data-field="qty" />
           </label>
         </div>
-        <label className="field">
-          <span>依頼部門</span>
-          <input value={form.dept} onChange={(e) => set('dept', e.target.value)} placeholder="例: 製造1課" data-field="dept" />
-        </label>
         <label className="field">
           <span>件名</span>
           <input value={form.title} onChange={(e) => set('title', e.target.value)} placeholder="例: 外径寸法の確認" data-field="title" />
         </label>
         <div className="form__row">
           <label className="field">
-            <span>希望納期</span>
-            <input type="date" value={form.dueDate} onChange={(e) => set('dueDate', e.target.value)} data-field="dueDate" />
+            <span>
+              希望納期<b className="req"> *</b>
+            </span>
+            <input type="date" value={form.dueDate} onChange={(e) => set('dueDate', e.target.value)} data-field="dueDate" required />
           </label>
           <label className="field">
             <span>優先度</span>

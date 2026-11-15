@@ -4,7 +4,7 @@
  */
 import { createHmac } from 'node:crypto'
 import { PRIORITIES, type RequestCardShape } from '../../../shared/shapes'
-import { DESK_URL_SCHEMES, INSP_METHODS, INTAKE_STATES, type DisplayState, type IntakeAction, type IntakeState } from '../../../shared/vocab'
+import { INSP_METHODS, INTAKE_STATES, type DisplayState, type IntakeAction, type IntakeState } from '../../../shared/vocab'
 
 /** gembase(kintone 互換)のレコード。欄コード → { value }。$id・$revision も同じ形で入る */
 export type GembaseRecord = Record<string, { value: unknown }>
@@ -309,14 +309,5 @@ export function clientKeyFor(secret: Buffer, roomId: string, shapeId: string): s
   return 'board:' + createHmac('sha256', secret).update(`${roomId}\n${shapeId}`).digest('hex').slice(0, 40)
 }
 
-/** 机の URL を画面でリンクにしてよいときだけ返す。DESK_URL_SCHEMES に当たる scheme://… の絶対 URL 以外は null */
-export function deskHref(deskUrl: string): string | null {
-  const t = str(deskUrl).trim()
-  // scheme:// の形だけを通す(https:x や https:\\x のように、ブラウザが読み方を変える形は断る)
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return null
-  try {
-    return DESK_URL_SCHEMES.includes(new URL(t).protocol) ? t : null
-  } catch {
-    return null
-  }
-}
+/** 机の URL を画面でリンクにしてよいときだけ返す。実体は client からも読める shared/links.ts で、ここからは従来の入口として再公開する */
+export { deskHref } from '../../../shared/links'

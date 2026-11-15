@@ -1,0 +1,173 @@
+/**
+ * 依頼カードの見せ方(札・リンク・受付の操作・深いリンク)。画面の部品から切り離した純関数で、server/test から試験する。
+ * React・Konva・DOM には触れない(番号待ちの読み取りだけ、時計を差し込める)。
+ */
+import type { RequestCardShape } from '../../shared/shapes'
+import { webHref } from '../../shared/links'
+import { INTAKE_ACTIONS, type IntakeAction, type IntakeState } from '../../shared/vocab'
+
+// ---- 同期の札 ------------------------------------------------------------------
+export type BadgeTone = 'info' | 'warn' | 'error'
+export interface SyncBadge {
+  text: string
+  tone: BadgeTone
+}
+
+/**
+ * gembase との同期の札。同期済み(syncState が空)で syncError も空なら null。
+ * 同期済みでも syncError があれば、その文を札にする(「ほかで変わったので読み直しました」など、読み直し・巻き戻しの知らせ)
+ */
+export function syncBadge(card: Pick<RequestCardShape, 'syncState' | 'syncError'>): SyncBadge | null {
+  const err = card.syncError.trim()
+  switch (card.syncState) {
+    case '下書き':
+      return { text: '未送信（入力が足りません）', tone: 'warn' }
+    case '送信待ち':
+      return { text: 'gembase へ送信待ち', tone: 'info' }
+    case '更新待ち':
+      return { text: '更新待ち', tone: 'info' }
+    case '旧番号':
+      return { text: '旧番号（gembase に未登録）', tone: 'warn' }
+    case 'エラー':
+      return { text: err === '' ? 'エラー' : err, tone: 'error' }
+    default:
+      return err === '' ? null : { text: err, tone: 'warn' }
+  }
+}
+
+/**
+ * 札の下に添える理由。札が固定の文のとき(下書き・送信待ち・更新待ち・旧番号)に syncError があれば返す。
+ * エラーと同期済みは、札が syncError そのものを出しているので空
+ */
+export function syncNote(card: Pick<RequestCardShape, 'syncState' | 'syncError'>): string {
+  if (card.syncState === '' || card.syncState === 'エラー') return ''
+  return card.syncError.trim()
+}
+
+// ---- gembase の画面へのリンク ---------------------------------------------------
+/**
+ * 受付を gembase の画面で開く URL。recordUrl の `{id}` を受付の $id(URL 用に符号化)に置き換え、http(s) の絶対 URL のときだけ返す。
+ * $id が空・型に {id} が無い・http(s) でないときは null(リンクを出さない)
+ */
+export function recordHref(recordUrl: string, gembaseId: string): string | null {
+  const id = String(gembaseId ?? '').trim()
+  if (id === '' || !String(recordUrl ?? '').includes('{id}')) return null
+  return webHref(recordUrl.split('{id}').join(encodeURIComponent(id)))
+}
+
+// ---- 受付の操作 ---------------------------------------------------------------
+/** 受付の今の状態で、その役割が押せる操作(確定・差戻し・取消)。admin だけ。表は shared/vocab.ts の INTAKE_ACTIONS(サーバーと同じ物) */
+export function intakeActions(card: Pick<RequestCardShape, 'intakeState'>, role: string): IntakeAction[] {
+  if (role !== 'admin' || card.intakeState === '') return []
+  const from: IntakeState = card.intakeState
+  return (Object.keys(INTAKE_ACTIONS) as IntakeAction[]).filter((a) => (INTAKE_ACTIONS[a] as readonly string[]).includes(from))
+}
+
+// ---- 深いリンク(?card=) --------------------------------------------------------
+const CARD_PARAM = /^s_[A-Za-z0-9]{1,40}$/
+
+/** `?card=<shapeId>` の shapeId。形が `s_` ＋英数字 1〜40 字のときだけ返し、ほかは null */
+export function parseCardParam(search: string): string | null {
+  const v = new URLSearchParams(search).get('card')
+  return v !== null && CARD_PARAM.test(v) ? v : null
+}
+
+/** `card=` が付いているか(値の形が不正でも true)。付いているのに parseCardParam が null なら「カードが見つかりません」を出す */
+export function cardParamRequested(search: string): boolean {
+  return new URLSearchParams(search).has('card')
+}
+
+// ---- 番号待ちの読み取り(依頼フォームの完了画面) --------------------------------------
+export interface PollClock {
+  now(): number
+  setTimeout(fn: () => void, ms: number): unknown
+  clearTimeout(handle: unknown): void
+}
+
+const realClock: PollClock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>)
+}
+
+/** 番号待ちの間隔・上限(ミリ秒) */
+export const POLL_INTERVAL_MS = 3_000
+export const POLL_MAX_MS = 120_000
+
+export interface PollOptions<T extends { no: string }> {
+  read: () => Promise<T>
+  /** 読めるたびに呼ぶ(番号がまだ空でも) */
+  onUpdate?: (v: T) => void
+  /** 番号が付いた。ここで読み取りは終わる */
+  onDone: (v: T) => void
+  /** 上限まで読んでも付かなかった */
+  onTimeout: () => void
+  /** 読みの失敗。status が 401・403・404 なら読み取りを止め、ほかは次も読む */
+  onError?: (e: unknown) => void
+  intervalMs?: number
+  maxMs?: number
+  clock?: PollClock
+  fatal?: (e: unknown) => boolean
+}
+
+const defaultFatal = (e: unknown): boolean => {
+  const s = (e as { status?: unknown } | null)?.status
+  return s === 401 || s === 403 || s === 404
+}
+
+/**
+ * カードの番号が付くのを、intervalMs ごとに最大 maxMs 読む(setInterval ではなく、読み終えてから次を予約する)。
+ * 戻り値の stop() で予約を消し、読みの最中の結果も捨てる(画面を離れたあとに状態を書かない)。
+ */
+export function pollCardNumber<T extends { no: string }>(opts: PollOptions<T>): () => void {
+  const clock = opts.clock ?? realClock
+  const interval = opts.intervalMs ?? POLL_INTERVAL_MS
+  const max = opts.maxMs ?? POLL_MAX_MS
+  const fatal = opts.fatal ?? defaultFatal
+  const start = clock.now()
+  let stopped = false
+  let handle: unknown = null
+
+  const stop = (): void => {
+    stopped = true
+    if (handle !== null) clock.clearTimeout(handle)
+    handle = null
+  }
+  const schedule = (): void => {
+    handle = clock.setTimeout(() => {
+      handle = null
+      void tick()
+    }, interval)
+  }
+  const tick = async (): Promise<void> => {
+    let v: T
+    try {
+      v = await opts.read()
+    } catch (e) {
+      if (stopped) return
+      opts.onError?.(e)
+      if (fatal(e)) return stop()
+      return next()
+    }
+    if (stopped) return
+    opts.onUpdate?.(v)
+    if (v.no !== '') {
+      stop()
+      opts.onDone(v)
+      return
+    }
+    next()
+  }
+  /** 次を読んでも上限を超えるなら、ここで打ち切る */
+  const next = (): void => {
+    if (clock.now() - start + interval > max) {
+      stop()
+      opts.onTimeout()
+      return
+    }
+    schedule()
+  }
+
+  schedule()
+  return stop
+}
