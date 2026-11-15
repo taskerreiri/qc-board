@@ -30,6 +30,12 @@ export interface SessionUser {
   sid: string
 }
 
+/**
+ * gembase を呼ぶための、その人の資格(credentialFor の結果)。
+ * { bearer } = 使える / null = セッションが無い(切れた・ログアウト・失効・グループ外れ) / { unavailable: true } = セッションは残っているが、今は取れない(取り直しが繋がらない・断られ方が一時的)
+ */
+export type GembaseCredential = { bearer: string } | { unavailable: true } | null
+
 export type AuthFailure = 'invalid' | 'forbidden' | 'challenge' | 'unavailable'
 
 /** ログインを断った理由。message は利用者にそのまま見せてよい固定の文(入力・Cognito の応答は入れない) */
@@ -230,9 +236,10 @@ export class Auth {
   /**
    * その人のアクセストークン。残りが 5 分を切っていれば取り直す(同時の呼び出しは 1 回の取り直しを分け合う)。
    * セッションが無い・取り直しを Cognito に断られた(失効・グループ外れ)なら、セッションを消して null。
-   * 繋がらないだけの失敗は null を返すがセッションは残す(次に呼ばれたときに取り直す)。
+   * 繋がらないだけの失敗は { unavailable: true } を返し、セッションは残す(次に呼ばれたときに取り直す)。
+   * 呼び手は null(セッションが無い)と unavailable(待てば取れる)を区別する。
    */
-  async credentialFor(sid: string): Promise<{ bearer: string } | null> {
+  async credentialFor(sid: string): Promise<GembaseCredential> {
     const s = this.sessions.get(sid)
     if (!s) return null
     if (s.exp <= this.now()) {
@@ -244,9 +251,10 @@ export class Auth {
       s.refreshing = undefined
     })
     const outcome = await s.refreshing
-    // 取り直しの最中にログアウトされたセッションは、取り直しに成功していても返さない
-    if (outcome !== 'ok' || this.sessions.get(sid) !== s) return null
-    return { bearer: s.access }
+    // 取り直しの最中にログアウトされたセッション(取り直しに成功していても)・失効したセッションは、無いものとして返す
+    if (this.sessions.get(sid) !== s) return null
+    if (outcome === 'ok') return { bearer: s.access }
+    return outcome === 'transient' ? { unavailable: true } : null
   }
 
   private async refresh(s: Session): Promise<RefreshOutcome> {

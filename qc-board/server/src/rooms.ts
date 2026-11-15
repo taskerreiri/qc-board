@@ -53,6 +53,8 @@ export interface Conn {
 export interface ServerOrigin {
   server: true
   user: string
+  /** サーバー自身の整理の書込(守る欄の戻し・重複の整理)。onServerChange には知らせない(クライアントの変更の一部として扱う) */
+  internal?: true
 }
 const isConn = (o: unknown): o is Conn => !!o && typeof o === 'object' && 'controlled' in (o as object)
 const isServerOrigin = (o: unknown): o is ServerOrigin => !!o && typeof o === 'object' && (o as ServerOrigin).server === true
@@ -99,6 +101,11 @@ export class Room {
   onClientUpdate: ((shapeIds: string[], user: SessionUser) => void) | null = null
   /** 版の復元が終わったときに呼ばれる(gembase との突き合わせを促す) */
   onRestored: (() => void) | null = null
+  /**
+   * サーバー起点・load の変更で依頼カードが変わった(現れた)ときに呼ばれる(自動アーカイブ・版の復元・サーバーの書込)。
+   * クライアント起点の変更と、そのための守る欄の戻しは含まない。shapeIds は依頼カードだけ
+   */
+  onServerChange: ((shapeIds: string[]) => void) | null = null
 
   constructor(
     readonly id: string,
@@ -252,8 +259,19 @@ export class Room {
       }
     }
     if (ids.size === 0) return
-    if (isConn(txn.origin)) this.guardClientChanges(ids, txn.origin)
-    else this.trustServerChanges(ids)
+    if (isConn(txn.origin)) {
+      this.guardClientChanges(ids, txn.origin)
+      return
+    }
+    this.trustServerChanges(ids)
+    if (isServerOrigin(txn.origin) && txn.origin.internal) return
+    const cards = [...ids].filter((id) => isRequestCard(this.shapes.get(id)))
+    if (cards.length === 0) return
+    try {
+      this.onServerChange?.(cards)
+    } catch (err) {
+      console.error(`[room] onServerChange failed ${this.id}`, err)
+    }
   }
 
   /** サーバー起点・load の変更はそのまま信じ、影の索引を今の値に合わせる(消えたカード・依頼カードでなくなった図形は外す) */
@@ -291,7 +309,7 @@ export class Room {
     // 観測の最中の transact は、いまの更新のまとまりが終わったあとに続けて走る(その更新を受けた他の接続者には、そのあとで戻しが届く)
     this.doc.transact(() => {
       for (const [m, diff] of fixes) for (const [k, v] of diff) m.set(k, v)
-    }, { server: true, user: 'system' } satisfies ServerOrigin)
+    }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
   }
 
   /** 更新のまとまりが終わったあと: 同じ gembaseId を持つカードの後から現れた方を空にし、触られたカードを onClientUpdate へ渡す */
@@ -330,7 +348,7 @@ export class Room {
     if (later.length === 0) return
     this.doc.transact(() => {
       for (const m of later) for (const k of PROTECTED_CARD_FIELDS) m.set(k, PROTECTED_DEFAULTS[k])
-    }, { server: true, user: 'system' } satisfies ServerOrigin)
+    }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
   }
 
   private logQueue: Promise<void> = Promise.resolve()
@@ -575,6 +593,8 @@ export class RoomManager {
   onRestored: ((roomId: string) => void) | null = null
   /** ルームを読み込み終えたときに呼ばれる(gembase との比べる元を、保存済みの値から用意する) */
   onOpen: ((room: Room) => void) | null = null
+  /** サーバー起点・load の変更で依頼カードが変わったときに呼ばれる(Room.onServerChange と同じ。部屋の id と Room つき) */
+  onServerChange: ((roomId: string, shapeIds: string[], room: Room) => void) | null = null
 
   constructor(private readonly dir: string) {}
 
@@ -625,6 +645,7 @@ export class RoomManager {
     const room = new Room(id, join(this.dir, `${id}.yjs`), join(this.dir, `${id}.log.jsonl`), (entries) => this.onHistory?.(id, entries, room))
     room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
     room.onRestored = () => this.onRestored?.(id)
+    room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)
     await room.load()
     this.live.set(id, room)
     try {

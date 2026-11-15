@@ -210,6 +210,10 @@ export class Harness {
   readonly clock = new FakeClock()
   readonly gembase = new FakeGembase()
   readonly sessions = new Map<string, { bearer: string }>()
+  /** credentialFor の一時の失敗: 'unavailable' = セッションはあるが今は取れない / 'throw' = 例外。置かなければ sessions の通り(無ければ null) */
+  readonly credentialFaults = new Map<string, 'unavailable' | 'throw'>()
+  /** credentialFor が呼ばれた回数 */
+  credentialCalls = 0
   readonly errors: string[] = []
   rm!: RoomManager
   sync!: BoardSync
@@ -229,7 +233,15 @@ export class Harness {
     this.sync = createBoardSync({
       rooms: this.rm,
       gembase: this.gembase,
-      auth: { credentialFor: async (sid) => this.sessions.get(sid) ?? null },
+      auth: {
+        credentialFor: async (sid) => {
+          this.credentialCalls += 1
+          const fault = this.credentialFaults.get(sid)
+          if (fault === 'throw') throw new Error('credentialFor が落ちた')
+          if (fault === 'unavailable') return { unavailable: true }
+          return this.sessions.get(sid) ?? null
+        }
+      },
       config: { intakeToken: TOKEN, requestToken: REQUEST_TOKEN, publicUrl: PUBLIC_URL, retrySec: 30 },
       secret: SECRET,
       now: this.clock.now,

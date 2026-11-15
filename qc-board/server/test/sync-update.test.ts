@@ -200,6 +200,74 @@ test('セッションが無い人の変更は、ボード用トークンで送�
   })
 })
 
+test('資格が一時的に取れないだけ(unavailable・例外)なら、直しを捨てず 更新待ち のまま待ち、取れるようになった定期の巡回で送る', async () => {
+  for (const fault of ['unavailable', 'throw'] as const) {
+    await withHarness(async (h) => {
+      const { room, a } = await setup(h)
+      h.credentialFaults.set('sid-a', fault)
+      a.set('s1', { note: '待たされる直し' })
+      await h.clock.advance(2000)
+      assert.equal(h.gembase.updates.length, 0)
+      let card = room.getCard('s1')!
+      assert.equal(card.syncState, '更新待ち', fault)
+      assert.equal(card.note, '待たされる直し', '直しを捨ててはいけない')
+      assert.equal(card.syncError, '', '「元に戻しました」と嘘を言ってはいけない')
+
+      await h.clock.advance(30_000) // 定期の巡回: まだ取れない
+      await h.clock.advance(30_000)
+      assert.equal(h.gembase.updates.length, 0)
+      assert.equal(room.getCard('s1')!.syncState, '更新待ち')
+      assert.equal(room.getCard('s1')!.note, '待たされる直し')
+
+      h.credentialFaults.delete('sid-a') // 取れるようになった
+      await h.clock.advance(30_000)
+      assert.equal(h.gembase.updates.length, 1)
+      assert.deepEqual(h.gembase.updates[0]!.cred, { bearer: 'bearer-of-a' })
+      assert.deepEqual(Object.keys(h.gembase.updates[0]!.record), ['note'])
+      card = room.getCard('s1')!
+      assert.equal(card.syncState, '')
+      assert.equal(card.syncError, '')
+      assert.equal(h.gembase.byId('1').record['note']!.value, '待たされる直し')
+      assert.deepEqual(h.errors, [])
+    })
+  }
+})
+
+test('資格が取れない間は、直すたびに取りに行かない(定期の巡回まで待つ)', async () => {
+  await withHarness(async (h) => {
+    const { a } = await setup(h)
+    h.credentialFaults.set('sid-a', 'unavailable')
+    const base = h.credentialCalls
+    a.set('s1', { note: '1' })
+    await h.clock.advance(2000)
+    assert.equal(h.credentialCalls, base + 1)
+    a.set('s1', { note: '12' })
+    await h.clock.advance(2000)
+    a.set('s1', { note: '123' })
+    await h.clock.advance(2000)
+    assert.equal(h.credentialCalls, base + 1, '待ちの間も、直すたびに資格を取りに行っている')
+    await h.clock.advance(30_000)
+    assert.equal(h.credentialCalls, base + 2)
+  })
+})
+
+test('資格が取れずに待っている間にセッションが無くなったら(null)、そのとき「送れなかった変更を元に戻しました」で戻す', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    h.credentialFaults.set('sid-a', 'unavailable')
+    a.set('s1', { note: '待っている間に切れる' })
+    await h.clock.advance(2000)
+    assert.equal(room.getCard('s1')!.syncState, '更新待ち')
+    h.credentialFaults.delete('sid-a')
+    h.sessions.delete('sid-a') // 取り直しが断られて、セッションが消えた
+    await h.clock.advance(30_000)
+    assert.equal(h.gembase.updates.length, 0)
+    assert.equal(room.getCard('s1')!.note, '')
+    assert.equal(room.getCard('s1')!.syncState, '')
+    assert.equal(room.getCard('s1')!.syncError, MSG_UNSENT)
+  })
+})
+
 test('送った bearer が 401(セッション切れ)でも、トークンに切り替えず、送れなかった変更を元に戻す', async () => {
   await withHarness(async (h) => {
     const { room, a } = await setup(h)
@@ -616,6 +684,93 @@ test('ボードから外す(archived)と board_url を空に(ボード用トー�
     assert.equal(h.gembase.updates.length, 2)
     assert.equal(room.getCard('s1')!.syncState, '')
     assert.deepEqual(h.errors, [])
+  })
+})
+
+test('自動アーカイブ(サーバー起点)で外れたカードを、そのあと関係ない欄で直しても board_url は書かない', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    room.setServerFields('s1', { status: '完了' })
+    assert.equal(room.autoArchive(1), 1) // updatedAt が古い 完了 のカード
+    assert.equal(room.getCard('s1')!.archived, true)
+    a.set('s1', { note: '関係ない直し' })
+    await h.settle(room)
+    await h.clock.advance(2000)
+    assert.equal(h.gembase.updates.length, 1)
+    assert.deepEqual(Object.keys(h.gembase.updates[0]!.record), ['note'])
+    await h.clock.advance(120_000)
+    assert.equal(h.gembase.updates.length, 1, 'サーバー起点の archived の変化を、クライアントの変化と取り違えている')
+
+    // クライアントがボードに戻す(true → false)のは、これまで通り board_url を書き直す
+    a.set('s1', { archived: false })
+    await h.settle(room)
+    assert.equal(h.gembase.updates.length, 2)
+    assert.deepEqual(h.gembase.updates[1]!.record, { board_url: { value: boardUrl(PUBLIC_URL, room.id, 's1') } })
+  })
+})
+
+test('版の復元で archived が変わったカードも、そのあとの関係ない直しで board_url を書かない', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    a.set('s1', { archived: true })
+    await h.settle(room)
+    assert.equal(h.gembase.updates.length, 1) // board_url を空にした
+    const v = await room.saveVersion('外したあと', 'tester')
+    a.set('s1', { archived: false })
+    await h.settle(room)
+    assert.equal(h.gembase.updates.length, 2) // 書き直した
+    assert.equal(await room.restoreVersion(v.id, 'tester'), true) // archived: true に戻る(サーバー起点)
+    await h.settle(room)
+    assert.equal(room.getCard('s1')!.archived, true)
+    const before = h.gembase.updates.length
+    const b = new Client(room, user('試験者B', 'sid-b'))
+    b.set('s1', { note: '関係ない直し' })
+    await h.clock.advance(2000)
+    assert.ok(h.gembase.updates.length > before, '直しが送られていない')
+    assert.ok(h.gembase.updates.slice(before).every((u) => !('board_url' in u.record)), '復元の archived の変化で board_url を書いた')
+  })
+})
+
+test('board_url の書込が 404・409 で失敗し続けても、ログはカードごとに 1 行だけ(秘密なし)。定期の送り直しは続く', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    await linkedCard(h, a, 's2')
+    h.gembase.updateScript = (_n, call) => (call.id === '1' ? new GembaseError('rejected', 404, 'NOT_FOUND', 'x') : new GembaseError('conflict', 409, 'CONFLICT', 'y'))
+    a.set('s1', { archived: true })
+    a.set('s2', { archived: true })
+    await h.settle(room)
+    await h.clock.advance(30_000)
+    await h.clock.advance(30_000)
+    assert.ok(h.gembase.updates.length >= 6, '定期の送り直しが続いていない')
+    assert.equal(h.errors.length, 2, `カードごとに 1 行: ${h.errors.join(' / ')}`)
+    assert.ok(h.errors.every((l) => !l.includes(TOKEN) && !l.includes('bearer-of')))
+    assert.ok(h.errors[0]!.includes('404') && h.errors[1]!.includes('409'))
+  })
+})
+
+test('ボードから消えたカードの覚え(2 秒の待ち)は、読み戻しの巡回で捨てる', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    const idle = h.clock.pending
+    a.set('s1', { note: '直した' })
+    assert.equal(h.clock.pending, idle + 1) // 2 秒の待ち
+    a.doc.transact(() => a.shapes.delete('s1'))
+    await h.pull(room)
+    assert.equal(h.clock.pending, idle, '消えたカードの待ちが残っている')
+    await h.clock.advance(5000)
+    assert.equal(h.gembase.updates.length, 0)
+  })
+})
+
+test('archived を変えると同時に守る欄を偽って書いても(サーバーが戻す)、archived の変化は取りこぼさず board_url を空にする', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    a.set('s1', { archived: true, no: 'R-9999', status: '完了' })
+    assert.equal(room.getCard('s1')!.no, 'R-0001') // 守る欄は戻る
+    await h.settle(room)
+    assert.equal(h.gembase.updates.length, 1)
+    assert.deepEqual(h.gembase.updates[0]!.record, { board_url: { value: '' } })
+    assert.deepEqual(h.gembase.updates[0]!.cred, { token: TOKEN })
   })
 })
 

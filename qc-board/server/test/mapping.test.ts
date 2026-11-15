@@ -3,15 +3,20 @@ import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import {
   boardUrl,
+  boardUrlUpdate,
   cardToIntake,
   cardToIntakeUpdate,
   changedFields,
   clientKeyFor,
   deskHref,
   displayState,
+  intakeIdOf,
+  intakesByIdQuery,
   intakeToCardPatch,
   intakeUpdateFor,
   itemRowsOf,
+  requestIntakeIdOf,
+  requestsByIntakeQuery,
   twoWayOf,
   validateCard,
   type GembaseRecord
@@ -348,4 +353,20 @@ test('intakeUpdateFor: 変えた欄だけ。明細は 0 行なら新しい行、
   assert.deepEqual(Object.keys(two.record), ['note'])
   // 明細の欄を変えていなければ、行が何行あっても関係ない
   assert.deepEqual(intakeUpdateFor(c, ['note'], [...rows, { id: '56' }]), { record: { note: { value: 'メモ' } }, itemsBlocked: false })
+})
+
+// ---- gembase の欄コード(検索・board_url) --------------------------------------
+test('intakesByIdQuery / requestsByIntakeQuery: id は " と \\ を escape した文字列リテラルにして in (...) へ並べる', () => {
+  assert.equal(intakesByIdQuery(['1', '22']), '$id in ("1","22")')
+  assert.equal(requestsByIntakeQuery(['1', '22']), 'intake_id in ("1","22")')
+  assert.equal(intakesByIdQuery(['a"b\\c']), '$id in ("a\\"b\\\\c")')
+})
+
+test('intakeIdOf / requestIntakeIdOf / boardUrlUpdate', () => {
+  assert.equal(intakeIdOf({ $id: { value: '7' } }), '7')
+  assert.equal(intakeIdOf({}), '')
+  assert.equal(requestIntakeIdOf({ intake_id: { value: 12 } }), '12')
+  assert.equal(requestIntakeIdOf({}), '')
+  assert.deepEqual(boardUrlUpdate(''), { board_url: { value: '' } })
+  assert.deepEqual(boardUrlUpdate('http://127.0.0.1:1/b/x?card=y'), { board_url: { value: 'http://127.0.0.1:1/b/x?card=y' } })
 })

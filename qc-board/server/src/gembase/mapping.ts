@@ -203,6 +203,24 @@ export function intakeUpdateFor(card: RequestCardShape, changed: readonly TwoWay
 
 export const isItemField = (f: TwoWayField): boolean => ITEM_FIELDS.includes(f)
 
+/** board_url だけを書き換える本体(ボードから外す = 空、戻す = 書き直す) */
+export function boardUrlUpdate(value: string): GembaseRecord {
+  return { board_url: field(value) }
+}
+
+/** kintone のクエリの文字列リテラル("…"。" と \ は \ で escape) */
+const quote = (id: string): string => `"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+const idList = (ids: readonly string[]): string => ids.map(quote).join(',')
+
+/** 受付を $id で引く検索(読み戻し)。limit・offset は入れない(client.query が頁を送る) */
+export const intakesByIdQuery = (gembaseIds: readonly string[]): string => `$id in (${idList(gembaseIds)})`
+/** 依頼を、仕分け元の受付の $id で引く検索 */
+export const requestsByIntakeQuery = (gembaseIds: readonly string[]): string => `intake_id in (${idList(gembaseIds)})`
+/** 受付の $id。無ければ空 */
+export const intakeIdOf = (intake: GembaseRecord): string => str(intake['$id']?.value)
+/** 依頼の仕分け元の受付の $id(intake_id)。無ければ空 */
+export const requestIntakeIdOf = (request: GembaseRecord): string => str(request['intake_id']?.value)
+
 /**
  * 受付(と、その仕分け先の依頼)からカードへ読み戻す欄。
  * 明細は 1 行目だけを写す。依頼の状態は 'ステータス' 欄から読む

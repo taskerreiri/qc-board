@@ -404,6 +404,22 @@ test('利用者の bearer が 403 で断られた作成も、この作成だけ�
   })
 })
 
+test('作った人の資格が今は取れない(unavailable・例外)だけでも、この作成はボード用トークンで送る(セッションの有無は変えない)', async () => {
+  for (const fault of ['unavailable', 'throw'] as const) {
+    await withHarness(async (h) => {
+      h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+      h.credentialFaults.set('sid-a', fault)
+      const room = await h.newRoom()
+      new Client(room, user('試験者A', 'sid-a')).addCard('s1', VALID)
+      await h.settle(room)
+      assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ token: TOKEN }], fault)
+      assert.equal(room.getCard('s1')!.no, 'R-0001')
+      assert.equal(room.getCard('s1')!.syncState, '')
+      assert.deepEqual(h.errors, [])
+    })
+  }
+})
+
 test('bearer も ボード用トークンも 403 なら エラー(ボード用トークンが使えません)。bearer の 404 などは切り替えず エラー(gembase が変更を断りました)で、直すまで送らない', async () => {
   await withHarness(async (h) => {
     h.sessions.set('sid-a', { bearer: 'bearer-of-a' })

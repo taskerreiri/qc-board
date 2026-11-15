@@ -483,6 +483,13 @@ test('logout: 署名の合わない Cookie では何も消せない(他人の si
 })
 
 // ---- credentialFor ---------------------------------------------------------
+/** credentialFor の結果が bearer か null のとき(unavailable でないとき)だけ返す */
+async function credential(s: Setup, sid: string): Promise<{ bearer: string } | null> {
+  const c = await s.auth.credentialFor(sid)
+  assert.ok(c === null || 'bearer' in c, 'unavailable が返った')
+  return c
+}
+
 function bearerClaims(bearer: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(bearer.split('.')[1]!, 'base64url').toString('utf8'))
 }
@@ -490,7 +497,7 @@ function bearerClaims(bearer: string): Record<string, unknown> {
 test('credentialFor: 残りが十分なら今のアクセストークンを返し、Cognito には聞かない', async () => {
   const s = setup()
   const a = await loginAs(s, 'alice')
-  const first = await s.auth.credentialFor(a.user.sid)
+  const first = await credential(s, a.user.sid)
   assert.ok(first && first.bearer.split('.').length === 3)
   assert.equal(bearerClaims(first.bearer)['username'], 'alice')
   s.clock.t += 54 * MIN // 残り 6 分
@@ -501,11 +508,11 @@ test('credentialFor: 残りが十分なら今のアクセストークンを返�
 test('credentialFor: 期限の 4 分前に REFRESH_TOKEN_AUTH で取り直し、以後は新しいトークンを返す', async () => {
   const s = setup()
   const a = await loginAs(s, 'alice')
-  const first = (await s.auth.credentialFor(a.user.sid))!
+  const first = (await credential(s, a.user.sid))!
   const refreshToken = [...s.cognito.refreshTokens.keys()][0]!
 
   s.clock.t += 56 * MIN // 残り 4 分
-  const second = await s.auth.credentialFor(a.user.sid)
+  const second = await credential(s, a.user.sid)
   assert.ok(second)
   assert.notEqual(second.bearer, first.bearer)
   assert.equal(s.cognito.initiate.length, 2)
@@ -520,7 +527,7 @@ test('credentialFor: 期限の 4 分前に REFRESH_TOKEN_AUTH で取り直し、
   assert.equal(s.cognito.initiate.length, 2)
   // 更新では更新トークンは返らないので、次の取り直しも同じ更新トークンで行う
   s.clock.t += 56 * MIN
-  const third = await s.auth.credentialFor(a.user.sid)
+  const third = await credential(s, a.user.sid)
   assert.ok(third && third.bearer !== second.bearer)
   assert.equal(s.cognito.initiate[2]!.body.AuthParameters?.['REFRESH_TOKEN'], refreshToken)
   // セッション(Cookie)はそのまま使える
@@ -538,22 +545,22 @@ test('credentialFor: 取り直しを断られたら null を返し、セッシ�
   assert.equal(await s.auth.credentialFor(a.user.sid), null)
 })
 
-test('credentialFor: Cognito に繋がらないだけなら null を返すが、セッションは残して次に取り直す', async () => {
+test('credentialFor: Cognito に繋がらないだけなら { unavailable: true } を返す(null = セッションが無い、とは区別する)。セッションは残して次に取り直す', async () => {
   const s = setup()
   const a = await loginAs(s, 'alice')
   s.clock.t += 56 * MIN
   for (const make of [() => rawReply(503, {}), () => cognitoError(400, 'TooManyRequestsException', 'x'), () => new Response('nope', { status: 200 }), () => rawReply(200, { AuthenticationResult: {} })]) {
     s.cognito.override = make
-    assert.equal(await s.auth.credentialFor(a.user.sid), null)
+    assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
     assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice', '一時の失敗でログアウトさせた')
   }
   s.cognito.override = () => {
     throw new TypeError('fetch failed')
   }
-  assert.equal(await s.auth.credentialFor(a.user.sid), null)
+  assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
   assert.equal(s.auth.activeSessions(), 1)
   s.cognito.override = undefined
-  const back = await s.auth.credentialFor(a.user.sid)
+  const back = await credential(s, a.user.sid)
   assert.ok(back && bearerClaims(back.bearer)['username'] === 'alice')
 })
 
@@ -572,6 +579,20 @@ test('credentialFor: 取り直し中の同時の呼び出しは 1 回の取り�
   const failed = await Promise.all(Array.from({ length: 8 }, () => s.auth.credentialFor(a.user.sid)))
   assert.deepEqual(failed, Array(8).fill(null))
   assert.equal(s.cognito.initiate.filter((c) => c.body.AuthFlow === 'REFRESH_TOKEN_AUTH').length, 2)
+})
+
+test('credentialFor: 取り直し中の一時の失敗も全員が { unavailable: true } を受け取り、取り直しは 1 回。その最中にログアウトされたら null', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  s.clock.t += 56 * MIN
+  s.cognito.delayMs = 30
+  s.cognito.override = (c) => (c.body.AuthFlow === 'REFRESH_TOKEN_AUTH' ? rawReply(503, {}) : undefined)
+  const got = await Promise.all(Array.from({ length: 8 }, () => s.auth.credentialFor(a.user.sid)))
+  assert.deepEqual(got, Array(8).fill({ unavailable: true }))
+  assert.equal(s.cognito.initiate.filter((c) => c.body.AuthFlow === 'REFRESH_TOKEN_AUTH').length, 1)
+  const pending = s.auth.credentialFor(a.user.sid)
+  s.auth.logout(reqWith(a.cookie))
+  assert.equal(await pending, null)
 })
 
 test('credentialFor: 取り直しの最中にログアウトされたら、セッションを生き返らせない', async () => {
