@@ -131,6 +131,11 @@ export async function setIntakeState(roomId: string, shapeId: string, to: '確�
   )
 }
 
+/** 「gembase へ送る」: ボードで作って止めていたカードを送る(member 以上)。足りない欄は 400 の errors で返る */
+export async function sendCard(roomId: string, shapeId: string): Promise<CardState> {
+  return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/cards/${encodeURIComponent(shapeId)}/send`, { method: 'POST' }))
+}
+
 /** 画面に渡す設定(秘密は入っていない)。recordUrl は gembase の画面の URL の型({id} を受付の $id に置き換える) */
 export interface BoardConfig {
   recordUrl: string

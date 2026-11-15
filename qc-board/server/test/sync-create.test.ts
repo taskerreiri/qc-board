@@ -8,9 +8,16 @@ import { GembaseError, type Credential } from '../src/gembase/client'
 import { boardUrl, clientKeyFor } from '../src/gembase/mapping'
 import { RoomManager, type Room } from '../src/rooms'
 import { PROTECTED_CARD_FIELDS, defaultsFor } from '../../shared/shapes'
-import { Client, DEFAULT_PROTECTED, PUBLIC_URL, ROOM_NAME, SECRET, TOKEN, VALID, cardJson, linkedCard, protectedOf, user, withHarness } from './sync-harness'
+import { MSG_SEND_HELD } from '../src/rooms'
+import { Client, HELD_PROTECTED, PUBLIC_URL, ROOM_NAME, SECRET, TOKEN, VALID, cardJson, linkedCard, protectedOf, user, withHarness } from './sync-harness'
 
-test('必須の欠けたカードは 下書き で送らない。直すと 1 回だけ送る', async () => {
+/** カードを置いて「gembase へ送る」を押す */
+function sent(c: Client, id: string, over: Record<string, unknown>): void {
+  c.addCard(id, over)
+  assert.equal(c.send(id), true)
+}
+
+test('必須の欠けたカードは 下書き で送らない。満たしても「gembase へ送る」を押すまで送らず、押すと 1 回だけ送る', async () => {
   await withHarness(async (h) => {
     const room = await h.newRoom()
     const c = new Client(room, user('試験者', 'sid-1'))
@@ -25,8 +32,19 @@ test('必須の欠けたカードは 下書き で送らない。直すと 1 回
 
     c.set('s1', { requester: VALID.requester, dueDate: VALID.dueDate, partNo: VALID.partNo, inspMethod: VALID.inspMethod })
     await h.settle(room)
+    // ボードで作ったカードは、満たしても押すまで送らない(案内の文に変わる)。定期の巡回でも送らない
+    assert.equal(h.gembase.calls.length, 0)
+    assert.equal(room.getCard('s1')!.syncState, '下書き')
+    assert.equal(room.getCard('s1')!.syncError, MSG_SEND_HELD)
+    assert.equal(room.getCard('s1')!.sendHeld, true)
+    await h.clock.advance(30_000 * 2)
+    assert.equal(h.gembase.calls.length, 0)
+
+    assert.equal(c.send('s1'), true)
+    await h.settle(room)
     assert.equal(h.gembase.calls.length, 1)
     const card = room.getCard('s1')!
+    assert.equal(card.sendHeld, false)
     assert.equal(card.syncState, '')
     assert.equal(card.syncError, '')
     assert.equal(card.no, 'R-0001')
@@ -38,7 +56,7 @@ test('満たすカードは 1 回だけ create され、番号・id・版・状�
   await withHarness(async (h) => {
     const room = await h.newRoom()
     const c = new Client(room, user('試験者', 'sid-1'))
-    c.addCard('s1', { ...VALID, qty: '3', note: 'メモ' })
+    sent(c, 's1', { ...VALID, qty: '3', note: 'メモ' })
     await h.settle(room)
 
     assert.equal(h.gembase.calls.length, 1)
@@ -73,7 +91,7 @@ test('create が unavailable なら 送信待ち のまま。クライアント�
     h.gembase.script = (n) => (n === 0 ? new GembaseError('unavailable', 503, 'HTTP_503', 'down') : 'ok')
     const room = await h.newRoom()
     const c = new Client(room, user('試験者', 'sid-1'))
-    c.addCard('s1', VALID)
+    sent(c, 's1', VALID)
     await h.settle(room)
     assert.equal(h.gembase.calls.length, 1)
     assert.equal(room.getCard('s1')!.syncState, '送信待ち')
@@ -100,7 +118,7 @@ test('送り直しは QC_GEMBASE_RETRY_SEC の間隔(30 秒ごと)で続き、ge
   await withHarness(async (h) => {
     h.gembase.script = (n) => (n < 3 ? new GembaseError('unavailable', 0, 'NETWORK_ERROR', 'down') : 'ok')
     const room = await h.newRoom()
-    new Client(room, user('試験者', 'sid-1')).addCard('s1', VALID)
+    sent(new Client(room, user('試験者', 'sid-1')), 's1', VALID)
     await h.settle(room)
     await h.clock.advance(30_000)
     await h.clock.advance(30_000)
@@ -117,7 +135,7 @@ test('existing: true が返っても、同じ受付の番号・id・版がカー
   await withHarness(async (h) => {
     const room = await h.newRoom()
     h.gembase.add(clientKeyFor(SECRET, room.id, 's1'), { id: '77', revision: '5', receiptNo: 'R-0042' })
-    new Client(room, user('試験者', 'sid-1')).addCard('s1', VALID)
+    sent(new Client(room, user('試験者', 'sid-1')), 's1', VALID)
     await h.settle(room)
     const card = cardJson(room, 's1')
     assert.equal(card['no'], 'R-0042')
@@ -132,7 +150,7 @@ test('サーバーを作り直しても(応答が届かなかった受付の)送
     h.gembase.script = () => 'lost' // 受付は gembase にできたが、応答はボードに届かない
     const room = await h.newRoom()
     const roomId = room.id
-    new Client(room, user('試験者', 'sid-1')).addCard('s1', VALID)
+    sent(new Client(room, user('試験者', 'sid-1')), 's1', VALID)
     await h.settle(room)
     assert.equal(h.gembase.calls.length, 1)
     assert.equal(h.gembase.stored.size, 1)
@@ -170,13 +188,13 @@ test('保存済みの QC- の番号のカードと archived のカードは送�
 
     c.addCard('arch', { ...VALID, archived: true })
     c.set('old1', { x: 50, project: '試験工事', inspMethod: '外観' }) // 新しい必須欄を埋めて送れる中身になっても、旧番号のカードは送らない
-    c.addCard('s1', VALID)
+    sent(c, 's1', VALID)
     await h.settle(room)
 
     assert.equal(room.getCard('old1')!.syncState, '旧番号')
     assert.equal(room.getCard('old1')!.no, 'QC-2026-0001')
     assert.equal(room.getCard('old1')!.status, '実施中')
-    assert.equal(room.getCard('arch')!.syncState, '')
+    assert.equal(room.getCard('arch')!.syncState, '下書き') // ボードで作ったカードとして止まる(archived なので押しても送れない)
     assert.equal(h.gembase.calls.length, 1)
     assert.equal(h.gembase.calls[0]!.clientKey, clientKeyFor(SECRET, room.id, 's1'))
     await h.clock.advance(30_000 * 2)
@@ -218,7 +236,8 @@ test('守る欄への書込(サーバーが戻す値)は、その人の変更と
     c.set('s1', { status: '完了', no: 'R-9999', note: '載る変更' })
     await h.settle(room)
 
-    const mine = (await room.history('s1')).filter((e) => e.user === '試験者' && e.action === 'update')
+    // 「gembase へ送る」の書込(sendHeld)は押した人の名前で残るので除く
+    const mine = (await room.history('s1')).filter((e) => e.user === '試験者' && e.action === 'update' && !('sendHeld' in e.fields))
     assert.equal(mine.length, 1)
     assert.deepEqual(Object.keys(mine[0]!.fields), ['note'])
     assert.equal(mine[0]!.no, 'R-0001')
@@ -228,7 +247,7 @@ test('守る欄への書込(サーバーが戻す値)は、その人の変更と
   })
 })
 
-test('番号付きのカードを複製・貼り付けして増やすと、新しいカードの守る欄は空(status は 受付)で、自分の受付が作られる', async () => {
+test('番号付きのカードを複製・貼り付けして増やすと、新しいカードの守る欄は空(status は 受付)で止まる。「gembase へ送る」を押すと自分の受付が作られる', async () => {
   await withHarness(async (h) => {
     const room = await h.newRoom()
     const c = new Client(room, user('試験者', 'sid-1'))
@@ -237,15 +256,24 @@ test('番号付きのカードを複製・貼り付けして増やすと、新�
 
     // 複製: 全部の欄(守る欄の値も)を写して別 id で現れる。偽の判定・状態も付けてみる
     c.addCard('s2', { ...original, id: 's2', status: '完了', result: '合格', resultNote: '所見', judgedBy: '誰か', judgedAt: '2026-01-01', syncState: 'エラー', syncError: 'x', intakeState: '取消' })
-    assert.deepEqual(protectedOf(cardJson(room, 's2')), DEFAULT_PROTECTED)
+    assert.deepEqual(protectedOf(cardJson(room, 's2')), HELD_PROTECTED)
     assert.equal(cardJson(room, 's2')['status'], '受付')
     assert.equal(cardJson(room, 's1')['gembaseId'], '1') // 元のカードはそのまま
-    assert.deepEqual(protectedOf(c.json('s2')), DEFAULT_PROTECTED)
+    assert.deepEqual(protectedOf(c.json('s2')), HELD_PROTECTED)
 
     // gembaseId が空のまま、番号・状態・判定だけ偽って現れても同じ(同じ gembaseId の整理に頼らず、現れたカードを初期化する)
     c.addCard('s3', { ...original, id: 's3', gembaseId: '', no: 'R-7777', status: '完了', result: '不合格', judgedBy: '誰か', intakeState: '確定', syncState: '' })
-    assert.deepEqual(protectedOf(cardJson(room, 's3')), DEFAULT_PROTECTED)
+    assert.deepEqual(protectedOf(cardJson(room, 's3')), HELD_PROTECTED)
 
+    // 複製は、押すまで gembase に受付を作らない(定期の巡回でも)
+    await h.settle(room)
+    await h.clock.advance(30_000 * 2)
+    assert.equal(h.gembase.calls.length, 1)
+    assert.equal(room.getCard('s2')!.syncState, '下書き')
+    assert.equal(room.getCard('s2')!.syncError, MSG_SEND_HELD)
+
+    c.send('s2')
+    c.send('s3')
     await h.settle(room)
     assert.equal(h.gembase.calls.length, 3)
     assert.equal(new Set(h.gembase.calls.map((x) => x.clientKey)).size, 3)
@@ -262,7 +290,7 @@ test('ほかの図形から依頼カードに変えて守る欄を持ち込ん�
     const c = new Client(room, user('試験者', 'sid-1'))
     c.addShape('n1', 'note')
     c.set('n1', { ...defaultsFor('request-card'), no: 'R-0001', gembaseId: '1', status: '完了', result: '合格', type: 'request-card' })
-    assert.deepEqual(protectedOf(cardJson(room, 'n1')), DEFAULT_PROTECTED)
+    assert.deepEqual(protectedOf(cardJson(room, 'n1')), HELD_PROTECTED)
   })
 })
 
@@ -279,7 +307,7 @@ test('同じ gembaseId を 2 枚のカードが持ったら、後から現れた
 
     c.set('s2', { note: 'クライアントが触った' })
     assert.equal(cardJson(room, 's2')['gembaseId'], '')
-    assert.deepEqual(protectedOf(cardJson(room, 's2')), DEFAULT_PROTECTED)
+    assert.deepEqual(protectedOf(cardJson(room, 's2')), HELD_PROTECTED) // 空にしたカードも、押すまで送らない
     assert.equal(cardJson(room, 's1')['gembaseId'], '1') // 先のカードは残る
     assert.equal(cardJson(room, 's1')['no'], 'R-0001')
   })
@@ -291,8 +319,8 @@ test('作った人のセッションが生きていればその人の bearer、�
     const room = await h.newRoom()
     const a = new Client(room, user('試験者A', 'sid-a'))
     const x = new Client(room, user('試験者X', 'sid-gone')) // セッションの無い人(サーバーを再起動した後など)
-    a.addCard('sa', VALID)
-    x.addCard('sx', VALID)
+    sent(a, 'sa', VALID)
+    sent(x, 'sx', VALID)
     await h.settle(room)
     const credOf = (shapeId: string): Credential => h.gembase.calls.find((c) => c.clientKey === clientKeyFor(SECRET, room.id, shapeId))!.cred
     assert.deepEqual(credOf('sa'), { bearer: 'bearer-of-a' })
@@ -300,7 +328,7 @@ test('作った人のセッションが生きていればその人の bearer、�
   })
 })
 
-test('作った人 = カードを最後に書いたクライアント(別の人が直して満たしたら、その人の bearer)', async () => {
+test('作った人 = 「gembase へ送る」を押した人(置いた人・満たした人と違っても、押した人の bearer)', async () => {
   await withHarness(async (h) => {
     h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
     h.sessions.set('sid-b', { bearer: 'bearer-of-b' })
@@ -312,7 +340,10 @@ test('作った人 = カードを最後に書いたクライアント(別の人�
     assert.equal(room.getCard('s1')!.syncState, '下書き')
     b.set('s1', { requester: VALID.requester, dueDate: VALID.dueDate, partNo: VALID.partNo, inspMethod: VALID.inspMethod })
     await h.settle(room)
-    assert.deepEqual(h.gembase.calls.map((c) => c.cred), [{ bearer: 'bearer-of-b' }])
+    assert.equal(h.gembase.calls.length, 0)
+    a.send('s1') // 最後に書いたのは B だが、押したのは A
+    await h.settle(room)
+    assert.deepEqual(h.gembase.calls.map((c) => c.cred), [{ bearer: 'bearer-of-a' }])
   })
 })
 
@@ -321,7 +352,7 @@ test('利用者の bearer が 401 なら(セッション切れ)、この作成�
     h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
     h.gembase.script = (_n, call) => ('bearer' in call.cred ? new GembaseError('rejected', 401, 'UNAUTHORIZED', 'expired') : 'ok')
     const room = await h.newRoom()
-    new Client(room, user('試験者A', 'sid-a')).addCard('s1', VALID)
+    sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
     await h.settle(room)
     assert.deepEqual(h.gembase.calls.map((c) => c.cred), [{ bearer: 'bearer-of-a' }, { token: TOKEN }])
     assert.equal(room.getCard('s1')!.no, 'R-0001')
@@ -334,7 +365,7 @@ test('ボード用トークンが 401/403 なら エラー(ボード用トーク
     h.gembase.script = (n) => (n < 2 ? new GembaseError('rejected', n === 0 ? 401 : 403, 'FORBIDDEN', 'forbidden') : 'ok')
     const room = await h.newRoom()
     const c = new Client(room, user('試験者', 'sid-none'))
-    c.addCard('s1', VALID)
+    sent(c, 's1', VALID)
     await h.settle(room)
     assert.equal(room.getCard('s1')!.syncState, 'エラー')
     assert.equal(room.getCard('s1')!.syncError, 'ボード用トークンが使えません')
@@ -357,9 +388,11 @@ test('ボード用トークンが 401/403 なら エラー(ボード用トーク
     assert.equal(room.getCard('s1')!.syncError, '')
     assert.equal(room.getCard('s1')!.no, 'R-0001')
 
-    // エラー のままの再送は 送信待ち を書かない(状態が行き来して履歴が増えない)。送信待ち は最初の 1 回だけ
+    // エラー のままの再送は 送信待ち を書かない(状態が行き来して履歴が増えない)。送信待ち は「gembase へ送る」を押したときの 1 回だけ(押した人の名前で残る)
     const writes = (await room.history('s1')).filter((e) => e.user === 'system' && e.action === 'update').map((e) => e.fields['syncState']).filter((v) => v !== undefined)
-    assert.deepEqual(writes.reverse(), ['送信待ち', 'エラー', ''])
+    assert.deepEqual(writes.reverse(), ['下書き', 'エラー', ''])
+    const pressed = (await room.history('s1')).filter((e) => e.user === '試験者' && e.fields['sendHeld'] === false).map((e) => e.fields['syncState'])
+    assert.deepEqual(pressed, ['送信待ち'])
   })
 })
 
@@ -368,7 +401,7 @@ test('invalid は エラー(errors を つないだ文)で止め、中身が直�
     h.gembase.script = (n) => (n === 0 ? new GembaseError('invalid', 400, 'INVALID_RECORD', 'bad', ['qty: not a number', { field: 'weld_no', message: 'required' }]) : 'ok')
     const room = await h.newRoom()
     const c = new Client(room, user('試験者', 'sid-1'))
-    c.addCard('s1', VALID)
+    sent(c, 's1', VALID)
     await h.settle(room)
     const card = room.getCard('s1')!
     assert.equal(card.syncState, 'エラー')
@@ -395,7 +428,7 @@ test('利用者の bearer が 403 で断られた作成も、この作成だけ�
     h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
     h.gembase.script = (_n, call) => ('bearer' in call.cred ? new GembaseError('rejected', 403, 'FORBIDDEN', 'forbidden') : 'ok')
     const room = await h.newRoom()
-    new Client(room, user('試験者A', 'sid-a')).addCard('s1', VALID)
+    sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
     await h.settle(room)
     assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }, { token: TOKEN }])
     assert.equal(room.getCard('s1')!.no, 'R-0001')
@@ -410,7 +443,7 @@ test('作った人の資格が今は取れない(unavailable・例外)だけで�
       h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
       h.credentialFaults.set('sid-a', fault)
       const room = await h.newRoom()
-      new Client(room, user('試験者A', 'sid-a')).addCard('s1', VALID)
+      sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
       await h.settle(room)
       assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ token: TOKEN }], fault)
       assert.equal(room.getCard('s1')!.no, 'R-0001')
@@ -425,7 +458,7 @@ test('bearer も ボード用トークンも 403 なら エラー(ボード用�
     h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
     h.gembase.script = () => new GembaseError('rejected', 403, 'FORBIDDEN', 'forbidden')
     const room = await h.newRoom()
-    new Client(room, user('試験者A', 'sid-a')).addCard('s1', VALID)
+    sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
     await h.settle(room)
     assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }, { token: TOKEN }]) // 切り替えは 1 回だけ
     assert.equal(room.getCard('s1')!.syncState, 'エラー')
@@ -436,7 +469,7 @@ test('bearer も ボード用トークンも 403 なら エラー(ボード用�
     h.gembase.script = () => new GembaseError('rejected', 404, 'NOT_FOUND', 'no app')
     const room = await h.newRoom()
     const c = new Client(room, user('試験者A', 'sid-a'))
-    c.addCard('s1', VALID)
+    sent(c, 's1', VALID)
     await h.settle(room)
     assert.equal(room.getCard('s1')!.syncState, 'エラー')
     assert.equal(room.getCard('s1')!.syncError, 'gembase が変更を断りました: no app')
@@ -452,7 +485,7 @@ test('作成が飛んでいる間に何度 kick されても、同じカード�
     h.gembase.gate = new Promise<void>((resolve) => (release = resolve))
     const room = await h.newRoom()
     const c = new Client(room, user('試験者', 'sid-1'))
-    c.addCard('s1', VALID)
+    sent(c, 's1', VALID)
     await new Promise((r) => setImmediate(r))
     assert.equal(h.gembase.calls.length, 1) // create が飛んでいる
     void h.sync.kick(room.id)
@@ -573,5 +606,44 @@ test('RoomManager.get: 読み込み中の同じ部屋を同時に開いても Ro
     assert.ok(a)
     assert.equal(a, b)
     assert.equal(a, c)
+  })
+})
+
+test('受付に紐付いていたカードを消して取り消しで戻した(同じ id で現れた)ときだけ、止めずに送り、同じ clientKey で同じ受付に紐付け直す。紐付いていなかったカードは止まる', async () => {
+  await withHarness(async (h) => {
+    const room = await h.newRoom()
+    const c = new Client(room, user('試験者', 'sid-1'))
+    await linkedCard(h, c, 's1')
+    const before = cardJson(room, 's1')
+    c.doc.transact(() => c.shapes.delete('s1')) // 図形ごと消した(作成の取り消しなど)
+    c.addCard('s1', before) // やり直しで同じ id のまま戻る
+    assert.equal(room.getCard('s1')!.sendHeld, false)
+    await h.settle(room)
+    assert.equal(h.gembase.calls.length, 2)
+    assert.equal(h.gembase.calls[1]!.clientKey, h.gembase.calls[0]!.clientKey)
+    assert.equal(room.getCard('s1')!.gembaseId, '1')
+    assert.equal(room.getCard('s1')!.no, 'R-0001')
+    assert.equal(h.gembase.stored.size, 1)
+
+    // 紐付く前に消した(止めていた)カードは、戻しても止まったまま
+    c.addCard('s2', VALID)
+    const held = cardJson(room, 's2')
+    c.doc.transact(() => c.shapes.delete('s2'))
+    c.addCard('s2', held)
+    await h.settle(room)
+    assert.equal(room.getCard('s2')!.sendHeld, true)
+    assert.equal(h.gembase.calls.length, 2)
+  })
+})
+
+test('止めていないカード・受付に紐付いたカードは releaseHold できない(「gembase へ送る」で止めの外れたカードは無い)', async () => {
+  await withHarness(async (h) => {
+    const room = await h.newRoom()
+    const c = new Client(room, user('試験者', 'sid-1'))
+    await linkedCard(h, c, 's1')
+    assert.equal(c.send('s1'), false)
+    const form = await h.rm.createRequest(room.id, user('試験者', 'sid-1'), VALID, [])
+    assert.equal(form!.sendHeld, false) // 依頼フォームのカードは止めない
+    assert.equal(c.send(form!.id), false)
   })
 })

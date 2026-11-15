@@ -151,7 +151,7 @@ export interface FrameShape extends ShapeBase {
 }
 export interface RequestCardShape extends ShapeBase {
   type: 'request-card'
-  /** 受付番号(gembase が採番。例 R-0007)。人が参照する主キー。古いカードの QC-YYYY-NNNN はそのまま残る */
+  /** 受付番号(gembase が採番。例 20261116-001)。人が参照する主キー。古いカードの QC-YYYY-NNNN はそのまま残る */
   no: string
   title: string
   /** 依頼部門(gembase の requester_dept) */
@@ -202,6 +202,12 @@ export interface RequestCardShape extends ShapeBase {
   syncState: SyncState
   /** 同期に失敗した理由(画面に出す文) */
   syncError: string
+  /** 受付が仕分けられた日時(gembase の受付の値の写し)。仕分け前は空。空でなければ両方向の欄はボードでは直せない(朝の画面で直す) */
+  sortedAt: string
+  /** 表示が 完了・取消 になった時刻(ミリ秒)。そうでなければ 0。自動アーカイブはここから数える */
+  closedAt: number
+  /** ボードで作った(クライアントから現れた)カード。人が「gembase へ送る」を押すまで gembase へ送らない */
+  sendHeld: boolean
 }
 
 /**
@@ -219,9 +225,20 @@ export const PROTECTED_CARD_FIELDS = [
   'result',
   'resultNote',
   'judgedBy',
-  'judgedAt'
+  'judgedAt',
+  'sortedAt',
+  'closedAt',
+  'sendHeld'
 ] as const satisfies readonly (keyof RequestCardShape)[]
 export type ProtectedCardField = (typeof PROTECTED_CARD_FIELDS)[number]
+
+/** gembase の受付と写し合う欄(カードの欄名)。どの欄コードに写すかは server/src/gembase/mapping.ts だけが知る */
+export const TWO_WAY_CARD_FIELDS = ['priority', 'project', 'dept', 'requester', 'dueDate', 'partNo', 'inspMethod', 'weldNo', 'lot', 'qty', 'note'] as const satisfies readonly (keyof RequestCardShape)[]
+
+/** 仕分け済みの受付のカードで、ボードからは直せない欄か(両方向の欄。件名・担当・机の URL などボードだけの欄は直せる) */
+export function sortedLocked(card: Pick<RequestCardShape, 'sortedAt'>, key: string): boolean {
+  return card.sortedAt !== '' && (TWO_WAY_CARD_FIELDS as readonly string[]).includes(key)
+}
 
 export type Shape =
   | DrawShape
@@ -318,7 +335,10 @@ export function defaultsFor(type: ShapeType): ShapeDefaults {
         gembaseRevision: '',
         intakeState: '',
         syncState: '',
-        syncError: ''
+        syncError: '',
+        sortedAt: '',
+        closedAt: 0,
+        sendHeld: false
       }
   }
 }

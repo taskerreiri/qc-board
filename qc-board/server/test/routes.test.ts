@@ -88,7 +88,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth } = {}): Promise<Fixture
     gembase,
     auth,
     config: { intakeToken: TOKEN, requestToken: REQUEST_TOKEN, publicUrl: PUBLIC_URL, retrySec: 30 },
-    secret: SECRET,
+    clientKey: SECRET,
     now: clock.now,
     setTimer: clock.setTimer
   })
@@ -732,5 +732,101 @@ test('外した道: kintone 送信・通知は 404(ログイン済みでも)。�
     assert.equal((await f.post('/api/admin/archive', f.member, { days: 1 })).status, 403)
     assert.equal((await f.post('/api/admin/archive', f.admin, { days: 1 })).status, 200)
     assert.equal((await f.post('/api/admin/backup', f.admin, {})).status, 400) // QC_BACKUP_DIR が無い(runBackup が null)
+  })
+})
+
+// ---- 「gembase へ送る」(ボードで作ったカード) -----------------------------------------
+const sendPath = (f: Fixture, shapeId: string): string => `${cardPath(f, shapeId)}/send`
+const VALID_CARD = { project: '試験工事', requester: '試験者', dueDate: '2026-12-01', partNo: 'Z9-M0001', inspMethod: '外観' }
+
+test('gembase へ送る: ボードで作ったカードは止まり、押すと(サーバーで中身を確かめ直して)押した人の bearer で 1 回だけ作る', async () => {
+  await withFixture(async (f) => {
+    const c = new Client(f.room, user('member1', f.sidOf(f.member)))
+    c.addCard('s_canvas1', { project: '試験工事' })
+    await f.sync.kick(f.room.id)
+    assert.equal(f.room.getCard('s_canvas1')!.sendHeld, true)
+    assert.equal(f.room.getCard('s_canvas1')!.syncState, '下書き')
+    assert.equal(f.gembase.calls.length, 0)
+
+    // 足りない欄があれば 400(errors)。止めたまま、gembase には送らない
+    const missing = await f.post(sendPath(f, 's_canvas1'), f.member, {})
+    assert.equal(missing.status, 400, missing.text)
+    assert.ok((missing.json() as { errors: string[] }).errors.some((e) => /品番/.test(e)))
+    assert.equal(f.room.getCard('s_canvas1')!.sendHeld, true)
+
+    // 未ログイン 401・Origin 違い 403(何も変えない)
+    c.set('s_canvas1', VALID_CARD)
+    assert.equal((await f.post(sendPath(f, 's_canvas1'), undefined, {})).status, 401)
+    assert.equal((await f.post(sendPath(f, 's_canvas1'), f.member, {}, { origin: 'http://evil.test' })).status, 403)
+    await f.sync.kick(f.room.id)
+    assert.equal(f.gembase.calls.length, 0)
+    assert.equal(f.room.getCard('s_canvas1')!.sendHeld, true)
+
+    const ok = await f.post(sendPath(f, 's_canvas1'), f.member, {})
+    assert.equal(ok.status, 200, ok.text)
+    await f.sync.kick(f.room.id)
+    assert.equal(f.gembase.calls.length, 1)
+    assert.ok('bearer' in f.gembase.calls[0]!.cred, '押した人の bearer で作っていない')
+    const card = f.room.getCard('s_canvas1')!
+    assert.equal(card.sendHeld, false)
+    assert.equal(card.no, 'R-0001')
+    assert.equal(card.syncState, '')
+
+    // 紐付いたあとに押しても 409。もう一度は作らない(止めを外す道で何かを送り直さない)
+    const again = await f.post(sendPath(f, 's_canvas1'), f.member, {})
+    assert.equal(again.status, 409)
+    await f.sync.kick(f.room.id)
+    assert.equal(f.gembase.calls.length, 1)
+  })
+})
+
+test('gembase へ送る: 受付に紐付いたカード・止めていないフォームのカード・ボードから外したカード・古い番号・無いカードには使えない', async () => {
+  await withFixture(async (f) => {
+    const linked = await createLinked(f)
+    const calls = f.gembase.calls.length
+    assert.equal((await f.post(sendPath(f, linked), f.member, {})).status, 409)
+    // 紐付いたカードの守る欄をクライアントが偽っても、止めは戻らず送れない
+    const c = new Client(f.room, user('member1', f.sidOf(f.member)))
+    c.set(linked, { sendHeld: true, gembaseId: '' })
+    assert.equal(f.room.getCard(linked)!.gembaseId, '1')
+    assert.equal(f.room.getCard(linked)!.sendHeld, false)
+    assert.equal((await f.post(sendPath(f, linked), f.member, {})).status, 409)
+    // 止めの印が残ったまま受付に紐付いたカード(サーバーの書込で紐付いた)も 409。止めを外さない(紐付いたカードには使えない)
+    c.addCard('s_heldlinked', VALID_CARD)
+    f.room.setServerFields('s_heldlinked', { gembaseId: '77', gembaseRevision: '1', syncState: '' })
+    assert.equal(f.room.getCard('s_heldlinked')!.sendHeld, true)
+    const linkedHeld = await f.post(sendPath(f, 's_heldlinked'), f.member, {})
+    assert.equal(linkedHeld.status, 409)
+    assert.equal((linkedHeld.json() as { error: string }).error, 'このカードは gembase に送ってあります')
+    assert.equal(f.room.getCard('s_heldlinked')!.sendHeld, true)
+
+    // フォームで作った(止めていない)カード
+    f.gembase.script = () => new GembaseError('unavailable', 503, 'HTTP_503', 'down')
+    const form = await f.post(formPath(f), f.member, FORM)
+    const formId = (form.json() as { id: string }).id
+    assert.equal(f.room.getCard(formId)!.sendHeld, false)
+    assert.equal((await f.post(sendPath(f, formId), f.member, {})).status, 409)
+    f.gembase.script = () => 'ok'
+
+    c.addCard('s_arch', { ...VALID_CARD, archived: true })
+    assert.equal((await f.post(sendPath(f, 's_arch'), f.member, {})).status, 409)
+    assert.equal(f.room.getCard('s_arch')!.sendHeld, true)
+    assert.equal((await f.post(sendPath(f, 's_nothing'), f.member, {})).status, 404)
+    await f.sync.kick(f.room.id)
+    assert.equal(f.gembase.calls.length, calls + 1, 'フォームのカードの 1 回のほかに作った')
+  })
+})
+
+test('取消の操作: 更新待ちで読み戻しが飛ばされるカードでも、取消にした時刻を closedAt に写す', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const member = new Client(f.room, user('member1', f.sidOf(f.member)))
+    member.set(id, { note: '送る前の直し' })
+    assert.equal(f.room.getCard(id)!.syncState, '更新待ち')
+    const before = Date.now()
+    const r = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '取り下げ' })
+    assert.equal(r.status, 200, r.text)
+    assert.equal(f.room.getCard(id)!.status, '取消')
+    assert.ok(f.room.getCard(id)!.closedAt >= before)
   })
 })

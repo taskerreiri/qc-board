@@ -1,6 +1,6 @@
 import type { JSX } from 'react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CLOSED_STATUSES, PRIORITIES, todayString, toCsv, toRequestRecord, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
+import { CLOSED_STATUSES, PRIORITIES, sortedLocked, todayString, toCsv, toRequestRecord, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
 import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { syncBadge, type BadgeTone } from '../cardView'
@@ -125,7 +125,7 @@ export function RequestSheet({
     e.preventDefault()
     const { patches, skipped } = pastePatches(grid, start, rect, rows.map((r) => r.card), visible)
     if (patches.length) editor.updateShapes(patches)
-    setPasteMsg(skipped > 0 ? `貼り付け: ${skipped} 件を飛ばしました(受付番号・状態・同期は読むだけの欄です。受け付けない値も含みます)` : '')
+    setPasteMsg(skipped > 0 ? `貼り付け: ${skipped} 件を飛ばしました(受付番号・状態・同期は読むだけの欄です。仕分け済みの受付の欄と、受け付けない値も含みます)` : '')
   }
 
   // ---- キーボード移動: ↑↓ Enter で同じ列の隣の行へ、Esc でフォーカスを外す ----------
@@ -451,7 +451,7 @@ export function RequestSheet({
                       <Cell
                         column={c}
                         {...cellDisplay(c, card, rec)}
-                        readonly={readonly}
+                        readonly={readonly || sortedLocked(card, c.key)}
                         onChange={(v) => updateCard(editor, card.id, { [c.key]: v } as Partial<RequestCardShape>)}
                       />
                     </td>

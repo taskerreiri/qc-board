@@ -420,6 +420,7 @@ test('作成が飛んでいる間に直したら、作成が返ったあとに(�
     const a = new Client(room, user('試験者A', 'sid-a'))
     const b = new Client(room, user('試験者B', 'sid-b'))
     a.addCard('s1', VALID)
+    a.send('s1')
     await tick()
     assert.equal(h.gembase.calls.length, 1) // create が飛んでいる
     b.set('s1', { note: '作成中に直した' })
@@ -451,6 +452,7 @@ test('作成が飛んでいる間に直さなければ、作成のあと update 
     const room = await h.newRoom()
     const a = new Client(room, user('試験者A', 'sid-a'))
     a.addCard('s1', VALID)
+    a.send('s1')
     await tick()
     a.set('s1', { x: 300, title: '動かしただけ' })
     release()
@@ -720,8 +722,8 @@ test('ボードから外す(archived)と board_url を空に(ボード用トー�
 test('自動アーカイブ(サーバー起点)で外れたカードを、そのあと関係ない欄で直しても board_url は書かない', async () => {
   await withHarness(async (h) => {
     const { room, a } = await setup(h)
-    room.setServerFields('s1', { status: '完了' })
-    assert.equal(room.autoArchive(1), 1) // updatedAt が古い 完了 のカード
+    room.setServerFields('s1', { status: '完了', closedAt: h.clock.now() })
+    assert.equal(room.autoArchive(1, h.clock.now() + 2 * 86400_000), 1) // 2 日前に 完了 になったカード
     assert.equal(room.getCard('s1')!.archived, true)
     a.set('s1', { note: '関係ない直し' })
     await h.settle(room)
@@ -1005,6 +1007,7 @@ test('作成が飛んでいる間にボードから外されたカードは、�
     const room = await h.newRoom()
     const a = new Client(room, user('試験者A', 'sid-a'))
     a.addCard('s1', VALID)
+    a.send('s1')
     await tick()
     a.set('s1', { archived: true })
     release()
@@ -1021,6 +1024,7 @@ test('既存の受付(existing: true)に紐付いたカードも、読み戻し�
     h.gembase.add(clientKeyFor(SECRET, room.id, 's1'), { id: '77', revision: '5', receiptNo: 'R-0042' }, { project: { value: '既存の工事' } })
     const a = new Client(room, user('試験者A', 'sid-a'))
     a.addCard('s1', VALID)
+    a.send('s1')
     await h.settle(room)
     assert.equal(room.getCard('s1')!.gembaseId, '77')
     assert.equal(room.getCard('s1')!.project, '試験工事') // 作った直後は、カードに入れた値のまま
@@ -1065,5 +1069,129 @@ test('2 つの人の別々のカードの変更は、それぞれ自分の beare
     assert.deepEqual(bySid.get('2')!.cred, { bearer: 'bearer-of-b' }) // s2 は B が作った(= 最後に書いた)
     assert.equal(bySid.get('2')!.record['note']!.value, 'B のカード')
     assert.equal(room.getCard('s2')!.syncState, '')
+  })
+})
+
+// ---- 仕分け済みの受付(F4)・完了・取消の時刻(F5) ---------------------------------------
+const MSG_SORTED = '仕分け後は朝の画面で直してください'
+
+test('仕分け済みの受付: 読み戻しが sorted_at をカードの sortedAt に写す。両方向の欄の直しは送らず gembase の値に戻し「仕分け後は朝の画面で直してください」', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h, { lot: 'L1' })
+    h.gembase.change('1', { sorted_at: '2026-11-16T09:00:00+09:00' })
+    await h.pull(room)
+    assert.equal(room.getCard('s1')!.sortedAt, '2026-11-16T09:00:00+09:00')
+    // 読み戻しの書込(sortedAt)は送信の契機にならない
+    await h.clock.advance(10_000)
+    assert.equal(h.gembase.updates.length, 0)
+
+    // クライアントは守る欄の sortedAt を消せない(サーバーが戻す)
+    a.set('s1', { sortedAt: '' })
+    assert.equal(room.getCard('s1')!.sortedAt, '2026-11-16T09:00:00+09:00')
+
+    a.set('s1', { lot: 'L-EDITED', note: '仕分け後に直した' })
+    assert.equal(room.getCard('s1')!.syncState, '更新待ち')
+    await h.clock.advance(2000)
+    await h.settle(room)
+    assert.equal(h.gembase.updates.length, 0, '仕分け済みの受付に直しを送った')
+    const card = room.getCard('s1')!
+    assert.equal(card.lot, 'L1')
+    assert.equal(card.note, '')
+    assert.equal(card.syncState, '')
+    assert.equal(card.syncError, MSG_SORTED)
+
+    // ボードだけの欄(件名・担当・机の URL)は、仕分け後も直せる(送らない)
+    a.set('s1', { title: '件名を直した', assignee: '担当A' })
+    await h.clock.advance(5000)
+    assert.equal(room.getCard('s1')!.title, '件名を直した')
+    assert.equal(room.getCard('s1')!.assignee, '担当A')
+    assert.equal(h.gembase.updates.length, 0)
+
+    // 朝の画面の差戻しで sorted_at が空に戻れば、また直せる
+    h.gembase.change('1', { sorted_at: '' })
+    await h.pull(room)
+    assert.equal(room.getCard('s1')!.sortedAt, '')
+    a.set('s1', { lot: 'L2' })
+    await h.clock.advance(2000)
+    assert.equal(h.gembase.updates.length, 1)
+    assert.equal(h.gembase.byId('1').record['items']!.value instanceof Array, true)
+    assert.equal(room.getCard('s1')!.syncState, '')
+  })
+})
+
+test('仕分け済みの受付: 読めないときは比べる元の値に戻す(直しは送らない)', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h, { lot: 'L1' })
+    h.gembase.change('1', { sorted_at: '2026-11-16T09:00:00+09:00' })
+    await h.pull(room)
+    h.gembase.queryScript = () => new GembaseError('unavailable', 503, 'HTTP_503', 'down')
+    a.set('s1', { lot: 'L-EDITED' })
+    await h.clock.advance(2000)
+    await h.settle(room)
+    assert.equal(h.gembase.updates.length, 0)
+    assert.equal(room.getCard('s1')!.lot, 'L1')
+    assert.equal(room.getCard('s1')!.syncError, MSG_SORTED)
+  })
+})
+
+test('closedAt: 読み戻しで 完了・取消 になった時刻を書き、読み直しても変えない。完了・取消 でなくなれば 0 に戻す', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    assert.equal(room.getCard('s1')!.closedAt, 0)
+    h.gembase.requests = [{ intakeId: '1', status: '実施中' }]
+    await h.pull(room)
+    assert.equal(room.getCard('s1')!.closedAt, 0)
+
+    h.gembase.requests = [{ intakeId: '1', status: '完了' }]
+    await h.clock.advance(1000)
+    const doneAt = h.clock.now()
+    await h.pull(room)
+    assert.equal(room.getCard('s1')!.status, '完了')
+    assert.equal(room.getCard('s1')!.closedAt, doneAt)
+
+    h.clock.t += 5 * 86400_000 // 時計だけ進める(定期の巡回を何万回も回さない)
+    await h.pull(room)
+    assert.equal(room.getCard('s1')!.closedAt, doneAt, '読み直しで数え始めが動いた')
+    // クライアントは closedAt を書けない
+    a.set('s1', { closedAt: 1 })
+    assert.equal(room.getCard('s1')!.closedAt, doneAt)
+
+    // 依頼が戻って 実施中 になったら 0
+    h.gembase.requests = [{ intakeId: '1', status: '実施中' }]
+    await h.pull(room)
+    assert.equal(room.getCard('s1')!.closedAt, 0)
+    // 受付の取消も 完了・取消 として数える
+    h.gembase.byId('1').intakeState = '取消'
+    await h.pull(room)
+    assert.equal(room.getCard('s1')!.status, '取消')
+    assert.equal(room.getCard('s1')!.closedAt, h.clock.now())
+    // 読み戻しの書込は送信の契機にならない
+    await h.clock.advance(10_000)
+    assert.equal(h.gembase.updates.length, 0)
+  })
+})
+
+test('自動アーカイブは closedAt から数える: 作ってから日が経っていても、完了したばかりのカードは外さない。closedAt が 0 のカードも外さない', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    await linkedCard(h, a, 's2')
+    // どちらのカードも、作った(updatedAt)のはずっと前
+    const day = 86400_000
+    h.gembase.requests = [
+      { intakeId: '1', status: '完了' },
+      { intakeId: '2', status: '完了' }
+    ]
+    h.clock.t += 30 * day // 時計だけ進める
+    await h.pull(room)
+    const closedAt = h.clock.now()
+    assert.equal(room.getCard('s1')!.closedAt, closedAt)
+    // 完了 の 1 時間後: 14 日の自動アーカイブでは外さない(updatedAt から数えると外れていた)
+    assert.equal(room.autoArchive(14, closedAt + 3600_000), 0)
+    assert.equal(room.getCard('s1')!.archived, false)
+    // 完了 から 14 日を過ぎたら外す
+    room.setServerFields('s2', { closedAt: 0 }) // 数え始めの分からないカード(古い保存データ)
+    assert.equal(room.autoArchive(14, closedAt + 15 * day), 1)
+    assert.equal(room.getCard('s1')!.archived, true)
+    assert.equal(room.getCard('s2')!.archived, false)
   })
 })

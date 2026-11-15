@@ -15,8 +15,21 @@ import {
   twoWayOf,
   type GembaseRecord
 } from './mapping'
-import type { RequestCardShape } from '../../../shared/shapes'
+import { CLOSED_STATUSES, type RequestCardShape } from '../../../shared/shapes'
+import type { DisplayState } from '../../../shared/vocab'
 import { MSG_NOT_FOUND, errName, type SyncContext } from './sync-context'
+
+/**
+ * 表示が 完了・取消 になった時刻(自動アーカイブの数え始め)の書込。新しい表示 status が 完了・取消 で、まだ 0 なら now を、
+ * 完了・取消 でなくなったら 0 を書く。status が分からない(undefined)・変わらなくてよいときは何も書かない
+ */
+export function closedAtPatch(card: Pick<RequestCardShape, 'closedAt'>, status: DisplayState | undefined, now: number): Partial<RequestCardShape> {
+  if (status === undefined) return {}
+  const closed = CLOSED_STATUSES.includes(status)
+  if (closed && card.closedAt === 0) return { closedAt: now }
+  if (!closed && card.closedAt !== 0) return { closedAt: 0 }
+  return {}
+}
 
 /** 1 回の検索に入れる受付の数 */
 const PULL_CHUNK = 100
@@ -87,7 +100,7 @@ function writeIntake(ctx: SyncContext, room: Room, shapeId: string, card: Reques
   const patch = intakeToCardPatch(intake, requests ?? [])
   // 依頼を読めなかったときの状態は、受付だけで決まる 取消・差戻し のほかは変えない
   if (requests === null && patch.intakeState !== '取消' && patch.intakeState !== '差戻し') delete patch.status
-  room.setServerFields(shapeId, { ...patch, ...extra })
+  room.setServerFields(shapeId, { ...patch, ...closedAtPatch(card, patch.status, ctx.deps.now()), ...extra })
   const after = room.getCard(shapeId)
   if (after) st.base = twoWayOf(after)
   st.rows = itemRowsOf(intake)

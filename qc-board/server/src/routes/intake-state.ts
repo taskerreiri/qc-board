@@ -2,6 +2,7 @@ import express, { Router, type Request, type Response } from 'express'
 import type { Auth } from '../auth'
 import { GembaseError, type GembaseClient } from '../gembase/client'
 import { displayState, intakeIdOf, intakeRevisionOf, intakeStateOf, intakeStateUpdate, intakesByIdQuery, sortedAtOf } from '../gembase/mapping'
+import { closedAtPatch } from '../gembase/pull'
 import type { BoardSync } from '../gembase/sync'
 import { MSG_NOT_FOUND, describeErrors, errName, msgRefused } from '../gembase/sync-context'
 import type { RoomManager } from '../rooms'
@@ -128,7 +129,9 @@ export function intakeStateRoutes(auth: Auth, rooms: RoomManager, deps: IntakeSt
     // ここから先は gembase の更新が済んだあと。ここで例外が出ても、更新の失敗(500)とは返さない(受付は変わっている。カードは下の読み戻しが本当の値にする)
     try {
       // 版と、受付の状態の結果を先にカードへ写す(直しの待ちがあるカードは読み戻しが飛ばされるので、版が古いまま次の送信が衝突しないように)。読み戻しが本当の値で上書きする
-      room.setServerFields(shapeId, { gembaseRevision: done.revision, intakeState: to, status: displayState(to, []) }, user.name)
+      const status = displayState(to, [])
+      const current = room.getCard(shapeId) ?? card
+      room.setServerFields(shapeId, { gembaseRevision: done.revision, intakeState: to, status, ...closedAtPatch(current, status, Date.now()) }, user.name)
       console.log(`[intake-state] ${shapeId} ${fromState} -> ${to} by ${user.name}`)
     } catch (e) {
       console.error(`[intake-state] 受付は更新済み。カードへの写しに失敗しました(${errName(e)})。読み戻しで合わせます`)

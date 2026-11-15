@@ -2,17 +2,21 @@
  * ボードのカードから gembase の受付(intake)を作る。
  *
  * 受付番号はボードで採番せず、gembase が付けた receipt_no をカードに写す。送り直しても二重にならないよう、
- * clientKey はカード(部屋 id と図形 id)から決まる値で、サーバーを作り直しても同じ(clientKeyFor)。
+ * clientKey はカード(部屋 id と図形 id)と data/client-key の鍵から決まる値で、サーバーを作り直しても同じ(clientKeyFor)。
  * 送信待ちの印はカードの syncState に残るので、落ちたあとの起動時にも同じ clientKey で送り直せる。
  *
  * 作る人の資格は、カードを最後に直した人のセッション。無い・使えない(401・403)ときは、この作成だけボード用トークンで送る
  * (変更の送信はしない)。
+ *
+ * ボードで作ったカード(sendHeld。キャンバス・「+ 依頼」・複製・貼り付け・雛形・取り消し)は、人が「gembase へ送る」を押すまで送らない
+ * (下書き のまま、足りない欄か押す案内を出す)。依頼フォームのカードは押さなくても送る。
  */
 import type { Room } from '../rooms'
 import type { RequestCardShape } from '../../../shared/shapes'
 import { GembaseError, type Credential } from './client'
 import { boardUrl, cardToIntake, changedFields, clientKeyFor, twoWayOf, validateCard } from './mapping'
 import { armDebounce } from './push'
+import { MSG_SEND_HELD } from '../rooms'
 import { MSG_TOKEN_UNUSABLE, describeErrors, errName, msgRefused, sigOf, type SyncContext } from './sync-context'
 
 /** 受付を作る対象か。gembaseId が空・ボードに出ている・古い QC- の番号でない(送れたカードは外れるので、巡回は終わる) */
@@ -74,9 +78,9 @@ async function processCard(ctx: SyncContext, room: Room, shapeId: string, force:
     return
   }
   const problems = validateCard(card)
-  if (problems.length > 0) {
+  if (problems.length > 0 || card.sendHeld) {
     ctx.resetCreate(key)
-    ctx.mark(room, shapeId, '下書き', problems.join('、'))
+    ctx.mark(room, shapeId, '下書き', problems.length > 0 ? problems.join('、') : MSG_SEND_HELD)
     return
   }
   const body = cardToIntake(card, { boardUrl: boardUrl(ctx.deps.config.publicUrl, room.id, shapeId) })
@@ -94,7 +98,7 @@ async function processCard(ctx: SyncContext, room: Room, shapeId: string, force:
   try {
     // ボード用トークンの失敗で エラー のまま再送するときは、送信待ち を書かない(状態が行き来して履歴が増える)
     if (!(card.syncState === 'エラー' && card.syncError === MSG_TOKEN_UNUSABLE)) ctx.mark(room, shapeId, '送信待ち', '')
-    const clientKey = clientKeyFor(ctx.deps.secret, room.id, shapeId)
+    const clientKey = clientKeyFor(ctx.deps.clientKey, room.id, shapeId)
     let who = await creatorCredential(ctx, room, shapeId)
     for (;;) {
       try {

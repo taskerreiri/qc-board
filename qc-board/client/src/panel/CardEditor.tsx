@@ -1,9 +1,9 @@
 import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
-import { PRIORITIES, type ImageShape, type Priority, type RequestCardShape } from '@shared/shapes'
+import { PRIORITIES, sortedLocked, type ImageShape, type Priority, type RequestCardShape } from '@shared/shapes'
 import { deskHref } from '@shared/links'
 import { INSP_METHODS, type IntakeAction } from '@shared/vocab'
-import { fetchHistory, setIntakeState, type HistoryEntry, type Role } from '../api'
+import { fetchHistory, sendCard, setIntakeState, type HistoryEntry, type Role } from '../api'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { intakeActions, recordHref, syncBadge, syncNote } from '../cardView'
 import { ErrorNote } from '../ErrorNote'
@@ -77,6 +77,24 @@ export function CardEditor({
     }
   }
 
+  // 「gembase へ送る」(ボードで作って止めているカード。member 以上)
+  const canSend = p.sendHeld && p.gembaseId === '' && !p.archived && !readonly && (role === 'member' || role === 'admin')
+  const [sending, setSending] = useState(false)
+  const [sendError, setSendError] = useState<unknown>(null)
+  const runSend = async () => {
+    setSending(true)
+    setSendError(null)
+    try {
+      await sendCard(roomId, card.id)
+    } catch (e) {
+      setSendError(e)
+    } finally {
+      setSending(false)
+    }
+  }
+  /** 仕分け済みの受付では、両方向の欄は読むだけ(朝の画面で直す)。ボードだけの欄は直せる */
+  const locked = (key: string): boolean => readonly || sortedLocked(p, key)
+
   const field = (label: string, key: TextKey, opts: { placeholder?: string; required?: boolean } = {}) => (
     <label className="field">
       <span>
@@ -86,7 +104,7 @@ export function CardEditor({
       <input
         value={String(p[key])}
         placeholder={opts.placeholder ?? ''}
-        disabled={readonly}
+        disabled={locked(key)}
         onChange={(e) => update({ [key]: e.target.value } as Partial<RequestCardShape>)}
         data-field={key}
       />
@@ -149,6 +167,21 @@ export function CardEditor({
             </a>
           )}
         </div>
+      )}
+      {canSend && (
+        <div className="intake-actions" data-testid="send-box">
+          <div className="intake-actions__row">
+            <button className="btn btn--primary" disabled={sending} onClick={() => void runSend()} data-testid="send-gembase">
+              {sending ? '送信中…' : 'gembase へ送る'}
+            </button>
+          </div>
+          <ErrorNote error={sendError} testId="send-error" />
+        </div>
+      )}
+      {p.sortedAt !== '' && (
+        <p className="hint" data-testid="sorted-note">
+          仕分け済みの受付です。工事名・品番などは朝の画面で直してください(件名・担当・机の URL はここで直せます)
+        </p>
       )}
       {!readonly && p.archived && (
         <button className="btn" onClick={() => update({ archived: false })}>
@@ -224,7 +257,7 @@ export function CardEditor({
         <span>
           検査方法<b className="req"> *</b>
         </span>
-        <select value={p.inspMethod} disabled={readonly} onChange={(e) => update({ inspMethod: e.target.value })} data-field="inspMethod">
+        <select value={p.inspMethod} disabled={locked('inspMethod')} onChange={(e) => update({ inspMethod: e.target.value })} data-field="inspMethod">
           <option value="">選択してください</option>
           {methodOptions.map((m) => (
             <option key={m} value={m}>
@@ -242,11 +275,11 @@ export function CardEditor({
         <span>
           希望納期<b className="req"> *</b>
         </span>
-        <input type="date" value={p.dueDate} disabled={readonly} onChange={(e) => update({ dueDate: e.target.value })} data-field="dueDate" />
+        <input type="date" value={p.dueDate} disabled={locked('dueDate')} onChange={(e) => update({ dueDate: e.target.value })} data-field="dueDate" />
       </label>
       <label className="field">
         <span>優先度</span>
-        <select value={p.priority} disabled={readonly} onChange={(e) => update({ priority: e.target.value as Priority })} data-field="priority">
+        <select value={p.priority} disabled={locked('priority')} onChange={(e) => update({ priority: e.target.value as Priority })} data-field="priority">
           {PRIORITIES.map((s) => (
             <option key={s}>{s}</option>
           ))}
@@ -254,7 +287,7 @@ export function CardEditor({
       </label>
       <label className="field">
         <span>備考・検査項目</span>
-        <textarea rows={3} value={p.note} disabled={readonly} onChange={(e) => update({ note: e.target.value })} data-field="note" />
+        <textarea rows={3} value={p.note} disabled={locked('note')} onChange={(e) => update({ note: e.target.value })} data-field="note" />
       </label>
 
       <div className="panel__head">
@@ -356,6 +389,9 @@ const FIELD_LABEL: Record<string, string> = {
   archived: 'アーカイブ',
   linkedShapeIds: '関連図面',
   no: '受付番号',
+  sendHeld: '送らずに止める',
+  sortedAt: '仕分け',
+  closedAt: '完了・取消の時刻',
   x: '位置',
   y: '位置',
   w: '大きさ',

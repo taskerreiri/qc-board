@@ -27,6 +27,11 @@ export interface RoomRouteDeps {
   clock?: WaitClock
 }
 
+export const MSG_SEND_LINKED = 'このカードは gembase に送ってあります'
+export const MSG_SEND_LEGACY = '古い番号のカードは gembase へ送りません'
+export const MSG_SEND_ARCHIVED = 'ボードから外したカードは送れません。先にボードに戻してください'
+export const MSG_SEND_NOT_HELD = 'このカードは止めていません(送信は自動で進みます)'
+
 /** フォームの応答が、gembase の番号を待つ長さ(ミリ秒) */
 export const NUMBER_WAIT_MS = 10_000
 const NUMBER_POLL_MS = 200
@@ -135,6 +140,44 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     void deps.sync.kick(roomId)
     const done = await waitForNumber(room, card.id, clock)
     res.status(201).json({ id: card.id, ...done })
+  })
+
+  // 「gembase へ送る」: ボードで作って止めていたカードを送る(member 以上。Origin の検査は originGuard が全部の書込に掛ける)。
+  // サーバーでも中身を確かめ直す。受付に紐付いたカード・古い番号・ボードから外したカード・止めていないカードには使えない
+  r.post('/api/rooms/:id/cards/:shapeId/send', auth.require('member'), async (req: Request, res: Response) => {
+    const roomId = String(req.params['id'])
+    const shapeId = String(req.params['shapeId'])
+    const room = await rooms.get(roomId)
+    const card = room?.getCard(shapeId)
+    if (!room || !card) {
+      res.status(404).json({ error: 'not found' })
+      return
+    }
+    if (card.gembaseId !== '') {
+      res.status(409).json({ error: MSG_SEND_LINKED })
+      return
+    }
+    if (card.syncState === '旧番号') {
+      res.status(409).json({ error: MSG_SEND_LEGACY })
+      return
+    }
+    if (card.archived) {
+      res.status(409).json({ error: MSG_SEND_ARCHIVED })
+      return
+    }
+    if (!card.sendHeld) {
+      res.status(409).json({ error: MSG_SEND_NOT_HELD })
+      return
+    }
+    const errors = validateCard(card)
+    if (errors.length > 0) {
+      res.status(400).json({ errors })
+      return
+    }
+    room.releaseHold(shapeId, req.user!)
+    console.log(`[request] ${shapeId} on ${roomId} sent by ${req.user!.name}`)
+    void deps.sync.kick(roomId)
+    res.json(cardView(room.getCard(shapeId) ?? card))
   })
 
   r.get('/api/rooms/:id/history', auth.require('viewer'), async (req, res) => {

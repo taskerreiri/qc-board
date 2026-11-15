@@ -66,6 +66,10 @@ const PROTECTED_DEFAULTS: ProtectedValues = (() => {
   const d = defaultsFor('request-card') as RequestCardShape
   return Object.fromEntries(PROTECTED_CARD_FIELDS.map((k) => [k, d[k]])) as ProtectedValues
 })()
+/** ボードで作った(クライアントから現れた)カードの案内。「gembase へ送る」を押すまで送らない */
+export const MSG_SEND_HELD = 'ボードで作ったカードです。内容を確かめて『gembase へ送る』を押してください'
+/** クライアントから現れたカードの守る欄: 既定値に、送らずに止める印(sendHeld)と 下書き・案内を重ねた物 */
+const HELD_DEFAULTS: ProtectedValues = { ...PROTECTED_DEFAULTS, sendHeld: true, syncState: '下書き', syncError: MSG_SEND_HELD }
 /** 影の索引の 1 件: 守る欄の最後のサーバー値と、そのカードを最後に書いたクライアントのセッション */
 interface Shadow {
   values: ProtectedValues
@@ -94,6 +98,11 @@ export class Room {
   private readonly shadow = new Map<string, Shadow>()
   /** 今の更新のまとまりでクライアントが触ったカード(shapeId → 触った人)。まとまりが終わったときに onClientUpdate へ渡す */
   private touched = new Map<string, SessionUser>()
+  /**
+   * クライアントが消した(図形ごと消した・依頼カードでなくした)、受付に紐付いていたカードの id。
+   * 同じ id でまたクライアントから現れたとき(取り消し・やり直し)は止めずに送る(同じ clientKey なので gembase は同じ受付を返す)
+   */
+  private readonly relinkable = new Set<string>()
   /**
    * クライアント起点の更新で依頼カードが変わった(現れた)ときに呼ばれる。サーバー起点・load では呼ばない。
    * 守る欄の戻し・新しいカードの初期化が終わったあとの、落ち着いた状態で呼ばれる。shapeIds は依頼カードだけ
@@ -237,6 +246,18 @@ export class Room {
     return this.shadow.get(shapeId)?.sid || undefined
   }
 
+  /**
+   * 「gembase へ送る」: 止めていたカード(sendHeld)を送れるようにする。押した人が作った人になる(その人のセッションで送る)。
+   * 止めていないカード・依頼カードでないときは false。中身の検査は呼び手(routes/rooms.ts)がする
+   */
+  releaseHold(shapeId: string, user: SessionUser): boolean {
+    const m = this.shapes.get(shapeId)
+    if (!isRequestCard(m) || m.get('sendHeld') !== true || m.get('gembaseId')) return false
+    this.setServerFields(shapeId, { sendHeld: false, syncState: '送信待ち', syncError: '' }, user.name)
+    this.noteWriter(shapeId, user.sid)
+    return true
+  }
+
   /** サーバーがカードを作ったとき、作った人のセッションを覚える(依頼フォーム) */
   noteWriter(shapeId: string, sid: string): void {
     const s = this.shadow.get(shapeId)
@@ -274,14 +295,17 @@ export class Room {
   private trustServerChanges(ids: Iterable<string>): void {
     for (const id of ids) {
       const m = this.shapes.get(id)
-      if (isRequestCard(m)) this.shadow.set(id, { values: readProtected(m), sid: this.shadow.get(id)?.sid ?? '' })
-      else this.shadow.delete(id)
+      if (isRequestCard(m)) {
+        this.shadow.set(id, { values: readProtected(m), sid: this.shadow.get(id)?.sid ?? '' })
+        this.relinkable.delete(id)
+      } else this.shadow.delete(id)
     }
   }
 
   /**
    * クライアント起点の変更の検査。
-   * 影の索引に無い依頼カード(新しく現れた: 作成・複製・貼り付け・雛形・CSV・番号付きのままの持ち込み)は、守る欄を既定値にする。
+   * 影の索引に無い依頼カード(新しく現れた: 作成・複製・貼り付け・雛形・CSV・番号付きのままの持ち込み)は、守る欄を既定値にし、
+   * 送らずに止める(sendHeld・下書き。人が「gembase へ送る」を押すまで送らない)。
    * 影の索引にあるカードは、守る欄が最後のサーバー値と違えば戻す。戻しはサーバー起点の更新で行う
    */
   private guardClientChanges(ids: Iterable<string>, conn: Conn): void {
@@ -289,16 +313,18 @@ export class Room {
     for (const id of ids) {
       const m = this.shapes.get(id)
       if (!isRequestCard(m)) {
+        if (this.shadow.get(id)?.values.gembaseId) this.relinkable.add(id)
         this.shadow.delete(id)
         continue
       }
       this.touched.set(id, conn.user)
       const known = this.shadow.get(id)
-      const want = known ? known.values : PROTECTED_DEFAULTS
+      // 新しく現れたカードは送らずに止める。前に受付に紐付いていた同じ id(取り消しで戻った)だけは、今までどおり送って紐付け直す
+      const want = known ? known.values : this.relinkable.delete(id) ? PROTECTED_DEFAULTS : HELD_DEFAULTS
       const now = readProtected(m)
       const diff = PROTECTED_CARD_FIELDS.filter((k) => now[k] !== want[k]).map((k) => [k, want[k]] as [string, unknown])
       if (known) known.sid = conn.user.sid
-      else this.shadow.set(id, { values: { ...PROTECTED_DEFAULTS }, sid: conn.user.sid })
+      else this.shadow.set(id, { values: { ...want }, sid: conn.user.sid })
       if (diff.length > 0) fixes.push([m, diff])
     }
     if (fixes.length === 0) return
@@ -330,7 +356,7 @@ export class Room {
     }
   }
 
-  /** 1 つの受付を 2 枚のカードが指さないようにする。影の索引の並び(現れた順)で先のカードを残し、後のカードの守る欄を既定値に戻す */
+  /** 1 つの受付を 2 枚のカードが指さないようにする。影の索引の並び(現れた順)で先のカードを残し、後のカードの守る欄を既定値に戻して止める */
   private clearDuplicateLinks(): void {
     const owner = new Set<string>()
     const later: Y.Map<unknown>[] = []
@@ -343,7 +369,7 @@ export class Room {
     }
     if (later.length === 0) return
     this.doc.transact(() => {
-      for (const m of later) for (const k of PROTECTED_CARD_FIELDS) m.set(k, PROTECTED_DEFAULTS[k])
+      for (const m of later) for (const k of PROTECTED_CARD_FIELDS) m.set(k, HELD_DEFAULTS[k])
     }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
   }
 
@@ -389,14 +415,18 @@ export class Room {
     return out
   }
 
-  /** 完了・取消のまま days 日以上経ったカードをアーカイブする。返り値は件数 */
-  autoArchive(days: number): number {
-    const limit = Date.now() - days * 86400_000
+  /**
+   * 完了・取消になってから days 日以上経ったカードをアーカイブする。返り値は件数。
+   * 数え始めは closedAt(読み戻しが 完了・取消 を見た時刻)。closedAt が 0 のカード(古い保存データなど)は外さない
+   */
+  autoArchive(days: number, now = Date.now()): number {
+    const limit = now - days * 86400_000
     const targets: string[] = []
     this.shapes.forEach((m, id) => {
       if (m.get('type') !== 'request-card' || m.get('archived')) return
       if (!CLOSED_STATUSES.includes(m.get('status') as never)) return
-      if (Number(m.get('updatedAt') ?? 0) < limit) targets.push(id)
+      const closedAt = Number(m.get('closedAt') ?? 0)
+      if (closedAt > 0 && closedAt < limit) targets.push(id)
     })
     if (targets.length) {
       this.doc.transact(() => {

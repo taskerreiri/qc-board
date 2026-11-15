@@ -5,6 +5,7 @@
 // 時間: gembase からの読み戻しと送り直しは QC_GEMBASE_PULL_SEC / QC_GEMBASE_RETRY_SEC で 2 秒に縮める(変更の送信の 2 秒のまとめ待ちは固定)。
 // ポート: ボードの公開 URL(Origin の検査に使う)を決めるため、ボードは固定の 3123(使用中なら OS の空きポート)。作り物は OS の空きポート。
 import { spawn, spawnSync } from 'node:child_process'
+import { createHmac } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -255,6 +256,14 @@ try {
   await a.fill(field('dueDate'), dueC1)
   ok('A サイドバー編集 → B 同期(足りない物は 下書きのまま)', await waitFor(() => b.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.project === '試験工事' && s.dept === '部門A'))))
   await a.selectOption(field('inspMethod'), '外観') // 最後の必須項目
+  // ボードで作ったカードは、そろっても送らずに止まる(「gembase へ送る」を押すまで)
+  ok('そろってもボードで作ったカードは 下書き のまま止まり、「gembase へ送る」の案内が出る', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.syncState === '下書き' && k.sendHeld === true && /gembase へ送る/.test(k.syncError) }, c1)))
+  await a.waitForTimeout(2600)
+  ok('押すまでは gembase に受付ができない(送信の POST も出ない)', g.intakes().length === 0 && !g.calls.some((x) => x.method === 'POST'))
+  await b.evaluate((id) => window.__qcEditor.select(id), c1)
+  ok('B(依頼者)の画面にも「gembase へ送る」が出る(選んだとき)', await waitFor(async () => (await b.locator('[data-testid="send-gembase"]').count()) === 1))
+  await b.evaluate(() => window.__qcEditor.selectNone())
+  await a.click('[data-testid="send-gembase"]')
   const no1 = await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id)?.no || null, c1), 20000, '受付番号')
   const dayAfter = jstDay()
   ok(`gembase が受付番号を付ける: YYYYMMDD-NNN (${no1})`, NO_RE.test(no1) && [dayBefore, dayAfter].includes(no1.slice(0, 8)))
@@ -274,7 +283,8 @@ try {
       g.valueOf(in1, 'source') === 'board' &&
       g.valueOf(in1, 'intake_state') === '確定'
   )
-  ok('受付を作ったのは依頼者本人のアクセストークン(created_by=requester1。ボード用トークンではない)', g.valueOf(in1, 'created_by') === 'requester1' && lastCall((x) => x.method === 'POST')?.who === 'bearer:requester1')
+  ok('送ったあとは「gembase へ送る」が消える', await waitFor(async () => (await a.locator('[data-testid="send-gembase"]').count()) === 0))
+  ok('受付を作ったのは押した本人のアクセストークン(created_by=requester1。ボード用トークンではない)', g.valueOf(in1, 'created_by') === 'requester1' && lastCall((x) => x.method === 'POST')?.who === 'bearer:requester1')
   ok('受付の board_url はこのカードへのリンク(ボードの公開 URL + /b/<ボード>?card=<カード>)', g.valueOf(in1, 'board_url') === `${BASE}/b/${roomId}?card=${c1}`)
   ok(
     'カードは受付に紐付く(gembaseId=受付の $id、状態=受付・確定、同期済み)',
@@ -303,9 +313,10 @@ try {
   await a.click('.board')
   await a.keyboard.press('Control+z')
   ok('Ctrl+Z で自分の編集が戻る', await waitFor(() => a.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.lot !== 'L-EDITED'))))
+  ok('取り消した値(ロット=L1)が gembase の受付に届く(本人の PUT、版が進む)', await waitFor(() => itemValue(intakeOf(in1.id), 'lot') === 'L1' && intakeOf(in1.id).revision === '3'))
   await a.keyboard.press('Control+Shift+z')
   ok('Ctrl+Shift+Z でやり直し', await waitFor(() => a.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.lot === 'L-EDITED'))))
-  ok('やり直した値で、受付も落ち着く(ロット=L-EDITED、同期済み)', await waitFor(() => itemValue(intakeOf(in1.id), 'lot') === 'L-EDITED' && a.evaluate((id) => window.__qcEditor.getShape(id).syncState === '', c1)))
+  ok('やり直した値で、受付も落ち着く(ロット=L-EDITED が届き版が進む、同期済み)', await waitFor(async () => itemValue(intakeOf(in1.id), 'lot') === 'L-EDITED' && intakeOf(in1.id).revision === '4' && (await a.evaluate((id) => window.__qcEditor.getShape(id).syncState === '', c1))))
 
   // スナップ・矢印の吸着・描画中のリアルタイム表示
   {
@@ -989,6 +1000,9 @@ try {
       '再送は同じ clientKey で、1 回目は応答が切れ、2 回目は既にある受付(existing)が返った。作った人のトークンで',
       g.calls.filter((x) => x.method === 'POST' && x.dropped).length === 1 && g.calls.filter((x) => x.method === 'POST' && x.existing && x.id === in4.id).length === 1 && g.valueOf(in4, 'created_by') === 'requester2' && in4.clientKey.startsWith('board:')
     )
+    const keyText = readFileSync(join(dataDir, 'client-key'), 'utf8')
+    const hmacOf = (key) => 'board:' + createHmac('sha256', Buffer.from(key, 'utf8')).update(`${roomId}\n${c4}`).digest('hex').slice(0, 40)
+    ok('clientKey の鍵は data/client-key(Cookie の鍵 data/secret ではない)', in4.clientKey === hmacOf(keyText) && in4.clientKey !== hmacOf(readFileSync(join(dataDir, 'secret'), 'utf8').trim()))
     ok('カードにも番号が付き、同期済みになる', await waitFor(() => a.evaluate(([id, no]) => { const k = window.__qcEditor.getShape(id); return k.no === no && k.syncState === '' }, [c4, no4])))
     // B をボードに戻す
     await b.goto(`${BASE}/b/${roomId}`)
@@ -1172,9 +1186,46 @@ try {
     ok('requester は管理者 API(バックアップ・自動アーカイブ)を呼べない', (await api('/api/admin/backup', { method: 'POST', cookie: member })).status === 403 && (await api('/api/admin/archive', { method: 'POST', cookie: member, body: { days: 0 } })).status === 403)
     const r = await (await api('/api/admin/backup', { method: 'POST', cookie: admin })).json()
     ok(`バックアップ作成 ${r.dest}`, r.dest && existsSync(join(r.dest, 'rooms')) && readdirSync(join(r.dest, 'rooms')).some((f) => f.endsWith('.yjs')) && !existsSync(join(r.dest, 'secret')))
+    ok('バックアップに clientKey の鍵(client-key)が入り、data/ と同じ値', existsSync(join(r.dest, 'client-key')) && readFileSync(join(r.dest, 'client-key'), 'utf8') === readFileSync(join(dataDir, 'client-key'), 'utf8'))
     const ar = await (await api('/api/admin/archive', { method: 'POST', cookie: admin, body: { days: 0 } })).json() // 完了なのは Z9-F0002 だけ(ほかは 受付・保留)
     ok(`自動アーカイブ(0 日)で 完了 のカードだけがボードから外れる (${ar.archived} 件)`, ar.archived === 1)
     ok('自動アーカイブは全員に同期される', await waitFor(() => b.evaluate(([done, others]) => window.__qcEditor.getShape(done)?.archived === true && others.every((id) => window.__qcEditor.getShape(id)?.archived === false), [c4, [c1, c2, c3]])))
+  }
+
+  // 仕分け済みの受付(朝の画面が仕分けた): 両方向の欄は読むだけ。直しを送らず戻す。ボードだけの欄は直せる
+  {
+    g.changeIntake(in1.id, { sorted_at: '2026-11-16T09:00:00+09:00' })
+    ok('読み戻しで仕分けの印(sortedAt)がカードに来る', await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id).sortedAt !== '', c1), 20000, 'sortedAt'))
+    await a.evaluate((id) => window.__qcEditor.select(id), c1)
+    await a.waitForSelector('[data-testid="sorted-note"]')
+    ok(
+      '仕分け済みのカードの編集画面: 工事名・品番・検査方法・納期・備考は読むだけ、件名・担当・机の URL は直せる',
+      (await a.locator(field('project')).isDisabled()) && (await a.locator(field('partNo')).isDisabled()) && (await a.locator(field('inspMethod')).isDisabled()) && (await a.locator(field('dueDate')).isDisabled()) && (await a.locator(field('note')).isDisabled()) && (await a.locator(field('title')).isEnabled()) && (await a.locator(field('assignee')).isEnabled())
+    )
+    const sheetInputsOf = (no) => a.evaluate((n) => {
+      const row = [...document.querySelectorAll('[data-testid="sheet-row"]')].find((r) => r.querySelector('td[data-col="no"]')?.textContent?.trim() === n)
+      return row ? [...row.querySelectorAll('input[data-col], select[data-col]')].map((i) => i.dataset.col) : null
+    }, no)
+    ok('一覧でも仕分け済みのカードの工事名・品番は入力欄でなく、件名は入力欄', await waitFor(async () => { const cols = await sheetInputsOf(no1); return !!cols && !cols.includes('project') && !cols.includes('partNo') && cols.includes('title') }))
+    const putsBefore = g.calls.filter((x) => x.method === 'PUT' && x.id === in1.id).length
+    const lotBefore = await cardField(a, c1, 'lot')
+    await a.evaluate((id) => window.__qcEditor.updateShape(id, { lot: 'L-SORTED' }), c1) // 画面を通らない直し(古い画面など)
+    ok('仕分け済みの受付への直しは送らず、gembase の値に戻して「仕分け後は朝の画面で直してください」', await waitFor(() => a.evaluate(([id, lot]) => { const k = window.__qcEditor.getShape(id); return k.lot === lot && k.syncState === '' && k.syncError === '仕分け後は朝の画面で直してください' }, [c1, lotBefore])) && g.calls.filter((x) => x.method === 'PUT' && x.id === in1.id).length === putsBefore && itemValue(intakeOf(in1.id), 'lot') === lotBefore)
+    await a.fill(field('title'), '仕分け後の件名')
+    ok('ボードだけの欄(件名)は仕分け後も直せ、相手にも届く', await waitFor(() => b.evaluate((id) => window.__qcEditor.getShape(id)?.title === '仕分け後の件名', c1)))
+
+    // 受付に紐付いたカードを複製しても、押すまで gembase に受付を作らない
+    const intakesBefore = g.intakes().length
+    const dupId = await a.evaluate((id) => window.__qcEditor.duplicate([id])[0], c1)
+    ok('複製したカードは番号・受付・仕分けの印を持たず、下書き で止まる', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return !!k && k.no === '' && k.gembaseId === '' && k.sortedAt === '' && k.sendHeld === true && k.syncState === '下書き' }, dupId)))
+    await a.waitForTimeout(2600)
+    ok('複製しただけでは gembase に受付は増えない', g.intakes().length === intakesBefore)
+    await a.evaluate((id) => window.__qcEditor.deleteShapes([id]), dupId) // 依頼カードは消さずにボードから外す
+    ok('複製したカードを外しても、受付は増えない', await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id)?.archived === true, dupId)) && g.intakes().length === intakesBefore)
+
+    g.changeIntake(in1.id, { sorted_at: '' })
+    ok('仕分けが戻されれば(朝の画面の差戻し)、また直せる', await waitFor(async () => (await a.evaluate((id) => window.__qcEditor.getShape(id).sortedAt === '', c1)) && (await a.locator(field('project')).isEnabled()), 20000, 'sortedAt が空'))
+    await a.evaluate(() => window.__qcEditor.selectNone())
   }
 
   // PDF 図面: ページを画像にしてボードへ

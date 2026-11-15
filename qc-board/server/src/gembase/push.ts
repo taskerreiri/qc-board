@@ -7,6 +7,7 @@
  * 欄の変更はボード用トークンでは送らない(トークンは lock を通り抜ける)。
  * セッションが無ければ(null)変更を捨てて gembase の値に戻す。セッションはあるが今は資格が取れない(unavailable)なら、
  * 更新待ちのまま定期の巡回で送り直す。
+ * 仕分け済みの受付(最後に読んだ sortedAt が空でない)のカードの直しは送らず、gembase の値に戻す(朝の画面で直す)。
  */
 import type { Room } from '../rooms'
 import type { RequestCardShape } from '../../../shared/shapes'
@@ -21,6 +22,7 @@ import {
   MSG_CONFLICT,
   MSG_MULTI_ROW,
   MSG_NOT_FOUND,
+  MSG_SORTED,
   MSG_UNSENT,
   MSG_WAITING,
   describeErrors,
@@ -117,11 +119,16 @@ async function doPush(ctx: SyncContext, room: Room, shapeId: string, key: string
   const st = ctx.state(key)
   let card = room.getCard(shapeId)
   if (!linkedAndPending(card)) return
-  if (!force && (st.pushWait ?? 0) > ctx.deps.now()) return
   const waitAgain = (): void => {
     st.pushWait = ctx.deps.now() + ctx.retryMs
     markWaiting(ctx, room, shapeId)
   }
+  // 仕分け済みの受付は、ボードからは直さない(依頼に分かれたあとなので、受付だけ変えると依頼と食い違う)。直しは送らず戻す
+  if (card.sortedAt !== '') {
+    if (!(await revert(ctx, room, shapeId, MSG_SORTED))) waitAgain()
+    return
+  }
+  if (!force && (st.pushWait ?? 0) > ctx.deps.now()) return
 
   // 送る人: 変えた人のセッション。無ければ送らず、gembase の値に戻す(ボード用トークンで欄は送らない)。
   // セッションはあるが今は資格が取れないだけなら、直しは捨てず 更新待ち のまま待つ

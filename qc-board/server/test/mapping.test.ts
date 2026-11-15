@@ -17,11 +17,12 @@ import {
   itemRowsOf,
   requestIntakeIdOf,
   requestsByIntakeQuery,
+  TWO_WAY_FIELDS,
   twoWayOf,
   validateCard,
   type GembaseRecord
 } from '../src/gembase/mapping'
-import { defaultsFor, type RequestCardShape } from '../../shared/shapes'
+import { TWO_WAY_CARD_FIELDS, defaultsFor, type RequestCardShape } from '../../shared/shapes'
 
 /** 送ってよいカード(validateCard が空)を作る。値は作り物 */
 function card(over: Partial<RequestCardShape> = {}): RequestCardShape {
@@ -225,6 +226,7 @@ test('intakeToCardPatch: 欄・受付番号・状態・版を写す(1 行目だ�
     intakeState: '確定',
     status: '実施中',
     gembaseRevision: '5',
+    sortedAt: '',
     priority: '至急',
     project: '試験工事',
     dept: '試験部',
@@ -373,4 +375,14 @@ test('intakeIdOf / requestIntakeIdOf / boardUrlUpdate', () => {
   assert.equal(requestIntakeIdOf({}), '')
   assert.deepEqual(boardUrlUpdate(''), { board_url: { value: '' } })
   assert.deepEqual(boardUrlUpdate('http://127.0.0.1:1/b/x?card=y'), { board_url: { value: 'http://127.0.0.1:1/b/x?card=y' } })
+})
+
+test('intakeToCardPatch: 仕分けた日時(sorted_at)を sortedAt に写す(前後の空白は落とす)。仕分け前は空', () => {
+  assert.equal(intakeToCardPatch(intake({ sorted_at: v(' 2026-11-16T09:00:00+09:00 ') }), []).sortedAt, '2026-11-16T09:00:00+09:00')
+  assert.equal(intakeToCardPatch(intake({ sorted_at: v('') }), []).sortedAt, '')
+  assert.equal(intakeToCardPatch(intake(), []).sortedAt, '')
+})
+
+test('TWO_WAY_FIELDS は shared の TWO_WAY_CARD_FIELDS と同じ並び(画面の読むだけの判定と、送る欄の判定が食い違わない)', () => {
+  assert.equal(TWO_WAY_FIELDS, TWO_WAY_CARD_FIELDS)
 })

@@ -13,7 +13,7 @@ import type { SessionUser } from '../src/auth'
 import { GembaseError, type Credential, type GembaseClient } from '../src/gembase/client'
 import type { GembaseRecord } from '../src/gembase/mapping'
 import { createBoardSync, type BoardSync, type SetTimer } from '../src/gembase/sync'
-import { RoomManager, type Conn, type Room } from '../src/rooms'
+import { MSG_SEND_HELD, RoomManager, type Conn, type Room } from '../src/rooms'
 import { PROTECTED_CARD_FIELDS, defaultsFor } from '../../shared/shapes'
 
 export const TOKEN = 'tok_BOARD_SECRET_0123456789'
@@ -245,7 +245,7 @@ export class Harness {
         }
       },
       config: { intakeToken: TOKEN, requestToken: REQUEST_TOKEN, publicUrl: PUBLIC_URL, retrySec: 30 },
-      secret: SECRET,
+      clientKey: SECRET,
       now: this.clock.now,
       setTimer: this.clock.setTimer
     })
@@ -330,6 +330,10 @@ export class Client {
       this.shapes.set(id, m)
     })
   }
+  /** 「gembase へ送る」を押す(道 POST /api/rooms/:id/cards/:shapeId/send と同じく Room.releaseHold を呼ぶ)。止めていたカードなら true */
+  send(id: string): boolean {
+    return this.room.releaseHold(id, this.who)
+  }
   set(id: string, patch: Record<string, unknown>): void {
     this.doc.transact(() => {
       for (const [k, v] of Object.entries(patch)) this.shapes.get(id)!.set(k, v)
@@ -343,10 +347,13 @@ export class Client {
 export const protectedOf = (json: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(PROTECTED_CARD_FIELDS.map((k) => [k, json[k]]))
 export const cardJson = (room: Room, id: string): Record<string, unknown> => room.shapes.get(id)!.toJSON() as Record<string, unknown>
 export const DEFAULT_PROTECTED = protectedOf(defaultsFor('request-card') as unknown as Record<string, unknown>)
+/** クライアントから現れたカードの守る欄(既定値に、送らずに止める印・下書き・案内を重ねた物) */
+export const HELD_PROTECTED = { ...DEFAULT_PROTECTED, sendHeld: true, syncState: '下書き', syncError: MSG_SEND_HELD }
 
-/** 受付を gembase に作らせて、カードが番号付きになるまで進める */
+/** 受付を gembase に作らせて(カードを置いて「gembase へ送る」を押す)、カードが番号付きになるまで進める */
 export async function linkedCard(h: Harness, c: Client, id: string, over: Record<string, unknown> = {}): Promise<void> {
   c.addCard(id, { ...VALID, ...over })
+  assert.equal(c.send(id), true, `${id} が止まっていない`)
   await h.settle(c.room)
   assert.equal(c.room.getCard(id)!.syncState, '', `${id} が送れていない`)
 }

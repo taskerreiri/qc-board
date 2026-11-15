@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as shapesModule from '../../shared/shapes'
-import { CLOSED_STATUSES, REQUEST_RECORD_COLUMNS, defaultsFor, normalizeDate, normalizeShape, toCsv, toRequestRecord, type RequestCardShape } from '../../shared/shapes'
+import { CLOSED_STATUSES, PROTECTED_CARD_FIELDS, REQUEST_RECORD_COLUMNS, TWO_WAY_CARD_FIELDS, defaultsFor, sortedLocked, normalizeDate, normalizeShape, toCsv, toRequestRecord, type RequestCardShape } from '../../shared/shapes'
 import { DESK_URL_PREFIX, DISPLAY_STATES, INSP_METHODS, INTAKE_STATES, LEGACY_STATUS, SYNC_STATES } from '../../shared/vocab'
 
 function norm(raw: Record<string, unknown>): RequestCardShape {
@@ -194,4 +194,24 @@ test('normalizeDate: 2026/9/5・2026-09-05・9/5/2026 を YYYY-MM-DD にし、�
   assert.equal(normalizeDate('2026-09-05T10:00:00'), '2026-09-05')
   assert.equal(normalizeDate('あした'), '')
   assert.equal(normalizeDate(''), '')
+})
+
+test('defaultsFor・normalizeShape: 新しい守る欄 sortedAt は空、closedAt は 0、sendHeld は false(古い保存データにも補う)', () => {
+  const d = defaultsFor('request-card') as RequestCardShape
+  assert.equal(d.sortedAt, '')
+  assert.equal(d.closedAt, 0)
+  assert.equal(d.sendHeld, false)
+  const s = norm({ no: 'R-0007' })
+  assert.equal(s.sortedAt, '')
+  assert.equal(s.closedAt, 0)
+  assert.equal(s.sendHeld, false)
+  for (const k of ['sortedAt', 'closedAt', 'sendHeld']) assert.ok((PROTECTED_CARD_FIELDS as readonly string[]).includes(k), k)
+})
+
+test('sortedLocked: 仕分け済み(sortedAt が空でない)のカードの両方向の欄だけ。ボードだけの欄と、仕分け前のカードは直せる', () => {
+  for (const k of TWO_WAY_CARD_FIELDS) {
+    assert.equal(sortedLocked({ sortedAt: '2026-11-16T09:00:00+09:00' }, k), true, k)
+    assert.equal(sortedLocked({ sortedAt: '' }, k), false, k)
+  }
+  for (const k of ['title', 'assignee', 'deskUrl', 'linkedShapeIds', 'x']) assert.equal(sortedLocked({ sortedAt: '2026-11-16' }, k), false, k)
 })

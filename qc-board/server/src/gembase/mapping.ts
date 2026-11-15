@@ -3,7 +3,7 @@
  * カードの欄と受付の欄の対応は、このファイルだけが知る。
  */
 import { createHmac } from 'node:crypto'
-import { PRIORITIES, type RequestCardShape } from '../../../shared/shapes'
+import { PRIORITIES, TWO_WAY_CARD_FIELDS, type RequestCardShape } from '../../../shared/shapes'
 import { INSP_METHODS, INTAKE_STATES, type DisplayState, type IntakeAction, type IntakeState } from '../../../shared/vocab'
 
 /** gembase(kintone 互換)のレコード。欄コード → { value }。$id・$revision も同じ形で入る */
@@ -118,7 +118,7 @@ export function cardToIntakeUpdate(card: RequestCardShape): IntakeBody {
 }
 
 /** 両方向の欄(カード側の名前)。受付との差を見るのも、送る欄を選ぶのもこの並び */
-export const TWO_WAY_FIELDS = ['priority', 'project', 'dept', 'requester', 'dueDate', 'partNo', 'inspMethod', 'weldNo', 'lot', 'qty', 'note'] as const
+export const TWO_WAY_FIELDS = TWO_WAY_CARD_FIELDS
 export type TwoWayField = (typeof TWO_WAY_FIELDS)[number]
 /** 両方向の欄の値。送るときの形に揃えた文字列(前後の空白・不正な優先度を落とす)。差の有無はこの値で比べる */
 export type TwoWay = Record<TwoWayField, string>
@@ -245,7 +245,7 @@ export const requestIntakeIdOf = (request: GembaseRecord): string => str(request
 
 /**
  * 受付(と、その仕分け先の依頼)からカードへ読み戻す欄。
- * 明細は 1 行目だけを写す。依頼の状態は 'ステータス' 欄から読む
+ * 明細は 1 行目だけを写す。依頼の状態は 'ステータス' 欄から読む。仕分けた日時(sorted_at)も写す(空でなければボードでは両方向の欄を直さない)
  */
 export function intakeToCardPatch(intake: GembaseRecord, requests: GembaseRecord[]): Partial<RequestCardShape> {
   const get = (code: string): string => str(intake[code]?.value)
@@ -261,6 +261,7 @@ export function intakeToCardPatch(intake: GembaseRecord, requests: GembaseRecord
       requests.map((r) => str(r['ステータス']?.value))
     ),
     gembaseRevision: get('$revision'),
+    sortedAt: sortedAtOf(intake),
     project: get('project'),
     dept: get('requester_dept'),
     requester: get('requester_name'),

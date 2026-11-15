@@ -205,3 +205,23 @@ test('summaryStats: 平均リードタイムは完了だけを、依頼日から
 test('summaryStats: 完了が無ければ平均リードタイムは null', () => {
   assert.equal(summaryStats([card('s1')], '2026-02-01').avgLead, null)
 })
+
+// ---- 仕分け済みの受付(両方向の欄は読むだけ) -----------------------------------------
+test('pastePatches: 仕分け済みの受付のカードには、両方向の欄(工事名・品番など)を貼らずに飛ばす。ボードだけの欄(件名・担当)は貼れる', () => {
+  const rows = [card('s_sorted', { sortedAt: '2026-11-16T09:00:00+09:00' }), card('s_open')]
+  const r = pastePatches(
+    [
+      ['工事X', 'Z9-M0009', '件名X', '担当X'],
+      ['工事Y', 'Z9-M0010', '件名Y', '担当Y']
+    ],
+    { r: 0, c: 0 },
+    null,
+    rows,
+    cols('project', 'partNo', 'title', 'assignee')
+  )
+  assert.deepEqual(r.patches, [
+    { id: 's_sorted', patch: { title: '件名X', assignee: '担当X' } },
+    { id: 's_open', patch: { project: '工事Y', partNo: 'Z9-M0010', title: '件名Y', assignee: '担当Y' } }
+  ])
+  assert.equal(r.skipped, 2)
+})

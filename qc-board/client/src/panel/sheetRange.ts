@@ -1,4 +1,4 @@
-import { PRIORITIES, PROTECTED_CARD_FIELDS, normalizeDate, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
+import { PRIORITIES, PROTECTED_CARD_FIELDS, normalizeDate, sortedLocked, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
 import { INSP_METHODS } from '@shared/vocab'
 import { WRITABLE_KINDS, type Column } from './sheetColumns'
 
@@ -79,7 +79,7 @@ export function coerceCell(col: Column, raw: string): Partial<RequestCardShape> 
 
 export interface PasteResult {
   patches: Array<{ id: string; patch: Partial<RequestCardShape> }>
-  /** 書けないので飛ばしたセルの数(読むだけの列・守る欄・受け付けない値)。貼る範囲の外にはみ出した分は数えない */
+  /** 書けないので飛ばしたセルの数(読むだけの列・守る欄・受け付けない値・仕分け済みの受付の両方向の欄)。貼る範囲の外にはみ出した分は数えない */
   skipped: number
 }
 
@@ -97,7 +97,8 @@ export function pastePatches(grid: string[][], start: CellPos, rect: RangeRect |
     const card = rows[r]
     const col = cols[c]
     if (!card || !col) return
-    const patch = coerceCell(col, raw)
+    // 仕分け済みの受付の両方向の欄は、ボードでは直さない(朝の画面で直す)
+    const patch = sortedLocked(card, col.key) ? null : coerceCell(col, raw)
     if (!patch) {
       skipped++
       return
