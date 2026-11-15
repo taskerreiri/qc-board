@@ -15,7 +15,6 @@ import {
   type RequestCardShape
 } from '@shared/shapes'
 import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
-import { kintoneStatus, kintoneSync, type KintoneStatus } from '../api'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { addCardAtCenter, focusShape, updateCard, useCards, useSingleSelection } from './useCards'
 
@@ -24,10 +23,9 @@ import { Summary } from './Summary'
 import { Cell } from './SheetCell'
 import { isMulti, parseTsv, pastePatches, rectOf, toTsv, type CellPos, type CellRange } from './sheetRange'
 
-/** 下部ドロワー: 依頼カードのスプレッドシート(セル直接編集・キーボード移動・一括変更・並べ替え・絞り込み・集計・CSV・kintone 送信) */
+/** 下部ドロワー: 依頼カードのスプレッドシート(セル直接編集・キーボード移動・一括変更・並べ替え・絞り込み・集計・CSV) */
 export function RequestSheet({
   editor,
-  roomId,
   boardName,
   readonly
 }: {
@@ -54,16 +52,9 @@ export function RequestSheet({
   const [importMsg, setImportMsg] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
   const [checked, setChecked] = useState<Set<string>>(new Set())
-  const [kstatus, setKstatus] = useState<KintoneStatus | null>(null)
-  const [syncMsg, setSyncMsg] = useState('')
-  const [syncing, setSyncing] = useState(false)
   const tableRef = useRef<HTMLTableElement>(null)
   const [range, setRange] = useState<CellRange | null>(null)
   const today = todayString()
-
-  useEffect(() => {
-    kintoneStatus().then(setKstatus).catch(() => setKstatus({ mode: 'unconfigured' }))
-  }, [])
 
   const depts = useMemo(() => [...new Set(cards.map((c) => c.dept).filter(Boolean))].sort(), [cards])
 
@@ -106,19 +97,6 @@ export function RequestSheet({
     a.download = `検査依頼_${boardName}_${todayString()}.csv`
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
-
-  const doSync = async () => {
-    setSyncing(true)
-    setSyncMsg('')
-    try {
-      const r = await kintoneSync(roomId)
-      setSyncMsg(`kintone へ送信: 新規 ${r.created} 件 / 更新 ${r.updated} 件(全 ${r.total} 件)`)
-    } catch (e) {
-      setSyncMsg(`送信失敗: ${e instanceof Error ? e.message : String(e)}`)
-    } finally {
-      setSyncing(false)
-    }
   }
 
   // ---- セル範囲(Shift+クリック / Shift+矢印で広げ、Ctrl+C / Ctrl+V で表としてやり取り) ------
@@ -283,7 +261,6 @@ export function RequestSheet({
   const overdue = active.filter((c) => dueState(c, today) === 'overdue').length
   const archivable = active.filter((c) => CLOSED_STATUSES.includes(c.status))
   const archiveClosed = () => editor.updateShapes(archivable.map((c) => ({ id: c.id, patch: { archived: true } })))
-  const kintoneLabel = kstatus?.mode === 'mock' ? 'kintone へ送信(モック)' : kstatus?.mode === 'configured' ? 'kintone へ送信' : 'kintone 未設定'
 
   return (
     <div className="sheet" data-testid="sheet">
@@ -340,7 +317,7 @@ export function RequestSheet({
         )}
         <span className="sheet__spacer" />
         {!readonly && archivable.length > 0 && (
-          <button className="btn" onClick={archiveClosed} title="完了・取消のカードをボードから外します(一覧と kintone には残ります)" data-testid="sheet-archive">
+          <button className="btn" onClick={archiveClosed} title="完了・取消のカードをボードから外します(一覧と gembase には残ります)" data-testid="sheet-archive">
             完了・取消をアーカイブ({archivable.length})
           </button>
         )}
@@ -388,23 +365,7 @@ export function RequestSheet({
             <input ref={fileRef} type="file" accept=".csv,text/csv" hidden onChange={(e) => void onImportFile(e.target.files?.[0])} data-testid="import-file" />
           </>
         )}
-        {!readonly && (
-          <button
-            className="btn"
-            onClick={doSync}
-            disabled={syncing || !kstatus || kstatus.mode === 'unconfigured' || cards.length === 0}
-            title={kstatus?.mode === 'unconfigured' ? 'config/kintone.json を設定してください' : ''}
-            data-testid="sheet-kintone"
-          >
-            {syncing ? '送信中…' : kintoneLabel}
-          </button>
-        )}
       </div>
-      {syncMsg && (
-        <div className="sheet__msg" data-testid="sync-msg">
-          {syncMsg}
-        </div>
-      )}
       {importMsg && (
         <div className="sheet__msg" data-testid="import-msg">
           {importMsg}

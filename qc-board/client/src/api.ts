@@ -59,19 +59,6 @@ export async function me(): Promise<Me | null> {
   return json(r)
 }
 
-// ---- kintone ------------------------------------------------------------
-export interface KintoneStatus {
-  mode: 'mock' | 'configured' | 'unconfigured'
-  baseUrl?: string
-  appId?: string
-}
-export async function kintoneStatus(): Promise<KintoneStatus> {
-  return json(await fetch('/api/kintone/status'))
-}
-export async function kintoneSync(roomId: string): Promise<{ created: number; updated: number; total: number }> {
-  return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/kintone/sync`, { method: 'POST' }))
-}
-
 // ---- 依頼フォーム・履歴 -------------------------------------------------
 export interface RequestInput {
   title: string

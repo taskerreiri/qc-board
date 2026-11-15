@@ -6,11 +6,12 @@ export const PORT = Number(process.env['PORT'] ?? 3000)
 export const DATA_DIR = resolve(process.env['QC_DATA_DIR'] ?? 'data')
 export const UPLOAD_DIR = join(DATA_DIR, 'uploads')
 export const CLIENT_DIR = resolve('dist/client')
-export const KINTONE_CONFIG = resolve(process.env['QC_KINTONE_CONFIG'] ?? 'config/kintone.json')
 export const NOTIFY_CONFIG = resolve(process.env['QC_NOTIFY_CONFIG'] ?? 'config/notify.json')
 export const BACKUP_DIR = process.env['QC_BACKUP_DIR'] ? resolve(process.env['QC_BACKUP_DIR']) : ''
 export const BACKUP_KEEP = Number(process.env['QC_BACKUP_KEEP'] ?? 14)
 export const BACKUP_INTERVAL_H = Number(process.env['QC_BACKUP_INTERVAL_HOURS'] ?? 24)
+/** gembase への送信を送り直す間隔(秒)。送れなかった受付の再送と、起動後の定期の見直しに使う */
+export const GEMBASE_RETRY_SEC = Number(process.env['QC_GEMBASE_RETRY_SEC'] ?? 30)
 export const AUTO_ARCHIVE_DAYS = Number(process.env['QC_AUTO_ARCHIVE_DAYS'] ?? 0)
 /** HTTPS の前段(Caddy / ALB など)の後ろで動かすとき 1。Cookie に Secure を付け、X-Forwarded-* を信用する */
 export const BEHIND_HTTPS_PROXY = process.env['QC_BEHIND_HTTPS_PROXY'] === '1'

@@ -212,8 +212,8 @@ async function wsFixture() {
   const rooms = {
     async get(roomId: string) {
       return {
-        connect(ws: WsSocket, name: string, readonly: boolean) {
-          connects.push({ roomId, name, readonly })
+        connect(ws: WsSocket, user: { name: string }, readonly: boolean) {
+          connects.push({ roomId, name: user.name, readonly })
           ws.close(1000)
         }
       }

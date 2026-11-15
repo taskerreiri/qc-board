@@ -204,6 +204,25 @@ export interface RequestCardShape extends ShapeBase {
   syncError: string
 }
 
+/**
+ * 依頼カードの守る欄。クライアントが書いてもサーバーが戻す(書けるのはサーバー起点の更新だけ)。
+ * 値の出どころは gembase か、サーバーの判断(受付番号・受付の状態・同期の状態・検査の判定)
+ */
+export const PROTECTED_CARD_FIELDS = [
+  'no',
+  'gembaseId',
+  'gembaseRevision',
+  'status',
+  'intakeState',
+  'syncState',
+  'syncError',
+  'result',
+  'resultNote',
+  'judgedBy',
+  'judgedAt'
+] as const satisfies readonly (keyof RequestCardShape)[]
+export type ProtectedCardField = (typeof PROTECTED_CARD_FIELDS)[number]
+
 export type Shape =
   | DrawShape
   | TextShape

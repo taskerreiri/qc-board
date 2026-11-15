@@ -1,11 +1,10 @@
 import express, { Router } from 'express'
 import type { Auth } from '../auth'
-import type { Kintone } from '../kintone'
 import type { RoomManager } from '../rooms'
 import { SAFE_ID } from '../config'
 
-/** ボード一覧・依頼・履歴・kintone 送信 */
-export function roomRoutes(auth: Auth, rooms: RoomManager, kintone: Kintone): Router {
+/** ボード一覧・依頼・履歴 */
+export function roomRoutes(auth: Auth, rooms: RoomManager): Router {
   const r = Router()
   r.get('/api/rooms', auth.require('viewer'), async (_req, res) => {
     res.json(await rooms.list())
@@ -53,12 +52,12 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, kintone: Kintone): Ro
         w: Number(i.w) || 400,
         h: Number(i.h) || 300
       }))
-    const card = await rooms.createRequest(String(req.params['id']), req.user!.name, input, images)
+    const card = await rooms.createRequest(String(req.params['id']), req.user!, input, images)
     if (!card) {
       res.status(404).json({ error: 'not found' })
       return
     }
-    console.log(`[request] ${card.no} on ${req.params['id']} by ${req.user!.name}`)
+    console.log(`[request] ${card.id} on ${req.params['id']} by ${req.user!.name}`)
     res.status(201).json({ id: card.id, no: card.no })
   })
 
@@ -70,29 +69,6 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, kintone: Kintone): Ro
       return
     }
     res.json(list)
-  })
-
-
-  r.get('/api/kintone/status', auth.require('viewer'), (_req, res) => {
-    res.json(kintone.status())
-  })
-
-  r.post('/api/rooms/:id/kintone/sync', auth.require('member'), async (req, res) => {
-    const id = String(req.params['id'])
-    const list = await rooms.listRequests(id)
-    if (!list) {
-      res.status(404).json({ error: 'not found' })
-      return
-    }
-    try {
-      const result = await kintone.sync(list)
-      await rooms.setKintoneIds(id, result.ids, req.user!.name)
-      console.log(`[kintone] ${id}: created=${result.created} updated=${result.updated} by ${req.user?.name}`)
-      res.json({ created: result.created, updated: result.updated, total: list.length })
-    } catch (err) {
-      console.error('[kintone] sync failed', err)
-      res.status(502).json({ error: err instanceof Error ? err.message : String(err) })
-    }
   })
 
   // ---- 画像などのアップロード -------------------------------------------

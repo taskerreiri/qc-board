@@ -49,7 +49,7 @@ export function attachWebSocket(server: Server, auth: Auth, rooms: RoomManager, 
             ws.close(4004, 'NOT_FOUND')
             return
           }
-          room.connect(ws, user.name, !canWrite(user))
+          room.connect(ws, user, !canWrite(user))
         })
         .catch((err) => {
           console.error('[ws] connect failed', err)

@@ -4,9 +4,10 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, KINTONE_CONFIG, NOTIFY_CONFIG, PORT, UPLOAD_DIR, VERSION, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_RETRY_SEC, NOTIFY_CONFIG, PORT, UPLOAD_DIR, VERSION, resolvePublicUrl } from './config'
+import { createGembaseClient } from './gembase/client'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
-import { Kintone } from './kintone'
+import { createBoardSync, realSetTimer } from './gembase/sync'
 import { backup } from './maintenance'
 import { Notifier } from './notify'
 import { originGuard } from './origin'
@@ -41,13 +42,12 @@ await mkdir(UPLOAD_DIR, { recursive: true })
 
 const rooms = new RoomManager(join(DATA_DIR, 'rooms'))
 await rooms.init()
+const secret = await loadOrCreateSecret(join(DATA_DIR, 'secret'))
 const auth = Auth.init({
-  secret: await loadOrCreateSecret(join(DATA_DIR, 'secret')),
+  secret,
   cognito: { ...gembase.cognito, endpoint: gembase.cognitoEndpoint, jwksUri: gembase.cognitoJwksUri },
   secureCookie: BEHIND_HTTPS_PROXY
 })
-const kintone = new Kintone(KINTONE_CONFIG, process.env['KINTONE_MOCK'] === '1')
-await kintone.init()
 const notifier = new Notifier(NOTIFY_CONFIG)
 await notifier.init()
 if (process.env['QC_NOTIFY_WEBHOOK']) {
@@ -93,7 +93,7 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, version: VERSION, rooms: rooms.openCount() })
 })
 app.use(authRoutes(auth))
-app.use(roomRoutes(auth, rooms, kintone))
+app.use(roomRoutes(auth, rooms))
 app.use(templateRoutes(auth))
 app.use(versionRoutes(auth, rooms))
 app.use(adminRoutes(auth, rooms, notifier, runBackup))
@@ -116,9 +116,24 @@ if (existsSync(CLIENT_DIR)) {
 const server = createServer(app)
 attachWebSocket(server, auth, rooms, { port: PORT, publicUrl })
 
+// ---- gembase への送信: カードの受付を作る。落ちていた間の送信待ちも、起動後の一巡で同じ clientKey で送り直す ----
+const sync = createBoardSync({
+  rooms,
+  gembase: createGembaseClient({ apiBase: gembase.apiBase }),
+  auth,
+  config: { intakeToken: gembase.intakeToken, publicUrl, retrySec: GEMBASE_RETRY_SEC },
+  secret: Buffer.from(secret, 'utf8'),
+  now: Date.now,
+  setTimer: realSetTimer
+})
+void sync.start().catch((err) => console.error('[sync] 起動時の巡回に失敗', err instanceof Error ? err.name : typeof err))
+
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    rooms.closeAll().finally(() => process.exit(0))
+    // 飛んでいる送信は最大 3 秒だけ待つ(待たずに閉じても、送信待ちの印が残るので次の起動で同じ clientKey で送り直せる)
+    Promise.race([sync.stop(), new Promise<void>((resolve) => setTimeout(resolve, 3000).unref())])
+      .then(() => rooms.closeAll())
+      .finally(() => process.exit(0))
   })
 }
 

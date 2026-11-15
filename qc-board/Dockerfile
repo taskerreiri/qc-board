@@ -26,7 +26,7 @@ COPY tsconfig.json tsconfig.server.json ./
 COPY shared ./shared
 COPY server ./server
 COPY scripts/backup.mjs ./scripts/
-COPY config/README.md config/kintone.example.json ./config/
+COPY config/README.md ./config/
 RUN mkdir -p /data /backups && chown -R node:node /app /data /backups
 USER node
 EXPOSE 3000
