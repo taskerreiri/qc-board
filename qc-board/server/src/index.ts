@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_RETRY_SEC, NOTIFY_CONFIG, PORT, UPLOAD_DIR, VERSION, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, NOTIFY_CONFIG, PORT, UPLOAD_DIR, VERSION, resolvePublicUrl } from './config'
 import { createGembaseClient } from './gembase/client'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { createBoardSync, realSetTimer } from './gembase/sync'
@@ -116,12 +116,12 @@ if (existsSync(CLIENT_DIR)) {
 const server = createServer(app)
 attachWebSocket(server, auth, rooms, { port: PORT, publicUrl })
 
-// ---- gembase への送信: カードの受付を作る。落ちていた間の送信待ちも、起動後の一巡で同じ clientKey で送り直す ----
+// ---- gembase との同期: 受付を作る・変更を送る・状態を読み戻す。落ちていた間の送信待ちも、起動後の一巡で同じ clientKey で送り直す ----
 const sync = createBoardSync({
   rooms,
   gembase: createGembaseClient({ apiBase: gembase.apiBase }),
   auth,
-  config: { intakeToken: gembase.intakeToken, publicUrl, retrySec: GEMBASE_RETRY_SEC },
+  config: { intakeToken: gembase.intakeToken, requestToken: gembase.requestToken, publicUrl, retrySec: GEMBASE_RETRY_SEC, pullSec: GEMBASE_PULL_SEC },
   secret: Buffer.from(secret, 'utf8'),
   now: Date.now,
   setTimer: realSetTimer

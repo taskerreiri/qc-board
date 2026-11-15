@@ -4,227 +4,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as Y from 'yjs'
-import type { WebSocket } from 'ws'
-import type { SessionUser } from '../src/auth'
-import { GembaseError, type Credential, type GembaseClient } from '../src/gembase/client'
-import { boardUrl, clientKeyFor, type GembaseRecord } from '../src/gembase/mapping'
-import { createBoardSync, type BoardSync, type SetTimer } from '../src/gembase/sync'
-import { RoomManager, type Conn, type Room } from '../src/rooms'
+import { GembaseError, type Credential } from '../src/gembase/client'
+import { boardUrl, clientKeyFor } from '../src/gembase/mapping'
+import { RoomManager, type Room } from '../src/rooms'
 import { PROTECTED_CARD_FIELDS, defaultsFor } from '../../shared/shapes'
-
-const TOKEN = 'tok_BOARD_SECRET_0123456789'
-const PUBLIC_URL = 'http://127.0.0.1:4999'
-const SECRET = Buffer.from('test-secret-0123456789abcdef')
-const ROOM_NAME = '試験ボード'
-
-/** 送ってよいカード(validateCard が空)の欄。値は作り物 */
-const VALID = { project: '試験工事', requester: '試験者', dueDate: '2026-12-01', partNo: 'Z9-M0001', inspMethod: '外観' }
-
-const user = (name: string, sid: string): SessionUser => ({ name, role: 'member', sid })
-
-type Behavior = 'ok' | 'lost' | GembaseError
-interface CreateCall {
-  app: string
-  record: GembaseRecord
-  clientKey: string
-  cred: Credential
-}
-interface Stored {
-  id: string
-  revision: string
-  receiptNo: string
-}
-
-/** 作り物の gembase。clientKey で受付を引き当てる(同じ clientKey の再送は existing: true で同じ番号) */
-class FakeGembase implements GembaseClient {
-  readonly stored = new Map<string, Stored>()
-  readonly calls: CreateCall[] = []
-  /** n 回目(0 始まり)の呼び出しの振る舞い。'lost' = 受付は作るが応答は届かない */
-  script: (n: number, call: CreateCall) => Behavior = () => 'ok'
-  /** 立てておくと、create はこれが解決するまで返らない */
-  gate: Promise<void> | null = null
-  private seq = 0
-
-  async create(app: string, record: GembaseRecord, clientKey: string, cred: Credential) {
-    const call = { app, record, clientKey, cred }
-    const n = this.calls.push(call) - 1
-    // 送信が止まらなくなる不具合があっても、試験が固まらず「送りすぎ」で落ちるようにする
-    if (n >= 25) throw new GembaseError('invalid', 400, 'INVALID_RECORD', 'create が止まらない(試験の安全弁)')
-    if (this.gate) await this.gate
-    const behavior = this.script(n, call)
-    if (behavior instanceof GembaseError) throw behavior
-    const known = this.stored.get(clientKey)
-    const rec = known ?? this.add(clientKey)
-    if (behavior === 'lost') throw new GembaseError('unavailable', 0, 'TIMEOUT', 'gembase の応答が返りませんでした')
-    return { id: rec.id, revision: rec.revision, existing: known !== undefined, receiptNo: rec.receiptNo }
-  }
-
-  /** 受付を 1 件足す(試験の前提づくりにも使う) */
-  add(clientKey: string, over: Partial<Stored> = {}): Stored {
-    this.seq += 1
-    const rec = { id: String(this.seq), revision: '1', receiptNo: `R-${String(this.seq).padStart(4, '0')}`, ...over }
-    this.stored.set(clientKey, rec)
-    return rec
-  }
-
-  async update(): Promise<{ revision: string }> {
-    throw new Error('update は呼ばれないはず')
-  }
-  async query(): Promise<GembaseRecord[]> {
-    throw new Error('query は呼ばれないはず')
-  }
-}
-
-/** 作り物の時計とタイマー。advance だけが時間を進め、期限の来たタイマーを順に走らせて終わりを待つ */
-class FakeClock {
-  t = 1_000_000
-  private readonly timers = new Map<number, { at: number; fn: () => void | Promise<void> }>()
-  private nextId = 1
-  readonly now = (): number => this.t
-  readonly setTimer: SetTimer = (fn, ms) => {
-    const id = this.nextId++
-    this.timers.set(id, { at: this.t + ms, fn })
-    return () => {
-      this.timers.delete(id)
-    }
-  }
-  async advance(ms: number): Promise<void> {
-    const end = this.t + ms
-    for (;;) {
-      const due = [...this.timers.entries()].filter(([, v]) => v.at <= end).sort((a, b) => a[1].at - b[1].at)[0]
-      if (!due) break
-      this.timers.delete(due[0])
-      this.t = Math.max(this.t, due[1].at)
-      await due[1].fn()
-    }
-    this.t = end
-  }
-}
-
-/** 一時フォルダの RoomManager と、作り物の gembase・時計・認証をつないだ試験の足場 */
-class Harness {
-  readonly clock = new FakeClock()
-  readonly gembase = new FakeGembase()
-  readonly sessions = new Map<string, { bearer: string }>()
-  readonly errors: string[] = []
-  rm!: RoomManager
-  sync!: BoardSync
-  private readonly restores: Array<() => void> = []
-
-  constructor(readonly dir: string) {
-    // RoomManager の「open」の行は試験の出力に要らない。console.error は集めて、秘密が出ていないことも見る
-    const log = mock.method(console, 'log', () => undefined)
-    const err = mock.method(console, 'error', (...args: unknown[]) => {
-      this.errors.push(args.map(String).join(' '))
-    })
-    this.restores.push(() => log.mock.restore(), () => err.mock.restore())
-  }
-
-  async open(): Promise<void> {
-    this.rm = new RoomManager(this.dir)
-    this.sync = createBoardSync({
-      rooms: this.rm,
-      gembase: this.gembase,
-      auth: { credentialFor: async (sid) => this.sessions.get(sid) ?? null },
-      config: { intakeToken: TOKEN, publicUrl: PUBLIC_URL, retrySec: 30 },
-      secret: SECRET,
-      now: this.clock.now,
-      setTimer: this.clock.setTimer
-    })
-    await this.sync.start()
-  }
-
-  /** サーバーを落とす(送信待ちの印は persist で残る)。open() で同じフォルダから立て直せる */
-  async shutdown(): Promise<void> {
-    await this.sync.stop()
-    await this.rm.closeAll()
-  }
-
-  async dispose(): Promise<void> {
-    await this.shutdown()
-    for (const r of this.restores) r()
-    await rm(this.dir, { recursive: true, force: true })
-  }
-
-  async newRoom(): Promise<Room> {
-    const meta = await this.rm.create(ROOM_NAME)
-    return (await this.rm.get(meta.id))!
-  }
-
-  /** 巡回が落ち着くまで待つ(クライアントの更新で始まった巡回も、同じ部屋の 1 本に合流する) */
-  async settle(room: Room): Promise<void> {
-    await this.sync.kick(room.id)
-  }
-}
-
-async function withHarness(fn: (h: Harness) => Promise<void>): Promise<void> {
-  const h = new Harness(await mkdtemp(join(tmpdir(), 'qc-sync-create-')))
-  try {
-    await h.open()
-    await fn(h)
-  } finally {
-    await h.dispose()
-  }
-}
-
-/**
- * 利用者のブラウザ役。自分の Y.Doc で編集し、更新を「接続を origin にして」部屋へ適用する(Room.onMessage と同じ道)。
- * 部屋からの更新(サーバーの戻しを含む)は自分の Y.Doc へ流れる
- */
-class Client {
-  readonly doc = new Y.Doc()
-  readonly conn: Conn
-  constructor(
-    readonly room: Room,
-    readonly who: SessionUser
-  ) {
-    this.conn = { ws: null as unknown as WebSocket, readonly: false, user: who, controlled: new Set() }
-    Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(room.doc), 'init')
-    this.doc.on('update', (u: Uint8Array, origin: unknown) => {
-      if (origin !== 'from-room') Y.applyUpdate(room.doc, u, this.conn)
-    })
-    room.doc.on('update', (u: Uint8Array, origin: unknown) => {
-      if (origin !== this.conn) Y.applyUpdate(this.doc, u, 'from-room')
-    })
-  }
-  get shapes(): Y.Map<Y.Map<unknown>> {
-    return this.doc.getMap('shapes') as Y.Map<Y.Map<unknown>>
-  }
-  /** 依頼カードを足す(クライアントは守る欄にも好きな値を書ける。サーバーが直す) */
-  addCard(id: string, over: Record<string, unknown> = {}): void {
-    const fields = { ...defaultsFor('request-card'), id, x: 10, y: 20, z: 1, by: this.who.name, updatedAt: 1, ...over }
-    this.doc.transact(() => {
-      const m = new Y.Map<unknown>()
-      for (const [k, v] of Object.entries(fields)) m.set(k, v)
-      this.shapes.set(id, m)
-    })
-  }
-  addShape(id: string, type: string): void {
-    this.doc.transact(() => {
-      const m = new Y.Map<unknown>()
-      for (const [k, v] of Object.entries({ id, type, x: 0, y: 0, z: 1, w: 10, h: 10 })) m.set(k, v)
-      this.shapes.set(id, m)
-    })
-  }
-  set(id: string, patch: Record<string, unknown>): void {
-    this.doc.transact(() => {
-      for (const [k, v] of Object.entries(patch)) this.shapes.get(id)!.set(k, v)
-    })
-  }
-  json(id: string): Record<string, unknown> {
-    return this.shapes.get(id)!.toJSON() as Record<string, unknown>
-  }
-}
-
-const protectedOf = (json: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(PROTECTED_CARD_FIELDS.map((k) => [k, json[k]]))
-const cardJson = (room: Room, id: string): Record<string, unknown> => room.shapes.get(id)!.toJSON() as Record<string, unknown>
-const DEFAULT_PROTECTED = protectedOf(defaultsFor('request-card') as unknown as Record<string, unknown>)
-/** 受付を gembase に作らせて、カードが番号付きになるまで進める */
-async function linkedCard(h: Harness, c: Client, id: string, over: Record<string, unknown> = {}): Promise<void> {
-  c.addCard(id, { ...VALID, ...over })
-  await h.settle(c.room)
-  assert.equal(c.room.getCard(id)!.syncState, '', `${id} が送れていない`)
-}
+import { Client, DEFAULT_PROTECTED, PUBLIC_URL, ROOM_NAME, SECRET, TOKEN, VALID, cardJson, linkedCard, protectedOf, user, withHarness } from './sync-harness'
 
 test('必須の欠けたカードは 下書き で送らない。直すと 1 回だけ送る', async () => {
   await withHarness(async (h) => {
@@ -413,9 +197,9 @@ test('クライアントが守る欄を書いても、最後のサーバーの�
       assert.deepEqual(protectedOf(cardJson(room, 's1')), good, `${field} が戻っていない(部屋)`)
       assert.deepEqual(protectedOf(c.json('s1')), good, `${field} が戻っていない(利用者の画面)`)
     }
-    c.set('s1', { no: 'R-9999', status: '完了', gembaseId: '999', result: '合格', syncState: 'エラー', note: '直した' })
+    c.set('s1', { no: 'R-9999', status: '完了', gembaseId: '999', result: '合格', syncState: 'エラー', title: '直した' })
     assert.deepEqual(protectedOf(cardJson(room, 's1')), good)
-    assert.equal(cardJson(room, 's1')['note'], '直した') // 守る欄でない欄の編集は残る
+    assert.equal(cardJson(room, 's1')['title'], '直した') // 守る欄でない欄の編集は残る(件名はボードだけの欄なので、送る変更にならず同期済みのまま)
 
     c.doc.transact(() => c.shapes.get('s1')!.delete('no'))
     assert.deepEqual(protectedOf(cardJson(room, 's1')), good)
@@ -572,6 +356,10 @@ test('ボード用トークンが 401/403 なら エラー(ボード用トーク
     assert.equal(room.getCard('s1')!.syncState, '')
     assert.equal(room.getCard('s1')!.syncError, '')
     assert.equal(room.getCard('s1')!.no, 'R-0001')
+
+    // エラー のままの再送は 送信待ち を書かない(状態が行き来して履歴が増えない)。送信待ち は最初の 1 回だけ
+    const writes = (await room.history('s1')).filter((e) => e.user === 'system' && e.action === 'update').map((e) => e.fields['syncState']).filter((v) => v !== undefined)
+    assert.deepEqual(writes.reverse(), ['送信待ち', 'エラー', ''])
   })
 })
 
@@ -602,20 +390,43 @@ test('invalid は エラー(errors を つないだ文)で止め、中身が直�
   })
 })
 
-test('利用者の権限で断られた(403)作成は エラー(gembase が変更を断りました)。トークンに切り替えず、直すまで送らない', async () => {
+test('利用者の bearer が 403 で断られた作成も、この作成だけボード用トークンで 1 回送る(作成のときだけ。変更の送信は決してトークンに切り替えない)', async () => {
+  await withHarness(async (h) => {
+    h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+    h.gembase.script = (_n, call) => ('bearer' in call.cred ? new GembaseError('rejected', 403, 'FORBIDDEN', 'forbidden') : 'ok')
+    const room = await h.newRoom()
+    new Client(room, user('試験者A', 'sid-a')).addCard('s1', VALID)
+    await h.settle(room)
+    assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }, { token: TOKEN }])
+    assert.equal(room.getCard('s1')!.no, 'R-0001')
+    assert.equal(room.getCard('s1')!.syncState, '')
+    assert.deepEqual(h.errors, [])
+  })
+})
+
+test('bearer も ボード用トークンも 403 なら エラー(ボード用トークンが使えません)。bearer の 404 などは切り替えず エラー(gembase が変更を断りました)で、直すまで送らない', async () => {
   await withHarness(async (h) => {
     h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
     h.gembase.script = () => new GembaseError('rejected', 403, 'FORBIDDEN', 'forbidden')
+    const room = await h.newRoom()
+    new Client(room, user('試験者A', 'sid-a')).addCard('s1', VALID)
+    await h.settle(room)
+    assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }, { token: TOKEN }]) // 切り替えは 1 回だけ
+    assert.equal(room.getCard('s1')!.syncState, 'エラー')
+    assert.equal(room.getCard('s1')!.syncError, 'ボード用トークンが使えません')
+  })
+  await withHarness(async (h) => {
+    h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+    h.gembase.script = () => new GembaseError('rejected', 404, 'NOT_FOUND', 'no app')
     const room = await h.newRoom()
     const c = new Client(room, user('試験者A', 'sid-a'))
     c.addCard('s1', VALID)
     await h.settle(room)
     assert.equal(room.getCard('s1')!.syncState, 'エラー')
-    assert.equal(room.getCard('s1')!.syncError, 'gembase が変更を断りました: forbidden')
+    assert.equal(room.getCard('s1')!.syncError, 'gembase が変更を断りました: no app')
     assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }])
     await h.clock.advance(30_000 * 2)
     assert.equal(h.gembase.calls.length, 1)
-    assert.deepEqual(h.errors, [])
   })
 })
 

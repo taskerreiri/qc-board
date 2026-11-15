@@ -12,6 +12,8 @@ export const BACKUP_KEEP = Number(process.env['QC_BACKUP_KEEP'] ?? 14)
 export const BACKUP_INTERVAL_H = Number(process.env['QC_BACKUP_INTERVAL_HOURS'] ?? 24)
 /** gembase への送信を送り直す間隔(秒)。送れなかった受付の再送と、起動後の定期の見直しに使う */
 export const GEMBASE_RETRY_SEC = Number(process.env['QC_GEMBASE_RETRY_SEC'] ?? 30)
+/** gembase の受付・依頼の状態をカードへ読み戻す間隔(秒) */
+export const GEMBASE_PULL_SEC = Number(process.env['QC_GEMBASE_PULL_SEC'] ?? 60)
 export const AUTO_ARCHIVE_DAYS = Number(process.env['QC_AUTO_ARCHIVE_DAYS'] ?? 0)
 /** HTTPS の前段(Caddy / ALB など)の後ろで動かすとき 1。Cookie に Secure を付け、X-Forwarded-* を信用する */
 export const BEHIND_HTTPS_PROXY = process.env['QC_BEHIND_HTTPS_PROXY'] === '1'

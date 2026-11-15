@@ -117,6 +117,92 @@ export function cardToIntakeUpdate(card: RequestCardShape): IntakeBody {
   return { record: sharedFields(card) }
 }
 
+/** 両方向の欄(カード側の名前)。受付との差を見るのも、送る欄を選ぶのもこの並び */
+export const TWO_WAY_FIELDS = ['priority', 'project', 'dept', 'requester', 'dueDate', 'partNo', 'inspMethod', 'weldNo', 'lot', 'qty', 'note'] as const
+export type TwoWayField = (typeof TWO_WAY_FIELDS)[number]
+/** 両方向の欄の値。送るときの形に揃えた文字列(前後の空白・不正な優先度を落とす)。差の有無はこの値で比べる */
+export type TwoWay = Record<TwoWayField, string>
+
+const ITEM_FIELDS: readonly TwoWayField[] = ['partNo', 'inspMethod', 'weldNo', 'lot', 'qty']
+/** 明細(items)に入る欄以外の、カードの欄 → 受付の欄コード */
+const FIELD_CODE: Partial<Record<TwoWayField, string>> = {
+  priority: 'priority',
+  project: 'project',
+  dept: 'requester_dept',
+  requester: 'requester_name',
+  dueDate: 'desired_at',
+  note: 'note'
+}
+
+export function twoWayOf(card: Pick<RequestCardShape, TwoWayField>): TwoWay {
+  const priority = (PRIORITIES as readonly string[]).includes(card.priority) ? card.priority : '通常'
+  return {
+    priority,
+    project: str(card.project).trim(),
+    dept: str(card.dept).trim(),
+    requester: str(card.requester).trim(),
+    dueDate: str(card.dueDate).trim(),
+    partNo: str(card.partNo).trim(),
+    inspMethod: str(card.inspMethod).trim(),
+    weldNo: str(card.weldNo).trim(),
+    lot: str(card.lot).trim(),
+    qty: str(card.qty).trim(),
+    note: str(card.note)
+  }
+}
+
+/** 違う欄の名前(TWO_WAY_FIELDS の並び) */
+export function changedFields(a: TwoWay, b: TwoWay): TwoWayField[] {
+  return TWO_WAY_FIELDS.filter((f) => a[f] !== b[f])
+}
+
+/** 明細の 1 行(gembase の応答の形)。id は gembase が付けた行の id */
+export interface ItemRow {
+  id?: string
+  value?: GembaseRecord
+}
+
+/** 受付の明細の行を読む。無ければ空 */
+export function itemRowsOf(intake: GembaseRecord): ItemRow[] {
+  const items = intake['items']?.value
+  if (!Array.isArray(items)) return []
+  return items.map((raw): ItemRow => {
+    const o = raw !== null && typeof raw === 'object' ? (raw as { id?: unknown; value?: unknown }) : {}
+    const row: ItemRow = {}
+    if (!blank(o.id)) row.id = str(o.id)
+    if (o.value !== null && typeof o.value === 'object') row.value = o.value as GembaseRecord
+    return row
+  })
+}
+
+/**
+ * 変更用の本体: 変わった欄だけを入れる。明細の欄が変わったときは、最後に読んだ受付の明細に合わせる:
+ * 1 行なら、その行の id と、その行の値に今の欄を重ねた値を送る(ボードの知らない列を消さない)。
+ * 2 行以上ならボードでは直せないので items は入れず itemsBlocked を立てる。0 行なら新しい 1 行
+ */
+export function intakeUpdateFor(card: RequestCardShape, changed: readonly TwoWayField[], rows: readonly ItemRow[]): { record: Record<string, { value: unknown }>; itemsBlocked: boolean } {
+  const all = sharedFields(card)
+  const record: Record<string, { value: unknown }> = {}
+  let touchesItems = false
+  for (const f of changed) {
+    const code = FIELD_CODE[f]
+    if (code !== undefined) record[code] = all[code]!
+    else touchesItems = true
+  }
+  if (!touchesItems) return { record, itemsBlocked: false }
+  if (rows.length > 1) return { record, itemsBlocked: true }
+  const cells = (all['items']!.value as Array<{ value: Record<string, { value: unknown }> }>)[0]!.value
+  const row = rows[0]
+  // 行の値は { value } だけにして(type などは送らない)、今のカードの 5 欄を重ねる
+  const merged: Record<string, { value: unknown }> = {}
+  for (const [code, cell] of Object.entries(row?.value ?? {})) merged[code] = field((cell as { value?: unknown } | null)?.value ?? '')
+  Object.assign(merged, cells)
+  record['items'] = field([row?.id !== undefined ? { id: row.id, value: merged } : { value: merged }])
+  return { record, itemsBlocked: false }
+}
+
+export const isItemField = (f: TwoWayField): boolean => ITEM_FIELDS.includes(f)
+
 /**
  * 受付(と、その仕分け先の依頼)からカードへ読み戻す欄。
  * 明細は 1 行目だけを写す。依頼の状態は 'ステータス' 欄から読む

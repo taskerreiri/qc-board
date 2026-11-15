@@ -5,10 +5,14 @@ import {
   boardUrl,
   cardToIntake,
   cardToIntakeUpdate,
+  changedFields,
   clientKeyFor,
   deskHref,
   displayState,
   intakeToCardPatch,
+  intakeUpdateFor,
+  itemRowsOf,
+  twoWayOf,
   validateCard,
   type GembaseRecord
 } from '../src/gembase/mapping'
@@ -314,4 +318,34 @@ test('deskHref: javascript・相対・ほかの形式・壊れた値は null', (
   ]) {
     assert.equal(deskHref(bad), null, JSON.stringify(bad))
   }
+})
+
+// ---- 変更の送信(差分・明細の行) ---------------------------------------------
+test('twoWayOf / changedFields: 前後の空白と不正な優先度は差にならず、備考の中身は削らない', () => {
+  const a = twoWayOf(card({ project: ' 試験工事 ', priority: '通常', note: ' 余白あり ' }))
+  const b = twoWayOf(card({ project: '試験工事', priority: 'ふつう' as never, note: ' 余白あり ' }))
+  assert.deepEqual(changedFields(a, b), [])
+  assert.deepEqual(changedFields(a, twoWayOf(card({ note: '余白あり', lot: 'L-1' }))), ['lot', 'note'])
+})
+
+test('intakeUpdateFor: 変えた欄だけ。明細は 0 行なら新しい行、1 行なら行の id と知らない列を残して重ね、2 行以上なら送らず印を立てる', () => {
+  const c = card({ partNo: 'Z9-M0002', note: 'メモ', qty: '3' })
+  assert.deepEqual(Object.keys(intakeUpdateFor(c, ['note'], []).record), ['note'])
+  assert.deepEqual(intakeUpdateFor(c, ['dueDate', 'dept'], []).record['desired_at'], { value: '2026-11-20T00:00:00+09:00' })
+
+  const none = intakeUpdateFor(c, ['partNo'], [])
+  assert.equal(none.itemsBlocked, false)
+  assert.deepEqual((none.record['items']!.value as Array<Record<string, unknown>>)[0]!['id'], undefined)
+
+  const rows = itemRowsOf({ items: { value: [{ id: '55', value: { target_id: { type: 'SINGLE_LINE_TEXT', value: 'old' }, extra: { type: 'SINGLE_LINE_TEXT', value: 'X' } } }] } })
+  const one = intakeUpdateFor(c, ['partNo'], rows)
+  assert.deepEqual(one.record['items']!.value, [
+    { id: '55', value: { target_id: { value: 'Z9-M0002' }, extra: { value: 'X' }, insp_method: { value: '外観' }, weld_no: { value: '' }, lot: { value: '' }, qty: { value: '3' } } }
+  ])
+
+  const two = intakeUpdateFor(c, ['partNo', 'note'], [...rows, { id: '56' }])
+  assert.equal(two.itemsBlocked, true)
+  assert.deepEqual(Object.keys(two.record), ['note'])
+  // 明細の欄を変えていなければ、行が何行あっても関係ない
+  assert.deepEqual(intakeUpdateFor(c, ['note'], [...rows, { id: '56' }]), { record: { note: { value: 'メモ' } }, itemsBlocked: false })
 })

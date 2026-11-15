@@ -97,6 +97,8 @@ export class Room {
    * 守る欄の戻し・新しいカードの初期化が終わったあとの、落ち着いた状態で呼ばれる。shapeIds は依頼カードだけ
    */
   onClientUpdate: ((shapeIds: string[], user: SessionUser) => void) | null = null
+  /** 版の復元が終わったときに呼ばれる(gembase との突き合わせを促す) */
+  onRestored: (() => void) | null = null
 
   constructor(
     readonly id: string,
@@ -190,6 +192,15 @@ export class Room {
     this.shapes.forEach((m) => {
       const s = normalizeShape(m.toJSON() as Record<string, unknown>)
       if (s) out.push(s)
+    })
+    return out
+  }
+
+  /** gembaseId のある依頼カード(id と同期の状態)。生の値だけ見る(図形を JSON にしない) */
+  linkedCards(): Array<{ id: string; syncState: string }> {
+    const out: Array<{ id: string; syncState: string }> = []
+    this.shapes.forEach((m, id) => {
+      if (isRequestCard(m) && m.get('gembaseId')) out.push({ id, syncState: String(m.get('syncState') ?? '') })
     })
     return out
   }
@@ -425,6 +436,11 @@ export class Room {
       for (const [k, v] of Object.entries(src.pages)) pages.set(k, v)
     }, { server: true, user: by } satisfies ServerOrigin)
     tmp.destroy()
+    try {
+      this.onRestored?.()
+    } catch (err) {
+      console.error(`[room] onRestored failed ${this.id}`, err)
+    }
     return true
   }
   async deleteVersion(id: string): Promise<boolean> {
@@ -554,7 +570,11 @@ export class RoomManager {
   /** 履歴が追記されたときに呼ばれる(通知用) */
   onHistory: ((roomId: string, entries: HistoryEntry[], room: Room) => void) | null = null
   /** クライアントの更新・依頼フォームの投入で依頼カードが変わったときに呼ばれる(gembase への送信用)。shapeIds は依頼カードだけ */
-  onClientUpdate: ((roomId: string, shapeIds: string[], user: SessionUser) => void) | null = null
+  onClientUpdate: ((roomId: string, shapeIds: string[], user: SessionUser, room: Room) => void) | null = null
+  /** 版の復元が終わったときに呼ばれる(復元で古くなった値を gembase から読み直す) */
+  onRestored: ((roomId: string) => void) | null = null
+  /** ルームを読み込み終えたときに呼ばれる(gembase との比べる元を、保存済みの値から用意する) */
+  onOpen: ((room: Room) => void) | null = null
 
   constructor(private readonly dir: string) {}
 
@@ -603,9 +623,15 @@ export class RoomManager {
   private async open(id: string): Promise<Room | null> {
     if (!(await this.meta(id))) return null
     const room = new Room(id, join(this.dir, `${id}.yjs`), join(this.dir, `${id}.log.jsonl`), (entries) => this.onHistory?.(id, entries, room))
-    room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user)
+    room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
+    room.onRestored = () => this.onRestored?.(id)
     await room.load()
     this.live.set(id, room)
+    try {
+      this.onOpen?.(room)
+    } catch (err) {
+      console.error(`[room] onOpen failed ${id}`, err)
+    }
     console.log(`[room] open ${id}`)
     return room
   }
@@ -687,7 +713,7 @@ export class RoomManager {
     room.putShape(card, user.name)
     // 作った人のセッションで gembase へ送る。番号はまだ付いていない(送信が終わると、サーバーがカードに書く)
     room.noteWriter(card.id, user.sid)
-    this.onClientUpdate?.(id, [card.id], user)
+    this.onClientUpdate?.(id, [card.id], user, room)
     return card
   }
 
