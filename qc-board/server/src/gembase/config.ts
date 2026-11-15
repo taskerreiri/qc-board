@@ -10,12 +10,12 @@ export interface GembaseConfig {
   apiBase: string
   /** gembase の画面の URL。`{id}` を受付の $id に置き換えて使う */
   recordUrl: string
-  /** この図面ボードの公開 URL(末尾の / なし) */
-  publicUrl: string
+  /** この図面ボードの公開 URL(末尾の / なし)。書かないときは undefined(server/src/config.ts の resolvePublicUrl が QC_PUBLIC_URL・既定値と合わせて決める) */
+  publicUrl?: string
   cognito: { region: string; userPoolId: string; clientId: string }
   /** Cognito の窓口。既定は https://cognito-idp.<region>.amazonaws.com/(QC_COGNITO_ENDPOINT で差し替え) */
   cognitoEndpoint: string
-  /** JWKS の URL。既定は <窓口>の <poolId>/.well-known/jwks.json(QC_COGNITO_JWKS_URI で差し替え) */
+  /** JWKS の URL。既定は region・userPoolId から作る https://cognito-idp.<region>.amazonaws.com/<poolId>/.well-known/jwks.json(窓口の差し替えとは独立。QC_COGNITO_JWKS_URI で差し替え) */
   cognitoJwksUri: string
   /** ボード用トークン(intake の view/add/edit) */
   intakeToken: string
@@ -77,8 +77,8 @@ export function readGembaseConfig(env: GembaseEnv = process.env, fsImpl: Gembase
   else if (!isHttpUrl(apiBase)) problems.push(`${path} の apiBase(http か https の URL)`)
   if (!recordUrl) problems.push(`${path} の recordUrl`)
   else if (!isHttpUrl(recordUrl.replaceAll('{id}', '0')) || !recordUrl.includes('{id}')) problems.push(`${path} の recordUrl(http か https の URL で {id} を含める)`)
-  if (!publicUrl) problems.push(`${path} の publicUrl`)
-  else if (!isHttpUrl(publicUrl)) problems.push(`${path} の publicUrl(http か https の URL)`)
+  // publicUrl は省略できる(QC_PUBLIC_URL か既定の http://127.0.0.1:<PORT> になる)。書いたなら URL の形は守る
+  if (publicUrl && !isHttpUrl(publicUrl)) problems.push(`${path} の publicUrl(http か https の URL)`)
   if (!region) problems.push(`${path} の cognito.region`)
   if (!userPoolId) problems.push(`${path} の cognito.userPoolId`)
   if (!clientId) problems.push(`${path} の cognito.clientId`)
@@ -90,14 +90,15 @@ export function readGembaseConfig(env: GembaseEnv = process.env, fsImpl: Gembase
   const cognitoEndpoint = text(env['QC_COGNITO_ENDPOINT']) || defaultEndpoint
   const cognitoJwksUri = text(env['QC_COGNITO_JWKS_URI']) || `${defaultEndpoint}${userPoolId}/.well-known/jwks.json`
 
-  return {
+  const config: GembaseConfig = {
     apiBase: trimSlashes(apiBase),
     recordUrl,
-    publicUrl: trimSlashes(publicUrl),
     cognito: { region, userPoolId, clientId },
     cognitoEndpoint,
     cognitoJwksUri,
     intakeToken,
     requestToken
   }
+  if (publicUrl) config.publicUrl = trimSlashes(publicUrl)
+  return config
 }

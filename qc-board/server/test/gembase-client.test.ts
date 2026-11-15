@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { inspect } from 'node:util'
 import { GembaseError, createGembaseClient, type Credential } from '../src/gembase/client'
 import { readGembaseConfig } from '../src/gembase/config'
@@ -415,6 +417,32 @@ test('失敗の文・JSON・stack・inspect のどこにも token / bearer の�
   }
 })
 
+// ---- redirect -------------------------------------------------------------
+test('転送(3xx)には従わず、api-token ヘッダーを別の宛先へ運ばない', async () => {
+  const seen: string[] = []
+  const target = createServer((req, res) => {
+    seen.push(String(req.headers['x-cybozu-api-token'] ?? ''))
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{"records":[]}')
+  })
+  await new Promise<void>((ok) => target.listen(0, '127.0.0.1', ok))
+  const targetPort = (target.address() as AddressInfo).port
+  const front = createServer((_req, res) => {
+    res.writeHead(307, { location: `http://127.0.0.1:${targetPort}/k/v1/records.json` }).end()
+  })
+  await new Promise<void>((ok) => front.listen(0, '127.0.0.1', ok))
+  const frontPort = (front.address() as AddressInfo).port
+  try {
+    const client = createGembaseClient({ apiBase: `http://127.0.0.1:${frontPort}/api` })
+    const e = await failure(client.query('intake', '', TOKEN_CRED))
+    assert.equal(e.kind, 'unavailable')
+    assert.deepEqual(seen, [], '転送先に届いてしまった')
+    assert.equal([e.message, e.stack ?? '', inspect(e, { depth: 5 })].join('\n').includes(TOKEN), false)
+  } finally {
+    front.close()
+    target.close()
+  }
+})
+
 // ---- readGembaseConfig ----------------------------------------------------
 const GOOD_JSON = {
   apiBase: 'https://gembase.test/api/',
@@ -459,6 +487,23 @@ test('readGembaseConfig は config/gembase.json と環境のトークンを 1 �
   assert.equal(c.intakeToken, 'intake-token-SECRET-A')
   assert.equal(c.requestToken, 'request-token-SECRET-B')
   assert.equal(c.cognitoEndpoint, 'https://cognito-idp.ap-northeast-1.amazonaws.com/')
+  assert.equal(c.cognitoJwksUri, 'https://cognito-idp.ap-northeast-1.amazonaws.com/ap-northeast-1_TESTPOOL/.well-known/jwks.json')
+})
+
+test('readGembaseConfig は publicUrl を省略できる(QC_PUBLIC_URL・既定の決定は resolvePublicUrl の仕事)', () => {
+  const { publicUrl: _drop, ...rest } = GOOD_JSON
+  const c = readGembaseConfig(GOOD_ENV, fakeFs({ 'config/gembase.json': JSON.stringify(rest) }))
+  assert.equal(c.publicUrl, undefined)
+  assert.equal('publicUrl' in c, false)
+  // 空白だけも「書いていない」と同じ
+  const blank = readGembaseConfig(GOOD_ENV, fakeFs({ 'config/gembase.json': JSON.stringify({ ...rest, publicUrl: '  ' }) }))
+  assert.equal(blank.publicUrl, undefined)
+})
+
+test('readGembaseConfig の JWKS の既定は窓口の差し替えとは独立に region・userPoolId から決まる', () => {
+  const fs = fakeFs({ 'config/gembase.json': JSON.stringify(GOOD_JSON) })
+  const c = readGembaseConfig({ ...GOOD_ENV, QC_COGNITO_ENDPOINT: 'http://127.0.0.1:7001/' }, fs)
+  assert.equal(c.cognitoEndpoint, 'http://127.0.0.1:7001/')
   assert.equal(c.cognitoJwksUri, 'https://cognito-idp.ap-northeast-1.amazonaws.com/ap-northeast-1_TESTPOOL/.well-known/jwks.json')
 })
 

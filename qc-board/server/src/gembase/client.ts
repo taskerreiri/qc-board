@@ -89,7 +89,8 @@ export function createGembaseClient(options: GembaseClientOptions): GembaseClien
     const auth = authFor(cred)
     const scrub = (text: string): string => text.split(auth.secret).join(REDACTED)
     const headers: Record<string, string> = { Accept: 'application/json', [auth.name]: auth.value }
-    const init: RequestInit = { method, headers }
+    // redirect: 'error' — 転送には従わない。従うと api-token の入ったヘッダーが別の宛先へ運ばれうる(転送は NETWORK_ERROR=unavailable になる)
+    const init: RequestInit = { method, headers, redirect: 'error' }
     if (payload !== undefined) {
       headers['Content-Type'] = 'application/json'
       init.body = JSON.stringify(payload)
