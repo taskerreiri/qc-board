@@ -5,6 +5,9 @@ import { canWrite, type Auth } from './auth'
 import { checkHost, checkOrigin } from './origin'
 import type { RoomManager } from './rooms'
 
+/** セッションが終わった(ログアウト・期限切れ・失効)ときの切断コード。画面はこれを見たらログインへ戻す */
+export const WS_SESSION_ENDED = 4001
+
 /** upgrade を断る。応答の 1 行を返してから切る(ブラウザの開発者ツールに 403 と出る) */
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
   socket.on('error', () => undefined)
@@ -14,9 +17,17 @@ function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
 /**
  * WebSocket 同期: /api/connect/:roomId をログイン済みユーザーだけに開く(閲覧者は読み取り専用)。
  * 認証より先に Host と Origin を見る(同じ端末の別の頁から、Cookie 付きで繋がれるのを断つ)。
+ * 接続は sid ごとに覚え、そのセッションが終わったら(ログアウト・期限切れ・失効)切る。
  */
 export function attachWebSocket(server: Server, auth: Auth, rooms: RoomManager, guard: { port: number; publicUrl: string }): void {
   const wss = new WebSocketServer({ noServer: true })
+  /** sid → 開いている接続 */
+  const sockets = new Map<string, Set<WebSocket>>()
+  auth.onSessionEnd((sid) => {
+    const open = sockets.get(sid)
+    sockets.delete(sid)
+    for (const ws of open ?? []) ws.close(WS_SESSION_ENDED, 'SESSION_ENDED')
+  })
   server.on('upgrade', (req, socket, head) => {
     if (!checkHost(req, guard.port) || !checkOrigin(req, guard.publicUrl)) {
       rejectUpgrade(socket, 403, 'Forbidden')
@@ -42,9 +53,19 @@ export function attachWebSocket(server: Server, auth: Auth, rooms: RoomManager, 
       return
     }
     wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+      // 部屋を開く前に名簿へ入れる(待っている間にセッションが終わっても、取りこぼさず切れる)
+      let mine = sockets.get(user.sid)
+      if (!mine) sockets.set(user.sid, (mine = new Set()))
+      mine.add(ws)
+      ws.once('close', () => {
+        const set = sockets.get(user.sid)
+        set?.delete(ws)
+        if (set?.size === 0) sockets.delete(user.sid)
+      })
       rooms
         .get(roomId)
         .then((room) => {
+          if (ws.readyState !== ws.OPEN) return // 待っている間にセッションが終わった(切られた)・相手が切った
           if (!room) {
             ws.close(4004, 'NOT_FOUND')
             return

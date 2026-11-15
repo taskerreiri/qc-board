@@ -140,6 +140,25 @@ export async function pullRoom(ctx: SyncContext, room: Room): Promise<void> {
   }
 }
 
+/**
+ * そのカード 1 枚を読み戻す(受付の確定・差戻し・取消のあと)。部屋の読み戻しと同じ決まり(更新待ちの直しは残す・読んでいる間に送った版は上書きしない)。
+ * 読めたら true。受付に紐付いていないカード・無いカードは何もせず true
+ */
+export async function pullCard(ctx: SyncContext, room: Room, shapeId: string): Promise<boolean> {
+  const card = room.getCard(shapeId)
+  if (!card || card.gembaseId === '') return true
+  let got: Pulled
+  try {
+    got = await fetchPulled(ctx, [card.gembaseId])
+  } catch (e) {
+    logPullFailure(ctx, e)
+    return false
+  }
+  if (!ctx.running) return false
+  applyPulled(ctx, room, shapeId, card.gembaseId, card.gembaseRevision, got)
+  return true
+}
+
 /** そのカード 1 枚を gembase の値で上書きする(直しは捨てる)。文は syncError に載せる。読めなければ false */
 export async function refreshCard(ctx: SyncContext, room: Room, shapeId: string, message: string): Promise<boolean> {
   const card = room.getCard(shapeId)

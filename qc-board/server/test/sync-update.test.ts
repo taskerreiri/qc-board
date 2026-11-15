@@ -12,6 +12,7 @@ import { Client, PUBLIC_URL, REQUEST_TOKEN, SECRET, TOKEN, VALID, cardJson, link
 const MSG_UNSENT = '送れなかった変更を元に戻しました'
 const MSG_CONFLICT = 'ほかで変わったので読み直しました'
 const MSG_MULTI_ROW = '複数行の受付は朝の画面で直してください'
+const MSG_WAITING = 'gembase に届かないので待っています'
 
 /** 受付に紐付いたカード s1 を 1 枚用意する(A が作る。A・B のセッションあり)。gembase の受付 id は '1'、版は '1' */
 async function setup(h: Harness, over: Record<string, unknown> = {}): Promise<{ room: Room; a: Client; b: Client }> {
@@ -211,7 +212,7 @@ test('資格が一時的に取れないだけ(unavailable・例外)なら、直�
       let card = room.getCard('s1')!
       assert.equal(card.syncState, '更新待ち', fault)
       assert.equal(card.note, '待たされる直し', '直しを捨ててはいけない')
-      assert.equal(card.syncError, '', '「元に戻しました」と嘘を言ってはいけない')
+      assert.equal(card.syncError, MSG_WAITING, '待っていることを画面に出す(「元に戻しました」と嘘を言ってはいけない)')
 
       await h.clock.advance(30_000) // 定期の巡回: まだ取れない
       await h.clock.advance(30_000)
@@ -231,6 +232,34 @@ test('資格が一時的に取れないだけ(unavailable・例外)なら、直�
       assert.deepEqual(h.errors, [])
     })
   }
+})
+
+test('送れずに待っている間は「gembase に届かないので待っています」を出し、送れたら消す(資格・gembase のどちらが届かなくても)', async () => {
+  await withHarness(async (h) => {
+    const { room, a } = await setup(h)
+    // 資格が取れない
+    h.credentialFaults.set('sid-a', 'unavailable')
+    a.set('s1', { note: '1' })
+    assert.equal(room.getCard('s1')!.syncError, '', '直した直後はまだ待ちの文を出さない')
+    await h.clock.advance(2000)
+    assert.equal(room.getCard('s1')!.syncState, '更新待ち')
+    assert.equal(room.getCard('s1')!.syncError, MSG_WAITING)
+    a.set('s1', { x: 50 }) // 待っている間にカードを動かしても、待ちの文は消えない
+    assert.equal(room.getCard('s1')!.syncError, MSG_WAITING)
+    h.credentialFaults.delete('sid-a')
+    // 資格は取れたが、gembase の更新が届かない
+    h.gembase.updateScript = (n) => (n === 0 ? new GembaseError('unavailable', 503, 'HTTP_503', 'down') : 'ok')
+    await h.clock.advance(30_000)
+    assert.equal(h.gembase.updates.length, 1)
+    assert.equal(room.getCard('s1')!.syncState, '更新待ち')
+    assert.equal(room.getCard('s1')!.syncError, MSG_WAITING)
+    // 届いた
+    await h.clock.advance(30_000)
+    assert.equal(h.gembase.updates.length, 2)
+    assert.equal(room.getCard('s1')!.syncState, '')
+    assert.equal(room.getCard('s1')!.syncError, '')
+    assert.equal(h.gembase.byId('1').record['note']!.value, '1')
+  })
 })
 
 test('資格が取れない間は、直すたびに取りに行かない(定期の巡回まで待つ)', async () => {
@@ -345,6 +374,7 @@ test('5xx・通信失敗は 更新待ち のまま。直すたびに叩かず、
     await h.clock.advance(2000)
     assert.equal(h.gembase.updates.length, 1)
     assert.equal(room.getCard('s1')!.syncState, '更新待ち')
+    assert.equal(room.getCard('s1')!.syncError, MSG_WAITING)
 
     a.set('s1', { note: '12' })
     await h.clock.advance(2000)

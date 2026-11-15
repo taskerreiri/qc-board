@@ -22,6 +22,7 @@ import {
   MSG_MULTI_ROW,
   MSG_NOT_FOUND,
   MSG_UNSENT,
+  MSG_WAITING,
   describeErrors,
   errName,
   msgRefused,
@@ -81,7 +82,8 @@ export function noteClientEdit(ctx: SyncContext, room: Room, shapeId: string, us
     st.refusedSig = undefined
   }
   const wasPending = card.syncState === '更新待ち'
-  if (!wasPending || card.syncError !== '') ctx.mark(room, shapeId, '更新待ち', '')
+  // 待ちの文(届かないので待っています)は、まだ待っている間は直しても消さない
+  if (!wasPending || (card.syncError !== '' && card.syncError !== MSG_WAITING)) ctx.mark(room, shapeId, '更新待ち', '')
   // 動かした・大きさを変えたなどボードだけの変更は、待ちを仕切り直さない(送る人も変えない)
   if (changedNow || !wasPending) armDebounce(ctx, room, shapeId)
 }
@@ -103,6 +105,11 @@ export function pushCard(ctx: SyncContext, room: Room, shapeId: string, force: b
   })
 }
 
+/** 送れずに待っている(資格・gembase に届かない)。直しは捨てず、画面に待っていることを出す。送れたら送信の成功が文を消す */
+function markWaiting(ctx: SyncContext, room: Room, shapeId: string): void {
+  if (room.getCard(shapeId)?.syncState === '更新待ち') ctx.mark(room, shapeId, '更新待ち', MSG_WAITING)
+}
+
 const linkedAndPending = (c: RequestCardShape | null): c is RequestCardShape => c !== null && c.gembaseId !== '' && c.syncState === '更新待ち'
 
 async function doPush(ctx: SyncContext, room: Room, shapeId: string, key: string, force: boolean): Promise<void> {
@@ -113,6 +120,7 @@ async function doPush(ctx: SyncContext, room: Room, shapeId: string, key: string
   if (!force && (st.pushWait ?? 0) > ctx.deps.now()) return
   const waitAgain = (): void => {
     st.pushWait = ctx.deps.now() + ctx.retryMs
+    markWaiting(ctx, room, shapeId)
   }
 
   // 送る人: 変えた人のセッション。無ければ送らず、gembase の値に戻す(ボード用トークンで欄は送らない)。
@@ -204,6 +212,7 @@ async function updateFailed(ctx: SyncContext, room: Room, shapeId: string, key: 
   const st = ctx.state(key)
   const waitAgain = (): void => {
     st.pushWait = ctx.deps.now() + ctx.retryMs
+    markWaiting(ctx, room, shapeId)
   }
   if (!(e instanceof GembaseError)) {
     console.error(`[sync] 変更の送信で想定外の失敗(${errName(e)})`)

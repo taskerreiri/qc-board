@@ -24,3 +24,14 @@ export type SyncState = (typeof SYNC_STATES)[number]
 
 /** カードの deskUrl を画面でリンクにしてよい scheme(URL.protocol の形)。机の計画が別の形を決めたらここに足す */
 export const DESK_URL_SCHEMES: readonly string[] = ['http:', 'https:']
+
+/**
+ * ボードから動かせる受付の操作(確定・差戻し・取消)と、その操作ができる今の受付の状態。
+ * 依頼の状態(割当・配布・実施…)と、仕分け後の受付はボードでは動かさない(朝の画面の仕事)
+ */
+export const INTAKE_ACTIONS = {
+  確定: ['要確認', '差戻し'],
+  差戻し: ['要確認', '確定'],
+  取消: ['要確認', '確定', '差戻し']
+} as const satisfies Record<string, readonly IntakeState[]>
+export type IntakeAction = keyof typeof INTAKE_ACTIONS

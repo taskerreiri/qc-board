@@ -182,14 +182,24 @@ test('起動: 設定が揃えば立ち上がり、Cognito でログインでき�
     assert.equal(login.status, 200, login.text)
     assert.deepEqual(login.json(), { name: 'alice', role: 'admin' })
     const cookie = String(login.headers['set-cookie']?.[0]).split(';')[0]!
-    assert.equal((await call(port, { path: '/api/rooms', headers: { cookie } })).status, 200)
+    const rooms = await call(port, { path: '/api/rooms', headers: { cookie } })
+    assert.equal(rooms.status, 200)
+    assert.deepEqual((rooms.json() as Array<{ name: string }>).map((r) => r.name), ['ボード1'], '既定のボードは ボード1 だけ')
     assert.deepEqual(await wsAttempt(port, { origin: publicUrl, cookie, roomId: 'none' }), { kind: 'open' })
+
+    // 画面に渡す設定(秘密を含まない)。外した道(kintone 送信・通知)は無い
+    const config = await call(port, { path: '/api/board-config', headers: { cookie } })
+    assert.deepEqual(config.json(), { recordUrl: GOOD_JSON.recordUrl, deskUrlSchemes: ['http:', 'https:'] })
+    assert.equal((await call(port, { path: '/api/board-config' })).status, 401)
+    assert.equal((await call(port, { path: '/api/notify/status', headers: { cookie } })).status, 404)
+    assert.equal((await call(port, { path: '/api/notify/recent', headers: { cookie } })).status, 404)
+    assert.equal((await call(port, { method: 'POST', path: '/api/rooms/x/kintone/sync', body: {}, headers: { cookie, origin: publicUrl } })).status, 404)
     assert.deepEqual(await wsAttempt(port, { origin: 'http://evil.test', cookie, roomId: 'none' }), { kind: 'rejected', status: 403 })
     assert.deepEqual(await wsAttempt(port, { cookie, roomId: 'none' }), { kind: 'rejected', status: 403 })
     assert.deepEqual(await wsAttempt(port, { origin: publicUrl, cookie, host: 'evil.test', roomId: 'none' }), { kind: 'rejected', status: 403 })
 
     // 書込: Origin が合えば通る
-    const create = await call(port, { method: 'POST', path: '/api/rooms', body: { name: 'ボード1' }, headers: { cookie, origin: publicUrl } })
+    const create = await call(port, { method: 'POST', path: '/api/rooms', body: { name: 'ボード2' }, headers: { cookie, origin: publicUrl } })
     assert.equal(create.status, 201, create.text)
     const forged = await call(port, { method: 'POST', path: '/api/rooms', body: { name: 'x' }, headers: { cookie, origin: 'http://evil.test' } })
     assert.equal(forged.status, 403)

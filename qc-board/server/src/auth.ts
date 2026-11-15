@@ -66,6 +66,8 @@ export interface AuthInit {
   secureCookie?: boolean
   /** Cognito・JWKS への 1 回の問い合わせを打ち切るまで(ミリ秒) */
   timeoutMs?: number
+  /** 一時的な失敗の知らせの出し先(1 行の文。秘密は入れない)。既定は標準エラー */
+  log?: (line: string) => void
 }
 
 const COOKIE = 'qc_session'
@@ -74,11 +76,16 @@ const SESSION_TTL_MS = 12 * 3600_000
 /** アクセストークンの残りがこれを切ったら、使う前に取り直す */
 const REFRESH_MARGIN_MS = 5 * 60_000
 const DEFAULT_TIMEOUT_MS = 15_000
+/** 一時的な失敗の知らせは、同じ種類なら 1 分に 1 行(窓口が落ちている間にログを埋めない) */
+const LOG_INTERVAL_MS = 60_000
 const ROLE_RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2 }
 const ADMIN_GROUPS = ['inspection-admin', 'gembase-admin']
 const MEMBER_GROUPS = ['requester']
 /** 混雑・流量制限。入力の誤りではなく、あとでやり直せば通るもの */
 const THROTTLED = new Set(['TooManyRequestsException', 'LimitExceededException', 'ThrottlingException'])
+/** 本文が Cognito の形でなくても、あとでやり直せば通る HTTP の状態(ゲートウェイの 408・429) */
+const TRANSIENT_STATUS = new Set([408, 429])
+const isBusy = (reply: { status: number; type: string }): boolean => TRANSIENT_STATUS.has(reply.status) || THROTTLED.has(reply.type)
 
 const MSG_EMPTY = 'ユーザー名とパスワードを入れてください'
 const MSG_BAD_LOGIN = 'ユーザー名またはパスワードが違います'
@@ -88,6 +95,7 @@ const MSG_NEW_PASSWORD = '初回のパスワード変更は gembase の画面で
 const MSG_CHALLENGE = 'このアカウントは追加の認証が要るため、この画面ではログインできません'
 const MSG_TOKEN = 'ログインを確認できませんでした(受け取ったトークンが想定と違います)'
 const MSG_UNAVAILABLE = 'gembase のログイン窓口に接続できません。しばらくしてからやり直してください'
+const MSG_BUSY = 'gembase のログイン窓口が混み合っています。しばらくしてからもう一度お試しください'
 
 declare module 'express-serve-static-core' {
   interface Request {
@@ -158,6 +166,9 @@ type HasHeaders = Pick<IncomingMessage, 'headers'>
 export class Auth {
   private readonly sessions = new Map<string, Session>()
   private readonly verifier: ReturnType<typeof makeVerifier>
+  private readonly endListeners = new Set<(sid: string) => void>()
+  /** 一時的な失敗の知らせを最後に出した時刻(種類ごと) */
+  private readonly lastNotice = new Map<string, number>()
 
   private constructor(
     private readonly secret: string,
@@ -166,6 +177,7 @@ export class Auth {
     private readonly now: () => number,
     private readonly secureCookie: boolean,
     private readonly timeoutMs: number,
+    private readonly log: (line: string) => void,
     jwtOptions: { issuer: string; jwksUri: string; clientId: string }
   ) {
     this.verifier = makeVerifier(jwtOptions, (uri) => this.fetchJwks(uri))
@@ -183,6 +195,7 @@ export class Auth {
       options.now ?? Date.now,
       options.secureCookie ?? false,
       options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      options.log ?? ((line) => console.error(line)),
       { issuer, jwksUri: options.cognito.jwksUri || `${issuer}/.well-known/jwks.json`, clientId }
     )
   }
@@ -198,10 +211,17 @@ export class Auth {
       ClientId: this.cognito.clientId,
       AuthParameters: { USERNAME: name, PASSWORD: password }
     })
-    if (reply.status >= 400 && reply.status < 500 && !THROTTLED.has(reply.type)) {
+    if (isBusy(reply)) {
+      this.noteTransient('cognito', reply.status === 429 || reply.status === 408 ? `HTTP ${reply.status}` : '混雑')
+      throw new AuthError('unavailable', MSG_BUSY)
+    }
+    if (reply.status >= 400 && reply.status < 500) {
       throw new AuthError('invalid', reply.type === 'NotAuthorizedException' || reply.type === 'UserNotFoundException' ? MSG_BAD_LOGIN : MSG_LOGIN_FAILED)
     }
-    if (reply.status < 200 || reply.status >= 300) throw new AuthError('unavailable', MSG_UNAVAILABLE)
+    if (reply.status < 200 || reply.status >= 300) {
+      this.noteTransient('cognito', `HTTP ${reply.status}`)
+      throw new AuthError('unavailable', MSG_UNAVAILABLE)
+    }
     const body = reply.body
     if (body && body['ChallengeName'] !== undefined) {
       throw new AuthError('challenge', body['ChallengeName'] === 'NEW_PASSWORD_REQUIRED' ? MSG_NEW_PASSWORD : MSG_CHALLENGE)
@@ -214,7 +234,7 @@ export class Auth {
     const verified = await this.verifyAccess(access)
     if (verified.role === null) throw new AuthError('forbidden', MSG_FORBIDDEN)
 
-    this.sweep()
+    this.sweepExpired()
     const sid = randomBytes(24).toString('base64url')
     const exp = this.now() + SESSION_TTL_MS
     const user: SessionUser = { name: verified.name, role: verified.role, sid }
@@ -224,7 +244,30 @@ export class Auth {
 
   logout(req: HasHeaders): void {
     const sid = this.sidFromCookie(req)
-    if (sid) this.sessions.delete(sid)
+    if (sid) this.endSession(sid)
+  }
+
+  /** セッションが終わったとき(ログアウト・期限切れ・取り直しの拒否)に、その sid で呼ばれる。接続の切断などに使う */
+  onSessionEnd(listener: (sid: string) => void): void {
+    this.endListeners.add(listener)
+  }
+
+  /** セッションを消し、聞き手に知らせる。もう無ければ何もしない。聞き手の失敗でセッションの削除を止めない */
+  private endSession(sid: string): void {
+    if (!this.sessions.delete(sid)) return
+    for (const listener of this.endListeners) {
+      try {
+        listener(sid)
+      } catch {
+        /* 聞き手の失敗は、ほかの聞き手・セッションの削除には関わらせない */
+      }
+    }
+  }
+
+  /** 期限切れのセッションを捨てる(メモリを無制限に増やさないため・期限が切れた人の接続を切るため。ログインのたびと、定期に呼ぶ) */
+  sweepExpired(): void {
+    const now = this.now()
+    for (const [sid, s] of [...this.sessions]) if (s.exp <= now) this.endSession(sid)
   }
 
   /** 試験・管理用: 生きているセッションの数 */
@@ -243,7 +286,7 @@ export class Auth {
     const s = this.sessions.get(sid)
     if (!s) return null
     if (s.exp <= this.now()) {
-      this.sessions.delete(sid)
+      this.endSession(sid)
       return null
     }
     if (s.accessExp - this.now() >= REFRESH_MARGIN_MS) return { bearer: s.access }
@@ -259,7 +302,7 @@ export class Auth {
 
   private async refresh(s: Session): Promise<RefreshOutcome> {
     const outcome = await this.refreshOnce(s).catch((): RefreshOutcome => 'transient')
-    if (outcome === 'revoked') this.sessions.delete(s.user.sid)
+    if (outcome === 'revoked') this.endSession(s.user.sid)
     return outcome
   }
 
@@ -274,10 +317,14 @@ export class Auth {
     } catch {
       return 'transient'
     }
-    if (reply.status >= 500 || THROTTLED.has(reply.type)) return 'transient'
+    if (reply.status >= 500 || isBusy(reply)) {
+      this.noteTransient('cognito', isBusy(reply) && reply.status < 500 ? '混雑' : `HTTP ${reply.status}`)
+      return 'transient'
+    }
     if (reply.status >= 400) return 'revoked'
     if (reply.status < 200 || reply.status >= 300) return 'transient'
-    const access = nonEmptyString(asObject(reply.body?.['AuthenticationResult'])?.['AccessToken'])
+    const result = asObject(reply.body?.['AuthenticationResult'])
+    const access = nonEmptyString(result?.['AccessToken'])
     if (!access) return 'transient'
 
     let verified: { name: string; role: Role | null; expMs: number }
@@ -291,6 +338,9 @@ export class Auth {
     s.access = access
     s.accessExp = verified.expMs
     s.user = { ...s.user, role: verified.role }
+    // 更新トークンを回転する設定では、応答に新しい物が入る。古い物はもう使えないので、以後はこちらで取り直す
+    const rotated = nonEmptyString(result?.['RefreshToken'])
+    if (rotated) s.refresh = rotated
     return 'ok'
   }
 
@@ -313,7 +363,8 @@ export class Auth {
       })
       status = res.status
       text = await res.text()
-    } catch {
+    } catch (e) {
+      this.noteTransient('cognito', e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError') ? '時間切れ' : '接続できない')
       throw new AuthError('unavailable', MSG_UNAVAILABLE)
     }
     let body: Record<string, unknown> | null = null
@@ -324,8 +375,21 @@ export class Auth {
     }
     const rawType = typeof body?.['__type'] === 'string' ? (body['__type'] as string) : ''
     const type = rawType.split('#').pop()!.split(':')[0]!.trim()
-    if (status >= 200 && status < 300 && body === null) throw new AuthError('unavailable', MSG_UNAVAILABLE)
+    if (status >= 200 && status < 300 && body === null) {
+      this.noteTransient('cognito', '応答を読めない')
+      throw new AuthError('unavailable', MSG_UNAVAILABLE)
+    }
     return { status, body, type }
+  }
+
+  /** 一時的な失敗(あとでやり直せば通る物)を 1 行だけ知らせる。種類ごとに 1 分に 1 回。文には種類の名前だけを入れ、応答・入力は入れない */
+  private noteTransient(topic: 'cognito' | 'jwks', detail: string): void {
+    const now = this.now()
+    const last = this.lastNotice.get(topic)
+    if (last !== undefined && now - last < LOG_INTERVAL_MS) return
+    this.lastNotice.set(topic, now)
+    const what = topic === 'cognito' ? 'Cognito の窓口' : 'Cognito の JWKS'
+    this.log(`[auth] ${what}が一時的に使えません(${detail})。ログインや gembase への送信は、戻れば自動で続きます`)
   }
 
   private async fetchJwks(uri: string): Promise<ArrayBuffer> {
@@ -334,6 +398,7 @@ export class Auth {
       if (!res.ok) throw new Error('status')
       return await res.arrayBuffer()
     } catch {
+      this.noteTransient('jwks', '取得できない')
       throw new FetchError(uri, 'JWKS を取得できません')
     }
   }
@@ -400,7 +465,7 @@ export class Auth {
     const s = this.sessions.get(sid)
     if (!s) return null
     if (s.exp <= this.now()) {
-      this.sessions.delete(sid)
+      this.endSession(sid)
       return null
     }
     return s
@@ -409,12 +474,6 @@ export class Auth {
   userFromRequest(req: HasHeaders): SessionUser | null {
     const s = this.sessionFromRequest(req)
     return s ? { ...s.user } : null
-  }
-
-  /** 期限切れのセッションを捨てる(メモリを無制限に増やさないため。ログインのたびに行う) */
-  private sweep(): void {
-    const now = this.now()
-    for (const [sid, s] of this.sessions) if (s.exp <= now) this.sessions.delete(sid)
   }
 
   /** express ミドルウェア: 指定ロール以上を要求 */

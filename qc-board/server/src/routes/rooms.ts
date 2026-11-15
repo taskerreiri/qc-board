@@ -1,11 +1,61 @@
-import express, { Router } from 'express'
+import express, { Router, type Request, type Response } from 'express'
 import type { Auth } from '../auth'
-import type { RoomManager } from '../rooms'
+import type { BoardSync } from '../gembase/sync'
+import { validateCard } from '../gembase/mapping'
+import type { Room, RoomManager } from '../rooms'
 import { SAFE_ID } from '../config'
+import { defaultsFor, type RequestCardShape } from '../../../shared/shapes'
+import { DESK_URL_SCHEMES } from '../../../shared/vocab'
+import { badBody } from './body'
 
-/** ボード一覧・依頼・履歴 */
-export function roomRoutes(auth: Auth, rooms: RoomManager): Router {
+/** 番号を待つ時計。試験では、実時間ではなく作り物の時計を進める物に差し替える */
+export interface WaitClock {
+  now(): number
+  sleep(ms: number): Promise<void>
+}
+
+export const realWaitClock: WaitClock = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+export interface RoomRouteDeps {
+  /** 受付の作成の送信を促す(フォームでカードを置いたあと) */
+  sync: Pick<BoardSync, 'kick'>
+  /** gembase の画面の URL(`{id}` を受付の $id に置き換えて使う)。カードから受付を開くため画面に渡す */
+  recordUrl: string
+  clock?: WaitClock
+}
+
+/** フォームの応答が、gembase の番号を待つ長さ(ミリ秒) */
+export const NUMBER_WAIT_MS = 10_000
+const NUMBER_POLL_MS = 200
+
+/** カードの状態の見せ方(フォームの完了画面が番号を待つのに使う)。守る欄の一部だけで、受付の中身は返さない */
+export function cardView(card: RequestCardShape) {
+  return { no: card.no, syncState: card.syncState, syncError: card.syncError, status: card.status, intakeState: card.intakeState }
+}
+
+/**
+ * 作ったカードに gembase の番号が付くのを、最大 NUMBER_WAIT_MS 待つ(カードを部屋の中で読み続けるだけで、HTTP は使わない)。
+ * 番号が付いた・受付に紐付いた・断られた(エラー)・下書きに回った時点で返す。間に合わなければ no は空、syncState は送信待ち
+ */
+async function waitForNumber(room: Room, shapeId: string, clock: WaitClock): Promise<{ no: string; syncState: string }> {
+  const deadline = clock.now() + NUMBER_WAIT_MS
+  for (;;) {
+    const card = room.getCard(shapeId)
+    if (!card) return { no: '', syncState: '送信待ち' } // 待っている間に消された
+    if (card.gembaseId !== '' || card.no !== '' || card.syncState === 'エラー' || card.syncState === '下書き') return { no: card.no, syncState: card.syncState }
+    if (clock.now() >= deadline) return { no: '', syncState: card.syncState === '' ? '送信待ち' : card.syncState }
+    await clock.sleep(NUMBER_POLL_MS)
+  }
+}
+
+/** ボード一覧・依頼フォーム・カードの状態・画面に渡す設定 */
+export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps): Router {
   const r = Router()
+  const clock = deps.clock ?? realWaitClock
+
   r.get('/api/rooms', auth.require('viewer'), async (_req, res) => {
     res.json(await rooms.list())
   })
@@ -19,6 +69,11 @@ export function roomRoutes(auth: Auth, rooms: RoomManager): Router {
     res.status(201).json(await rooms.create(name))
   })
 
+  // 画面に渡す設定。トークンなどの秘密は入れない(gembase の画面の URL の型と、机の URL を開いてよい scheme だけ)
+  r.get('/api/board-config', auth.require('viewer'), (_req, res) => {
+    res.json({ recordUrl: deps.recordUrl, deskUrlSchemes: DESK_URL_SCHEMES })
+  })
+
   r.get('/api/rooms/:id/requests', auth.require('viewer'), async (req, res) => {
     const list = await rooms.listRequests(String(req.params['id']))
     if (!list) {
@@ -28,20 +83,40 @@ export function roomRoutes(auth: Auth, rooms: RoomManager): Router {
     res.json(list)
   })
 
+  // カード 1 枚の同期の状態(フォームの完了画面が、番号が付くのを待つのに読む)
+  r.get('/api/rooms/:id/cards/:shapeId', auth.require('viewer'), async (req, res) => {
+    const room = await rooms.get(String(req.params['id']))
+    const card = room?.getCard(String(req.params['shapeId']))
+    if (!card) {
+      res.status(404).json({ error: 'not found' })
+      return
+    }
+    res.json(cardView(card))
+  })
+
   // 依頼フォームからの投入(カード作成はサーバー側。添付画像は先に /api/uploads へ PUT しておく)
-  r.post('/api/rooms/:id/requests', auth.require('member'), express.json({ limit: '1mb' }), async (req, res) => {
+  r.post('/api/rooms/:id/requests', auth.require('member'), express.json({ limit: '1mb' }), badBody, async (req: Request, res: Response) => {
     const b = req.body ?? {}
     const str = (v: unknown, max = 200) => String(v ?? '').slice(0, max)
     const input = {
       title: str(b.title) || '検査依頼',
+      project: str(b.project),
       dept: str(b.dept),
       partNo: str(b.partNo),
+      inspMethod: str(b.inspMethod, 20),
+      weldNo: str(b.weldNo),
       lot: str(b.lot),
       qty: str(b.qty, 20),
       note: str(b.note, 2000),
-      dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(b.dueDate ?? '')) ? String(b.dueDate) : '',
+      dueDate: str(b.dueDate, 20).trim(),
       priority: b.priority === '至急' ? ('至急' as const) : ('通常' as const),
-      requester: str(b.requester, 40) || req.user!.name
+      requester: str(b.requester, 40)
+    }
+    // gembase へ送れるかを先に見る(送れない物はカードにしない。画面に不足を返す)
+    const errors = validateCard({ ...defaultsFor('request-card'), ...input, id: '', x: 0, y: 0, z: 0, by: '', updatedAt: 0 } as RequestCardShape)
+    if (errors.length > 0) {
+      res.status(400).json({ errors })
+      return
     }
     const images = (Array.isArray(b.images) ? b.images : [])
       .filter((i: { id?: string }) => typeof i?.id === 'string' && SAFE_ID.test(i.id))
@@ -52,13 +127,18 @@ export function roomRoutes(auth: Auth, rooms: RoomManager): Router {
         w: Number(i.w) || 400,
         h: Number(i.h) || 300
       }))
-    const card = await rooms.createRequest(String(req.params['id']), req.user!, input, images)
-    if (!card) {
+    const roomId = String(req.params['id'])
+    // カードを置くと、置いた人のセッションでの gembase への送信が始まる。下の kick は、その巡回に合流する(二重には送らない)
+    const card = await rooms.createRequest(roomId, req.user!, input, images)
+    const room = card ? await rooms.get(roomId) : null
+    if (!card || !room) {
       res.status(404).json({ error: 'not found' })
       return
     }
-    console.log(`[request] ${card.id} on ${req.params['id']} by ${req.user!.name}`)
-    res.status(201).json({ id: card.id, no: card.no })
+    console.log(`[request] ${card.id} on ${roomId} by ${req.user!.name}`)
+    void deps.sync.kick(roomId)
+    const done = await waitForNumber(room, card.id, clock)
+    res.status(201).json({ id: card.id, ...done })
   })
 
   r.get('/api/rooms/:id/history', auth.require('viewer'), async (req, res) => {
@@ -71,6 +151,5 @@ export function roomRoutes(auth: Auth, rooms: RoomManager): Router {
     res.json(list)
   })
 
-  // ---- 画像などのアップロード -------------------------------------------
   return r
 }

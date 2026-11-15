@@ -1,0 +1,623 @@
+/**
+ * ボードの道(routes/rooms.ts・routes/intake-state.ts・routes/admin.ts)の試験。
+ * 本物の Auth(作り物の Cognito)・RoomManager(一時フォルダ)・createBoardSync(作り物の gembase と時計)をつなぎ、
+ * アプリをポート 0 で listen して HTTP で叩く。番号を待つ 10 秒は、作り物の時計を進めるだけで過ぎる。
+ */
+import { test, mock } from 'node:test'
+import assert from 'node:assert/strict'
+import express from 'express'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer, type Server } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Auth } from '../src/auth'
+import { GembaseError } from '../src/gembase/client'
+import { createBoardSync, type BoardSync } from '../src/gembase/sync'
+import { originGuard } from '../src/origin'
+import { RoomManager, type Room } from '../src/rooms'
+import { adminRoutes } from '../src/routes/admin'
+import { intakeStateRoutes } from '../src/routes/intake-state'
+import { roomRoutes } from '../src/routes/rooms'
+import { defaultsFor } from '../../shared/shapes'
+import { CLIENT_ID, POOL_ID, REGION, createFakeCognito } from './cognito-fake'
+import { call, close, listen, type Reply } from './http-helper'
+import { Client, FakeClock, FakeGembase, PUBLIC_URL, REQUEST_TOKEN, SECRET, TOKEN, user } from './sync-harness'
+
+const PW = 'Pw-SECRET-do-not-leak-1'
+const RECORD_URL = 'https://gembase.test/#/intake/{id}'
+const MSG_AFTER_SORT = '仕分け後は朝の画面で操作してください'
+
+/** 依頼フォームの本文(値は作り物) */
+const FORM = {
+  project: '試験工事',
+  requester: '試験者',
+  dept: '試験部',
+  partNo: 'Z9-M0001',
+  lot: 'L1',
+  qty: '3',
+  inspMethod: '外観',
+  weldNo: '',
+  title: '試験依頼',
+  dueDate: '2026-12-01',
+  priority: '至急',
+  note: '試験のメモ',
+  images: []
+}
+
+interface Fixture {
+  server: Server
+  port: number
+  publicUrl: string
+  auth: Auth
+  rm: RoomManager
+  sync: BoardSync
+  gembase: FakeGembase
+  clock: FakeClock
+  room: Room
+  /** 標準出力・標準エラーに出た物(トークンが無いことを見る) */
+  logs: string[]
+  admin: string
+  member: string
+  sidOf(cookie: string): string
+  post(path: string, cookie: string | undefined, body: unknown, headers?: Record<string, string>): Promise<Reply>
+  get(path: string, cookie?: string): Promise<Reply>
+  dispose(): Promise<void>
+}
+
+async function fixture(over: { auth?: (a: Auth) => Auth } = {}): Promise<Fixture> {
+  const dir = await mkdtemp(join(tmpdir(), 'qc-routes-'))
+  const logs: string[] = []
+  const restores = (['log', 'error', 'warn', 'info'] as const).map((k) => mock.method(console, k, (...args: unknown[]) => void logs.push(args.map(String).join(' '))))
+  const cognito = createFakeCognito()
+  cognito.users.set('admin1', { password: PW, groups: ['inspection-admin'] })
+  cognito.users.set('member1', { password: PW, groups: ['requester'] })
+  const auth = Auth.init({
+    secret: 'test-secret-0123456789abcdef',
+    cognito: { region: REGION, userPoolId: POOL_ID, clientId: CLIENT_ID },
+    fetchImpl: cognito.fetchImpl,
+    log: (line) => void logs.push(line)
+  })
+  const routeAuth = over.auth ? over.auth(auth) : auth
+  const rooms = new RoomManager(dir)
+  const gembase = new FakeGembase()
+  const clock = new FakeClock()
+  const sync = createBoardSync({
+    rooms,
+    gembase,
+    auth,
+    config: { intakeToken: TOKEN, requestToken: REQUEST_TOKEN, publicUrl: PUBLIC_URL, retrySec: 30 },
+    secret: SECRET,
+    now: clock.now,
+    setTimer: clock.setTimer
+  })
+  await sync.start()
+  const meta = await rooms.create('試験ボード')
+  const room = (await rooms.get(meta.id))!
+
+  const server = createServer()
+  const port = await listen(server)
+  const publicUrl = `http://127.0.0.1:${port}`
+  const app = express()
+  app.use(originGuard(publicUrl, port))
+  // 番号を待つ間は、実時間ではなく作り物の時計を進める(setImmediate を挟んで、gembase への送信の続きを先に走らせる)
+  const sleepClock = {
+    now: clock.now,
+    sleep: async (ms: number): Promise<void> => {
+      await new Promise((r) => setImmediate(r))
+      await clock.advance(ms)
+    }
+  }
+  app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock }))
+  app.use(intakeStateRoutes(routeAuth, rooms, { gembase, sync }))
+  app.use(adminRoutes(routeAuth, rooms, async () => null))
+  server.on('request', app)
+
+  const cookieFor = async (name: string): Promise<string> => (await auth.login(name, PW)).cookie.split(';')[0]!
+  const f: Fixture = {
+    server,
+    port,
+    publicUrl,
+    auth,
+    rm: rooms,
+    sync,
+    gembase,
+    clock,
+    room,
+    logs,
+    admin: await cookieFor('admin1'),
+    member: await cookieFor('member1'),
+    sidOf: (cookie) => auth.userFromRequest({ headers: { cookie } } as never)!.sid,
+    post: (path, cookie, body, headers = {}) => call(port, { method: 'POST', path, body, headers: { origin: publicUrl, ...(cookie ? { cookie } : {}), ...headers } }),
+    get: (path, cookie) => call(port, { path, headers: cookie ? { cookie } : {} }),
+    async dispose() {
+      gembase.releaseAll()
+      await close(server)
+      await sync.stop()
+      await rooms.closeAll()
+      for (const r of restores) r.mock.restore()
+      await rm(dir, { recursive: true, force: true })
+    }
+  }
+  return f
+}
+
+async function withFixture(fn: (f: Fixture) => Promise<void>, over: Parameters<typeof fixture>[0] = {}): Promise<void> {
+  const f = await fixture(over)
+  try {
+    await fn(f)
+  } finally {
+    await f.dispose()
+  }
+}
+
+const formPath = (f: Fixture): string => `/api/rooms/${f.room.id}/requests`
+const cardPath = (f: Fixture, shapeId: string): string => `/api/rooms/${f.room.id}/cards/${shapeId}`
+const statePath = (f: Fixture, shapeId: string): string => `${cardPath(f, shapeId)}/intake-state`
+
+/** フォームから受付を作り、番号が付くまで進める。作ったカードの id を返す */
+async function createLinked(f: Fixture, body: Record<string, unknown> = {}): Promise<string> {
+  const r = await f.post(formPath(f), f.member, { ...FORM, ...body })
+  assert.equal(r.status, 201, r.text)
+  const { id, no } = r.json() as { id: string; no: string }
+  assert.match(no, /^R-\d{4}$/)
+  return id
+}
+
+const protectedOf = (f: Fixture, id: string) => {
+  const c = f.room.getCard(id)!
+  return { no: c.no, gembaseId: c.gembaseId, gembaseRevision: c.gembaseRevision, status: c.status, intakeState: c.intakeState, syncState: c.syncState, syncError: c.syncError }
+}
+
+// ---- 既定のボード ----------------------------------------------------------------
+test('既定のボードは「ボード1」だけ(部署名を既定にしない)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qc-rooms-'))
+  const log = mock.method(console, 'log', () => undefined)
+  try {
+    const rooms = new RoomManager(dir)
+    await rooms.init()
+    assert.deepEqual((await rooms.list()).map((m) => m.name), ['ボード1'])
+  } finally {
+    log.mock.restore()
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---- 依頼フォーム ------------------------------------------------------------------
+test('フォーム: 必須の欠けは 400 と文(errors)で断り、カードも作らず gembase にも送らない', async () => {
+  await withFixture(async (f) => {
+    const r = await f.post(formPath(f), f.member, { ...FORM, project: '', partNo: '  ', inspMethod: '', dueDate: 'あした' })
+    assert.equal(r.status, 400)
+    const { errors } = r.json() as { errors: string[] }
+    assert.ok(errors.includes('工事名を入れてください'), String(errors))
+    assert.ok(errors.includes('品番を入れてください'))
+    assert.ok(errors.includes('検査方法を選んでください'))
+    assert.ok(errors.some((e) => e.includes('希望納期')))
+    assert.deepEqual(Object.keys(r.json() as object), ['errors'])
+    // UT は溶接線が要る・数量は数
+    const ut = await f.post(formPath(f), f.member, { ...FORM, inspMethod: 'UT', weldNo: '', qty: 'たくさん' })
+    assert.equal(ut.status, 400)
+    assert.ok((ut.json() as { errors: string[] }).errors.includes('UT は溶接線を入れてください'))
+    assert.ok((ut.json() as { errors: string[] }).errors.some((e) => e.includes('数量')))
+    // 依頼者も必須(黙ってログイン名にしない)
+    const noRequester = await f.post(formPath(f), f.member, { ...FORM, requester: '' })
+    assert.equal(noRequester.status, 400)
+    assert.deepEqual(f.room.listShapes(), [])
+    assert.equal(f.gembase.calls.length, 0)
+  })
+})
+
+test('フォーム: member だけ(未ログイン 401・Origin 違い 403)。本文が壊れていれば固定の文で 400', async () => {
+  await withFixture(async (f) => {
+    assert.equal((await f.post(formPath(f), undefined, FORM)).status, 401)
+    assert.equal((await f.post(formPath(f), f.member, FORM, { origin: 'http://evil.test' })).status, 403)
+    const broken = await call(f.port, { method: 'POST', path: formPath(f), rawJson: '{"project":', headers: { cookie: f.member, origin: f.publicUrl } })
+    assert.equal(broken.status, 400)
+    assert.deepEqual(broken.json(), { error: 'リクエストの形が正しくありません' })
+    assert.deepEqual(f.room.listShapes(), [])
+  })
+})
+
+test('フォーム: ボードが無ければ 404', async () => {
+  await withFixture(async (f) => {
+    const r = await f.post('/api/rooms/b_nothing/requests', f.member, FORM)
+    assert.equal(r.status, 404)
+    assert.equal(f.gembase.calls.length, 0)
+  })
+})
+
+test('フォーム: gembase が速ければ 201 に番号が入る。作った人の bearer で、ボードの図面ではなく受付の欄だけを送る', async () => {
+  await withFixture(async (f) => {
+    const t0 = f.clock.t
+    const r = await f.post(formPath(f), f.member, FORM)
+    assert.equal(r.status, 201, r.text)
+    const body = r.json() as { id: string; no: string; syncState: string }
+    assert.deepEqual(Object.keys(body).sort(), ['id', 'no', 'syncState'])
+    assert.equal(body.no, 'R-0001')
+    assert.equal(body.syncState, '')
+    assert.ok(f.clock.t - t0 < 1000, `番号が付いたあとも待った(${f.clock.t - t0}ms)`)
+
+    const card = f.room.getCard(body.id)!
+    assert.equal(card.no, 'R-0001')
+    assert.equal(card.gembaseId, '1')
+    assert.equal(card.project, '試験工事')
+    assert.equal(card.priority, '至急')
+    assert.equal(card.requester, '試験者')
+    assert.equal(card.title, '試験依頼')
+    // 作った人(member1)のトークンで作る
+    assert.equal(f.gembase.calls.length, 1)
+    assert.deepEqual(f.gembase.calls[0]!.cred, await f.auth.credentialFor(f.sidOf(f.member)))
+    assert.equal(f.gembase.calls[0]!.record['source']!.value, 'board')
+  })
+})
+
+test('フォーム: 添付の画像は安全な id だけを最大 20 枚まで、横に並べて紐付ける。守る欄は入力で決められない', async () => {
+  await withFixture(async (f) => {
+    const images = [{ id: '../x' }, { id: 'a b' }, { id: 'ok1.png', name: '図面', w: 600, h: 300 }, ...Array.from({ length: 30 }, (_, i) => ({ id: `img${i}.png`, w: 10, h: 10 }))]
+    const r = await f.post(formPath(f), f.member, { ...FORM, images, no: 'R-9999', status: '完了', intakeState: '取消', gembaseId: '77', syncState: 'エラー' })
+    assert.equal(r.status, 201, r.text)
+    const card = f.room.getCard((r.json() as { id: string }).id)!
+    assert.equal(card.linkedShapeIds.length, 20)
+    const first = f.room.shapes.get(card.linkedShapeIds[0]!)!
+    assert.equal(first.get('src'), '/api/uploads/ok1.png')
+    assert.equal(first.get('name'), '図面')
+    assert.equal(card.no, 'R-0001')
+    assert.equal(card.status, '受付')
+    assert.equal(card.gembaseId, '1')
+    assert.equal(card.intakeState, '確定')
+  })
+})
+
+test('フォーム: gembase が遅ければ 10 秒待って 201(no は空・送信待ち)。あとで番号が付く', async () => {
+  await withFixture(async (f) => {
+    const release = f.gembase.hold('create')
+    const t0 = f.clock.t
+    const r = await f.post(formPath(f), f.member, FORM)
+    assert.equal(r.status, 201, r.text)
+    const body = r.json() as { id: string; no: string; syncState: string }
+    assert.equal(body.no, '')
+    assert.equal(body.syncState, '送信待ち')
+    const waited = f.clock.t - t0
+    assert.ok(waited >= 10_000 && waited < 11_000, `待ちは 10 秒(${waited}ms)`)
+
+    // 番号を待つ画面は GET で見る
+    const before = await f.get(cardPath(f, body.id), f.member)
+    assert.deepEqual(before.json(), { no: '', syncState: '送信待ち', syncError: '', status: '受付', intakeState: '' })
+    release()
+    await f.sync.kick(f.room.id)
+    const after = await f.get(cardPath(f, body.id), f.member)
+    assert.deepEqual(after.json(), { no: 'R-0001', syncState: '', syncError: '', status: '受付', intakeState: '確定' })
+    assert.equal(f.gembase.calls.length, 1, '二重に作った')
+  })
+})
+
+test('フォーム: gembase が入力を断ったら、10 秒待たずに エラー で返す(GET で文が読める)', async () => {
+  await withFixture(async (f) => {
+    f.gembase.script = () => new GembaseError('invalid', 400, 'INVALID_RECORD', 'x', [{ field: 'project', message: '登録されていない工事です' }])
+    const t0 = f.clock.t
+    const r = await f.post(formPath(f), f.member, FORM)
+    assert.equal(r.status, 201)
+    const body = r.json() as { id: string; no: string; syncState: string }
+    assert.deepEqual({ no: body.no, syncState: body.syncState }, { no: '', syncState: 'エラー' })
+    assert.ok(f.clock.t - t0 < 1000)
+    assert.equal(((await f.get(cardPath(f, body.id), f.member)).json() as { syncError: string }).syncError, 'project: 登録されていない工事です')
+  })
+})
+
+// ---- カードの状態の読み出し ----------------------------------------------------------
+test('GET カード: 番号・同期・状態・受付の状態だけを返す。ボード・カード・図形の種類が違えば 404、未ログインは 401', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const ok = await f.get(cardPath(f, id), f.member)
+    assert.equal(ok.status, 200)
+    assert.deepEqual(ok.json(), { no: 'R-0001', syncState: '', syncError: '', status: '受付', intakeState: '確定' })
+    assert.equal((await f.get(cardPath(f, id), f.admin)).status, 200)
+
+    f.room.putShape({ ...defaultsFor('note'), id: 's_note', x: 0, y: 0, z: 1, by: 'x', updatedAt: 1 } as never, 'x')
+    assert.equal((await f.get(cardPath(f, 's_note'), f.member)).status, 404, '依頼カードでない図形')
+    assert.equal((await f.get(cardPath(f, 's_nothing'), f.member)).status, 404)
+    assert.equal((await f.get(`/api/rooms/b_nothing/cards/${id}`, f.member)).status, 404)
+    assert.equal((await f.get(cardPath(f, id))).status, 401)
+  })
+})
+
+// ---- 受付の操作 ----------------------------------------------------------------------
+test('受付の操作: member は 403、未ログインは 401、Origin 違いは 403。gembase には何も送らない', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const updates = f.gembase.updates.length
+    const queries = f.gembase.queries.length
+    assert.equal((await f.post(statePath(f, id), f.member, { to: '取消', reason: '理由' })).status, 403)
+    assert.equal((await f.post(statePath(f, id), undefined, { to: '取消', reason: '理由' })).status, 401)
+    assert.equal((await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' }, { origin: 'http://evil.test' })).status, 403)
+    assert.equal(f.gembase.updates.length, updates)
+    assert.equal(f.gembase.queries.length, queries)
+    assert.equal(f.room.getCard(id)!.intakeState, '確定')
+  })
+})
+
+test('確定: 差戻しの受付を、操作した人の bearer と読んだ版で、intake_state だけを PUT する。カードは読み戻されて 確定・受付', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    f.gembase.byId('1').intakeState = '差戻し'
+    f.gembase.change('1', { return_reason: '品番を直してください' }) // 版が進む(カードの版は古い)
+    const r = await f.post(statePath(f, id), f.admin, { to: '確定', reason: '無視される理由' })
+    assert.equal(r.status, 200, r.text)
+    assert.deepEqual(r.json(), { no: 'R-0001', syncState: '', syncError: '', status: '受付', intakeState: '確定' })
+
+    assert.equal(f.gembase.updates.length, 1)
+    const u = f.gembase.updates[0]!
+    assert.equal(u.app, 'intake')
+    assert.equal(u.id, '1')
+    assert.deepEqual(u.record, { intake_state: { value: '確定' } })
+    assert.equal(u.revision, '2', '読んだ版で送る(カードが覚えていた版ではない)')
+    const adminCred = await f.auth.credentialFor(f.sidOf(f.admin))
+    assert.deepEqual(u.cred, adminCred)
+    // 読んだのも同じ人。読み戻しはボード用トークン
+    const reads = f.gembase.queries.filter((q) => q.app === 'intake')
+    assert.deepEqual(reads.at(-2)!.cred, adminCred)
+    assert.deepEqual(reads.at(-1)!.cred, { token: TOKEN })
+
+    const card = f.room.getCard(id)!
+    assert.equal(card.intakeState, '確定')
+    assert.equal(card.gembaseRevision, f.gembase.byId('1').revision)
+    assert.equal(card.syncState, '')
+  })
+})
+
+test('直しの送信待ち(更新待ち)のカードでも、操作の結果と新しい版をカードに写す(次の送信が古い版で衝突しない)。直しは残る', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const member = new Client(f.room, user('member1', f.sidOf(f.member)))
+    member.set(id, { note: '送る前の直し' })
+    assert.equal(f.room.getCard(id)!.syncState, '更新待ち')
+    const r = await f.post(statePath(f, id), f.admin, { to: '差戻し', reason: '理由' })
+    assert.equal(r.status, 200, r.text)
+    const card = f.room.getCard(id)!
+    assert.equal(card.intakeState, '差戻し')
+    assert.equal(card.status, '差戻し')
+    assert.equal(card.gembaseRevision, f.gembase.byId('1').revision, '版が古いまま')
+    assert.equal(card.syncState, '更新待ち')
+    assert.equal(card.note, '送る前の直し')
+    // そのあとの直しの送信は、新しい版で通る(衝突して読み直しにならない)
+    await f.clock.advance(2000)
+    assert.equal(f.room.getCard(id)!.syncState, '')
+    assert.equal(f.gembase.byId('1').record['note']!.value, '送る前の直し')
+    assert.equal(f.gembase.byId('1').intakeState, '差戻し')
+  })
+})
+
+test('差戻し: 確定の受付を、理由(前後の空白は落とす)つきで intake_state・return_reason・sorted_at(空)だけ PUT する。カードは 差戻し', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const r = await f.post(statePath(f, id), f.admin, { to: '差戻し', reason: '  図面が足りません  ' })
+    assert.equal(r.status, 200, r.text)
+    assert.deepEqual(r.json(), { no: 'R-0001', syncState: '', syncError: '', status: '差戻し', intakeState: '差戻し' })
+    assert.deepEqual(f.gembase.updates[0]!.record, {
+      intake_state: { value: '差戻し' },
+      return_reason: { value: '図面が足りません' },
+      sorted_at: { value: '' }
+    })
+    assert.equal(f.gembase.byId('1').intakeState, '差戻し')
+    assert.equal(f.room.getCard(id)!.status, '差戻し')
+  })
+})
+
+test('取消: 確定の受付を、理由つきで intake_state・return_reason だけ PUT する。カードは 取消', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const r = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '依頼の取り下げ' })
+    assert.equal(r.status, 200, r.text)
+    assert.deepEqual(f.gembase.updates[0]!.record, { intake_state: { value: '取消' }, return_reason: { value: '依頼の取り下げ' } })
+    assert.equal(f.room.getCard(id)!.intakeState, '取消')
+    assert.equal(f.room.getCard(id)!.status, '取消')
+  })
+})
+
+test('差戻し・取消の理由: 空・空白だけ・文字でない・2000 文字超は 400 で、gembase に何も送らない。確定は理由が要らない', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const queries = f.gembase.queries.length
+    for (const to of ['差戻し', '取消']) {
+      for (const reason of [undefined, '', '   ', '\n\t', 5, null, ['x'], 'あ'.repeat(2001)]) {
+        const r = await f.post(statePath(f, id), f.admin, { to, ...(reason === undefined ? {} : { reason }) })
+        assert.equal(r.status, 400, `${to} ${JSON.stringify(reason)?.slice(0, 20)}`)
+        assert.equal(typeof (r.json() as { error: string }).error, 'string')
+      }
+    }
+    assert.equal(f.gembase.updates.length, 0)
+    assert.equal(f.gembase.queries.length, queries, '検査に落ちた操作が gembase を読んだ')
+    // ちょうど 2000 文字は通る
+    const ok = await f.post(statePath(f, id), f.admin, { to: '取消', reason: 'あ'.repeat(2000) })
+    assert.equal(ok.status, 200, ok.text)
+    // 大きすぎる本体も固定の文で 400
+    const id2 = await createLinked(f)
+    const huge = await f.post(statePath(f, id2), f.admin, { to: '取消', reason: 'x'.repeat(100_000) })
+    assert.equal(huge.status, 400)
+    assert.equal(huge.text.includes('xxxxxxxx'), false)
+  })
+})
+
+test('行き先が 確定・差戻し・取消 でなければ 400', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    for (const body of [{}, { to: '完了' }, { to: '要確認' }, { to: 5 }, { to: ['確定'] }, { reason: 'x' }]) {
+      assert.equal((await f.post(statePath(f, id), f.admin, body)).status, 400, JSON.stringify(body))
+    }
+    assert.equal(f.gembase.updates.length, 0)
+  })
+})
+
+test('遷移の表: 確定は 要確認・差戻し から、差戻しは 要確認・確定 から、取消は 要確認・確定・差戻し から。ほかは 409 で何も書かない', async () => {
+  const table: Record<string, Record<string, number>> = {
+    要確認: { 確定: 200, 差戻し: 200, 取消: 200 },
+    確定: { 確定: 409, 差戻し: 200, 取消: 200 },
+    差戻し: { 確定: 200, 差戻し: 409, 取消: 200 },
+    取消: { 確定: 409, 差戻し: 409, 取消: 409 }
+  }
+  for (const [from, row] of Object.entries(table)) {
+    for (const [to, want] of Object.entries(row)) {
+      await withFixture(async (f) => {
+        const id = await createLinked(f)
+        f.gembase.byId('1').intakeState = from
+        const r = await f.post(statePath(f, id), f.admin, { to, reason: '理由' })
+        assert.equal(r.status, want, `${from} → ${to}: ${r.text}`)
+        assert.equal(f.gembase.updates.length, want === 200 ? 1 : 0, `${from} → ${to}`)
+        if (want === 409) {
+          assert.equal(typeof (r.json() as { error: string }).error, 'string')
+          assert.equal(f.gembase.byId('1').intakeState, from)
+        }
+      })
+    }
+  }
+})
+
+test('遷移の検査はカードの intakeState ではなく、読み直した gembase の受付で行う', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f) // カードは 確定
+    f.gembase.byId('1').intakeState = '取消' // ほかで取り消された(カードはまだ知らない)
+    assert.equal(f.room.getCard(id)!.intakeState, '確定')
+    const r = await f.post(statePath(f, id), f.admin, { to: '差戻し', reason: '理由' })
+    assert.equal(r.status, 409)
+    assert.equal(f.gembase.updates.length, 0)
+    // 逆に、カードが古く「取消」でも、gembase が 確定 なら動かせる
+    const id2 = await createLinked(f)
+    f.room.setServerFields(id2, { intakeState: '取消' })
+    assert.equal((await f.post(statePath(f, id2), f.admin, { to: '差戻し', reason: '理由' })).status, 200)
+  })
+})
+
+test('仕分け済み(sorted_at が空でない)は 409「仕分け後は朝の画面で操作してください」。何も書かず、カードも変えない', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    f.gembase.change('1', { sorted_at: '2026-12-01T09:00:00+09:00' })
+    const before = protectedOf(f, id)
+    for (const to of ['確定', '差戻し', '取消']) {
+      const r = await f.post(statePath(f, id), f.admin, { to, reason: '理由' })
+      assert.equal(r.status, 409, to)
+      assert.deepEqual(r.json(), { error: MSG_AFTER_SORT })
+    }
+    assert.equal(f.gembase.updates.length, 0)
+    assert.deepEqual(protectedOf(f, id), before)
+  })
+})
+
+test('gembase が断ったら 4xx(GembaseError の文)で返し、カードの守る欄は変えない(403・409・400・404)', async () => {
+  const cases: Array<[string, GembaseError, number]> = [
+    ['FIELD_LOCKED', new GembaseError('rejected', 403, 'FIELD_LOCKED', 'この欄は固定されています'), 403],
+    ['RECORD_LOCKED', new GembaseError('rejected', 403, 'RECORD_LOCKED', '受付が固定されています'), 403],
+    ['CONFLICT', new GembaseError('conflict', 409, 'CONFLICT', '版が違います'), 409],
+    ['INVALID_RECORD', new GembaseError('invalid', 400, 'INVALID_RECORD', 'x', [{ field: 'return_reason', message: '長すぎます' }]), 400],
+    ['NOT_FOUND', new GembaseError('rejected', 404, 'RECORD_NOT_FOUND', '受付がありません'), 404]
+  ]
+  for (const [label, err, status] of cases) {
+    await withFixture(async (f) => {
+      const id = await createLinked(f)
+      const before = protectedOf(f, id)
+      f.gembase.updateScript = () => err
+      const r = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' })
+      assert.equal(r.status, status, `${label}: ${r.text}`)
+      assert.equal(typeof (r.json() as { error: string }).error, 'string')
+      if (label === 'FIELD_LOCKED') assert.ok((r.json() as { error: string }).error.includes('この欄は固定されています'))
+      if (label === 'INVALID_RECORD') assert.ok((r.json() as { error: string }).error.includes('長すぎます'))
+      assert.deepEqual(protectedOf(f, id), before, `${label}: カードが変わった`)
+      assert.equal(f.gembase.byId('1').intakeState, '確定')
+    })
+  }
+})
+
+test('gembase に届かなければ 503(読めない・書けないどちらでも)。カードは変えず、書けなかった PUT は 1 回だけ', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const before = protectedOf(f, id)
+    f.gembase.queryScript = () => new GembaseError('unavailable', 0, 'NETWORK_ERROR', 'down')
+    const readFail = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' })
+    assert.equal(readFail.status, 503)
+    assert.equal(f.gembase.updates.length, 0)
+    f.gembase.queryScript = () => 'ok'
+    f.gembase.updateScript = () => new GembaseError('unavailable', 503, 'HTTP_503', 'down')
+    const writeFail = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' })
+    assert.equal(writeFail.status, 503)
+    assert.equal(f.gembase.updates.length, 1)
+    assert.deepEqual(protectedOf(f, id), before)
+  })
+})
+
+test('見つからない・まだ gembase に無いカードは 404・409', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    assert.equal((await f.post(`/api/rooms/b_nothing/cards/${id}/intake-state`, f.admin, { to: '確定' })).status, 404)
+    assert.equal((await f.post(statePath(f, 's_nothing'), f.admin, { to: '確定' })).status, 404)
+    f.room.putShape({ ...defaultsFor('note'), id: 's_note', x: 0, y: 0, z: 1, by: 'x', updatedAt: 1 } as never, 'x')
+    assert.equal((await f.post(statePath(f, 's_note'), f.admin, { to: '確定' })).status, 404)
+    // 受付が無いカード(送信待ちのまま)
+    const release = f.gembase.hold('create')
+    const draft = (await f.post(formPath(f), f.member, FORM)).json() as { id: string }
+    const r = await f.post(statePath(f, draft.id), f.admin, { to: '取消', reason: '理由' })
+    assert.equal(r.status, 409)
+    release()
+    // 受付が gembase から消えている
+    f.gembase.stored.clear()
+    assert.equal((await f.post(statePath(f, id), f.admin, { to: '確定' })).status, 404)
+    assert.equal(f.gembase.updates.length, 0)
+  })
+})
+
+test('操作した人の資格が取れないとき: セッションが無ければ 401、今は取れないだけなら 503。どちらも gembase に触らない', async () => {
+  for (const [cred, status] of [
+    [null, 401],
+    [{ unavailable: true as const }, 503]
+  ] as const) {
+    await withFixture(
+      async (f) => {
+        const id = await createLinked(f)
+        const queries = f.gembase.queries.length
+        const r = await f.post(statePath(f, id), f.admin, { to: '取消', reason: '理由' })
+        assert.equal(r.status, status, JSON.stringify(cred))
+        assert.equal(f.gembase.updates.length, 0)
+        assert.equal(f.gembase.queries.length, queries)
+      },
+      { auth: (a) => Object.assign(Object.create(a) as Auth, { credentialFor: async () => cred }) }
+    )
+  }
+})
+
+// ---- 設定・外した道 ----------------------------------------------------------------
+test('/api/board-config: recordUrl と deskUrlSchemes だけ(トークン・bearer を入れない)。未ログインは 401', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    await f.post(statePath(f, id), f.admin, { to: '差戻し', reason: '理由' })
+    for (const cookie of [f.member, f.admin]) {
+      const r = await f.get('/api/board-config', cookie)
+      assert.equal(r.status, 200)
+      assert.deepEqual(r.json(), { recordUrl: RECORD_URL, deskUrlSchemes: ['http:', 'https:'] })
+      for (const secret of [TOKEN, REQUEST_TOKEN, 'eyJ', 'Bearer', PW]) assert.equal(r.text.includes(secret), false, `board-config に ${secret} が入った`)
+    }
+    assert.equal((await f.get('/api/board-config')).status, 401)
+  })
+})
+
+test('どの道も、ログにトークンを出さない(ボード用・依頼用・利用者の bearer・パスワード・理由の文)', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    f.gembase.updateScript = (n) => (n === 0 ? new GembaseError('rejected', 403, 'FIELD_LOCKED', 'この欄は固定されています') : 'ok')
+    await f.post(statePath(f, id), f.admin, { to: '取消', reason: 'REASON-SECRET-文' })
+    await f.post(statePath(f, id), f.admin, { to: '取消', reason: 'REASON-SECRET-文' })
+    await f.get('/api/board-config', f.member)
+    const bearer = (await f.auth.credentialFor(f.sidOf(f.admin))) as { bearer: string }
+    const all = f.logs.join('\n')
+    for (const secret of [TOKEN, REQUEST_TOKEN, bearer.bearer, PW, 'REASON-SECRET']) assert.equal(all.includes(secret), false, `ログに ${secret.slice(0, 12)} が出た`)
+  })
+})
+
+test('外した道: kintone 送信・通知は 404(ログイン済みでも)。保守の道(バックアップ・アーカイブ)は admin だけ残る', async () => {
+  await withFixture(async (f) => {
+    for (const cookie of [f.admin, f.member]) {
+      assert.equal((await f.post(`/api/rooms/${f.room.id}/kintone/sync`, cookie, {})).status, 404)
+      assert.equal((await f.get('/api/notify/status', cookie)).status, 404)
+      assert.equal((await f.get('/api/notify/recent', cookie)).status, 404)
+    }
+    assert.equal((await f.post('/api/admin/archive', f.member, { days: 1 })).status, 403)
+    assert.equal((await f.post('/api/admin/archive', f.admin, { days: 1 })).status, 200)
+    assert.equal((await f.post('/api/admin/backup', f.admin, {})).status, 400) // QC_BACKUP_DIR が無い(runBackup が null)
+  })
+})

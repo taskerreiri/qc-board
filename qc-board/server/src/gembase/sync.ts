@@ -10,7 +10,7 @@ import type { SessionUser } from '../auth'
 import type { Room } from '../rooms'
 import { noteServerWrites, reconcileUrls } from './board-url'
 import { sweepCreates } from './create'
-import { pullRoom, seedRoom } from './pull'
+import { pullCard, pullRoom, seedRoom } from './pull'
 import { noteClientEdit, retryUpdates } from './push'
 import { SyncContext, errName, type BoardSyncDeps, type SetTimer } from './sync-context'
 
@@ -34,6 +34,8 @@ export interface BoardSync {
   kick(roomId: string): Promise<void>
   /** その部屋のカードを gembase から読み戻す。終わると解決する */
   pull(roomId: string): Promise<void>
+  /** そのカード 1 枚を読み戻す(受付の確定・差戻し・取消のあと)。読めたら true。止まっている・読めない・部屋が無いときは false */
+  pullCard(roomId: string, shapeId: string): Promise<boolean>
 }
 
 interface RoomLoop {
@@ -185,6 +187,11 @@ export function createBoardSync(deps: BoardSyncDeps): BoardSync {
     },
     pull(roomId) {
       return request(roomId, { pull: true })
+    },
+    async pullCard(roomId, shapeId) {
+      if (!ctx.running) return false
+      const room = await deps.rooms.get(roomId)
+      return room ? pullCard(ctx, room, shapeId) : false
     }
   }
 }

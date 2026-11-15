@@ -1,6 +1,7 @@
-import express, { Router, type NextFunction, type Request, type Response } from 'express'
+import express, { Router, type Request, type Response } from 'express'
 import { AuthError, type Auth, type AuthFailure } from '../auth'
 import { AttemptLimiter, clientIp } from '../ratelimit'
+import { badBody } from './body'
 
 /**
  * ログイン・ログアウト・自分の確認。パスワードは Cognito に渡すだけで、この層は持たない。
@@ -12,14 +13,6 @@ import { AttemptLimiter, clientIp } from '../ratelimit'
  * - Cognito の窓口の不調(unavailable)は利用者の失敗ではないので数えない
  */
 const STATUS: Record<AuthFailure, number> = { invalid: 401, forbidden: 403, challenge: 403, unavailable: 503 }
-
-/**
- * 本体が JSON として読めない・大きすぎるとき。既定の処理は、読めなかった本体の一部(= 打ちかけのパスワード)を
- * 例外の文に入れて標準エラーへ出すので、ここで握って固定の文だけを返す。
- */
-function badBody(_err: unknown, _req: Request, res: Response, _next: NextFunction): void {
-  res.status(400).json({ error: 'リクエストの形が正しくありません' })
-}
 
 export function authRoutes(auth: Auth): Router {
   const r = Router()
@@ -37,6 +30,8 @@ export function authRoutes(auth: Auth): Router {
       })
       return
     }
+    // 有効な Cookie を持ったままのログインは、古いセッション(と、その接続)を先に終わらせる(別の人でも、同じ人でも)
+    auth.logout(req)
     try {
       const { cookie, user } = await auth.login(username, password)
       loginLimiter.resetAll(keys)

@@ -3,10 +3,14 @@ import assert from 'node:assert/strict'
 import express from 'express'
 import { createHmac } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { once } from 'node:events'
 import { inspect } from 'node:util'
+import { WebSocket } from 'ws'
 import { Auth, AuthError, canWrite, type SessionUser } from '../src/auth'
 import { originGuard } from '../src/origin'
 import { authRoutes } from '../src/routes/auth'
+import type { RoomManager } from '../src/rooms'
+import { attachWebSocket } from '../src/ws'
 import {
   CLIENT_ID,
   DEFAULT_ENDPOINT,
@@ -33,6 +37,7 @@ const MSG_NEW_PASSWORD = '初回のパスワード変更は gembase の画面で
 
 function setup(opts: { secureCookie?: boolean; timeoutMs?: number; endpoint?: string; jwksUri?: string } = {}) {
   const clock = { t: Date.now() }
+  const logs: string[] = []
   const cognito = createFakeCognito({ clock, ...(opts.endpoint ? { endpoint: opts.endpoint } : {}), ...(opts.jwksUri ? { jwksUri: opts.jwksUri } : {}) })
   cognito.users.set('alice', { password: PW, groups: ['inspection-admin'] })
   cognito.users.set('bob', { password: PW, groups: ['requester'] })
@@ -47,10 +52,11 @@ function setup(opts: { secureCookie?: boolean; timeoutMs?: number; endpoint?: st
     },
     fetchImpl: cognito.fetchImpl,
     now: () => clock.t,
+    log: (line) => logs.push(line),
     ...(opts.secureCookie ? { secureCookie: true } : {}),
     ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {})
   })
-  return { auth, cognito, clock }
+  return { auth, cognito, clock, logs }
 }
 
 type Setup = ReturnType<typeof setup>
@@ -260,6 +266,8 @@ test('login: 窓口に届かない・5xx・混雑・読めない応答は unavai
     ['503', () => rawReply(503, { message: 'down' })],
     ['500 の本文が HTML', () => new Response('<html>bad gateway</html>', { status: 502 })],
     ['TooManyRequests', () => cognitoError(400, 'TooManyRequestsException', 'Rate exceeded')],
+    ['429(Cognito の形でない本文)', () => new Response('slow down', { status: 429 })],
+    ['408', () => rawReply(408, {})],
     ['LimitExceeded', () => cognitoError(400, 'LimitExceededException', 'Limit')],
     ['200 だが JSON でない', () => new Response('ok but not json', { status: 200 })]
   ]
@@ -280,7 +288,7 @@ test('login: 窓口が応えなければ timeoutMs で打ち切って unavailabl
     new Promise<Response>((_ok, fail) => {
       init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError')))
     })) as typeof fetch
-  const auth = Auth.init({ secret: SECRET, cognito: { region: REGION, userPoolId: POOL_ID, clientId: CLIENT_ID }, fetchImpl: hang, timeoutMs: 40 })
+  const auth = Auth.init({ secret: SECRET, cognito: { region: REGION, userPoolId: POOL_ID, clientId: CLIENT_ID }, fetchImpl: hang, timeoutMs: 40, log: () => undefined })
   const t0 = Date.now()
   const e = await rejection(auth.login('alice', PW))
   assert.equal(e.kind, 'unavailable')
@@ -843,6 +851,312 @@ test('/api/auth/mode・/api/auth/embed・/api/auth/token は無い(オープン�
     assert.equal((await postJson(f, '/api/auth/token', { token: 't' })).status, 404)
     // Cookie が無ければ、どの口も入れない
     assert.equal((await call(f.port, { path: '/api/auth/me' })).status, 401)
+  } finally {
+    await close(f.server)
+  }
+})
+
+// ---- 追加(計画 11 の Task 6): 更新トークンの回転・混雑・再ログイン・WebSocket の切断・ログ ----------------
+test('credentialFor: 取り直しの応答に新しい更新トークンがあれば、以後の取り直しはそれで行う(回転する設定でも失効させない)', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const first = [...s.cognito.refreshTokens.keys()][0]!
+  const rotated = 'refresh.rotated.SECRET'
+  s.clock.t += 56 * MIN
+  s.cognito.override = (c) => {
+    if (c.body.AuthFlow !== 'REFRESH_TOKEN_AUTH') return undefined
+    s.cognito.refreshTokens.delete(first) // 回転: 古い更新トークンはここで使えなくなる
+    s.cognito.refreshTokens.set(rotated, 'alice')
+    return rawReply(200, { AuthenticationResult: { AccessToken: mintToken(s.cognito.claimsFor('alice')), RefreshToken: rotated, ExpiresIn: 3600, TokenType: 'Bearer' } })
+  }
+  assert.ok(await credential(s, a.user.sid))
+  s.cognito.override = undefined
+  s.clock.t += 56 * MIN
+  const next = await credential(s, a.user.sid)
+  assert.ok(next, '回転した更新トークンを使わず、古い物で取り直して断られた')
+  assert.equal(s.cognito.initiate.at(-1)!.body.AuthParameters?.['REFRESH_TOKEN'], rotated)
+  assert.equal(s.auth.activeSessions(), 1)
+})
+
+test('login: HTTP 408・429(本文が Cognito の形でなくても)は混雑として unavailable。入力の誤りとは言わない', async () => {
+  const s = setup()
+  for (const [label, make] of [
+    ['429 の本文が HTML', () => new Response('<html>slow down</html>', { status: 429 })],
+    ['429 の JSON', () => rawReply(429, { message: 'Too Many Requests' })],
+    ['408', () => rawReply(408, {})]
+  ] as Array<[string, () => Response]>) {
+    s.cognito.override = make
+    const e = await rejection(s.auth.login('alice', PW))
+    assert.equal(e.kind, 'unavailable', label)
+    assert.ok(e.message.includes('もう一度'), `${label}: ${e.message}`)
+    assert.equal(e.message.includes(MSG_BAD_LOGIN), false, label)
+  }
+  assert.equal(s.auth.activeSessions(), 0)
+})
+
+test('credentialFor: 取り直しが HTTP 408・429 なら { unavailable: true }。失効とは見なさず、セッションを残す', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  s.clock.t += 56 * MIN
+  for (const make of [() => new Response('<html>slow down</html>', { status: 429 }), () => rawReply(429, { message: 'x' }), () => rawReply(408, {})]) {
+    s.cognito.override = make
+    assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
+    assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice')
+  }
+  s.cognito.override = undefined
+  assert.ok(await credential(s, a.user.sid))
+})
+
+test('POST /api/auth/login: 混雑(429)は 503 で、失敗回数に数えない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    s.cognito.override = () => rawReply(429, {})
+    for (let i = 0; i < 12; i++) {
+      const r = await postJson(f, '/api/auth/login', { username: 'alice', password: PW })
+      assert.equal(r.status, 503, `${i} 回目`)
+    }
+    s.cognito.override = undefined
+    assert.equal((await postJson(f, '/api/auth/login', { username: 'alice', password: PW })).status, 200)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('POST /api/auth/login: 有効な Cookie を持ったままログインし直すと、古いセッションは消える', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    const first = await postJson(f, '/api/auth/login', { username: 'alice', password: PW })
+    const oldCookie = cookieOf(first.headers['set-cookie']![0]!)
+    const second = await postJson(f, '/api/auth/login', { username: 'bob', password: PW }, { cookie: oldCookie })
+    assert.equal(second.status, 200)
+    const newCookie = cookieOf(second.headers['set-cookie']![0]!)
+    assert.equal((await call(f.port, { path: '/api/auth/me', headers: { cookie: oldCookie } })).status, 401, '古いセッションが生きている')
+    assert.deepEqual((await call(f.port, { path: '/api/auth/me', headers: { cookie: newCookie } })).json(), { name: 'bob', role: 'member' })
+    assert.equal(s.auth.activeSessions(), 1)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('onSessionEnd: ログアウト・期限切れ(掃除・使われたとき)・取り直しの拒否のどれでも、そのセッションの sid で 1 回だけ呼ばれる', async () => {
+  const s = setup()
+  const ended: string[] = []
+  s.auth.onSessionEnd((sid) => ended.push(sid))
+  const a = await loginAs(s, 'alice')
+  const b = await loginAs(s, 'bob')
+  const c = await loginAs(s, 'alice')
+  const d = await loginAs(s, 'bob')
+
+  s.auth.logout(reqWith(a.cookie))
+  s.auth.logout(reqWith(a.cookie)) // 2 回目は消す物が無い
+  assert.deepEqual(ended, [a.user.sid])
+
+  s.clock.t += 56 * MIN
+  s.cognito.refreshTokens.clear()
+  assert.equal(await s.auth.credentialFor(b.user.sid), null) // 取り直しを断られた
+  assert.deepEqual(ended, [a.user.sid, b.user.sid])
+
+  s.clock.t += 13 * 60 * MIN
+  s.auth.sweepExpired() // 切れた物をまとめて掃除(c・d)
+  assert.deepEqual([...ended.slice(2)].sort(), [c.user.sid, d.user.sid].sort())
+  assert.equal(s.auth.activeSessions(), 0)
+  s.auth.sweepExpired()
+  assert.equal(ended.length, 4)
+
+  const g = await loginAs(s, 'alice')
+  s.clock.t += 13 * 60 * MIN
+  assert.equal(await s.auth.credentialFor(g.user.sid), null) // 掃除より先に使われて、切れていたと分かった
+  assert.deepEqual(ended.slice(4), [g.user.sid])
+})
+
+test('onSessionEnd: 聞き手が例外を投げても、セッションは消え、ほかの聞き手にも届く', async () => {
+  const s = setup()
+  const seen: string[] = []
+  s.auth.onSessionEnd(() => {
+    throw new Error('聞き手の失敗')
+  })
+  s.auth.onSessionEnd((sid) => seen.push(sid))
+  const a = await loginAs(s, 'alice')
+  s.auth.logout(reqWith(a.cookie))
+  assert.equal(s.auth.activeSessions(), 0)
+  assert.deepEqual(seen, [a.user.sid])
+})
+
+test('ログ: 一時的な Cognito の失敗は、秘密を含まない 1 行だけ(同じ種類は 1 分に 1 回)', async () => {
+  const s = setup()
+  s.cognito.override = () => rawReply(503, { message: `echo ${PW}` })
+  await rejection(s.auth.login('alice', PW))
+  assert.equal(s.logs.length, 1)
+  assert.match(s.logs[0]!, /^\[auth\] .*Cognito/)
+  await rejection(s.auth.login('alice', PW))
+  await rejection(s.auth.login('bob', PW))
+  assert.equal(s.logs.length, 1, '同じ失敗を続けて出した')
+  s.clock.t += 61_000
+  await rejection(s.auth.login('alice', PW))
+  assert.equal(s.logs.length, 2)
+
+  // 混雑・通信失敗・時間切れも同じ(1 分たてば 1 行)
+  s.clock.t += 61_000
+  s.cognito.override = () => rawReply(429, {})
+  await rejection(s.auth.login('alice', PW))
+  assert.equal(s.logs.length, 3)
+  s.clock.t += 61_000
+  s.cognito.override = () => {
+    throw Object.assign(new TypeError(`fetch failed ${PW}`), { cause: new Error(`inner ${PW}`) })
+  }
+  await rejection(s.auth.login('alice', PW))
+  assert.equal(s.logs.length, 4)
+
+  // 取り直しの失敗も
+  s.cognito.override = undefined
+  const a = await loginAs(s, 'alice')
+  s.clock.t += 61_000
+  s.clock.t += 56 * MIN
+  s.cognito.override = () => rawReply(503, {})
+  assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
+  assert.equal(s.logs.length, 5)
+
+  const all = s.logs.join('\n')
+  for (const secret of [PW, 'eyJ', 'refresh.', 'SECRET', 'echo']) assert.equal(all.includes(secret), false, `ログに ${secret} が出た`)
+})
+
+test('ログ: 利用者の誤り(パスワード違い・権限なし・不正なトークン)は、一時的な失敗ではないのでログに出さない', async () => {
+  const s = setup()
+  await rejection(s.auth.login('alice', 'wrong'))
+  s.cognito.users.set('nogroup', { password: PW })
+  await rejection(s.auth.login('nogroup', PW))
+  assert.deepEqual(s.logs, [])
+})
+
+test('ログ: JWKS が取れない失敗も 1 行(Cognito の窓口とは別の種類)', async () => {
+  const s = setup()
+  s.cognito.jwksOverride = () => rawReply(500, {})
+  await rejection(s.auth.login('alice', PW))
+  assert.equal(s.logs.length, 1)
+  assert.match(s.logs[0]!, /^\[auth\] .*JWKS/)
+  await rejection(s.auth.login('alice', PW))
+  assert.equal(s.logs.length, 1, '同じ失敗を続けて出した')
+  assert.equal(s.logs[0]!.includes('eyJ'), false)
+})
+
+// ---- WebSocket: セッションが終わったら切る ------------------------------------
+interface WsFixture {
+  server: Server
+  port: number
+  publicUrl: string
+  connects: string[]
+  /** rooms.get をここで止める(upgrade のあと、部屋が開くまでの間を作る) */
+  gate: { wait: Promise<void> | null }
+}
+
+async function wsSessionFixture(auth: Auth): Promise<WsFixture> {
+  const connects: string[] = []
+  const gate: WsFixture['gate'] = { wait: null }
+  const rooms = {
+    async get(roomId: string) {
+      if (gate.wait) await gate.wait
+      return {
+        connect(_ws: unknown, user: { name: string }) {
+          connects.push(`${roomId}:${user.name}`) // 開いたまま。閉じるのはサーバー側の終了処理
+        }
+      }
+    }
+  } as unknown as RoomManager
+  const server = createServer()
+  const port = await listen(server)
+  const publicUrl = `http://127.0.0.1:${port}`
+  attachWebSocket(server, auth, rooms, { port, publicUrl })
+  return { server, port, publicUrl, connects, gate }
+}
+
+async function openSocket(f: WsFixture, cookie: string, roomId = 'r1'): Promise<{ ws: WebSocket; closed: Promise<number> }> {
+  const ws = new WebSocket(`ws://127.0.0.1:${f.port}/api/connect/${roomId}`, { headers: { Cookie: cookie }, origin: f.publicUrl })
+  const closed = new Promise<number>((resolve) => ws.once('close', (code: number) => resolve(code)))
+  await once(ws, 'open')
+  return { ws, closed }
+}
+
+const stillOpen = async (p: Promise<number>): Promise<boolean> => (await Promise.race([p, new Promise((r) => setTimeout(() => r('open'), 150))])) === 'open'
+
+test('WebSocket: ログアウトすると、そのセッションの接続だけが切れる(ほかの人・別のセッションは残る)', async () => {
+  const s = setup()
+  const f = await wsSessionFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    const a2 = await loginAs(s, 'alice')
+    const b = await loginAs(s, 'bob')
+    const s1 = await openSocket(f, a.cookie)
+    const s2 = await openSocket(f, a.cookie, 'r2') // 同じセッションの 2 本目
+    const s3 = await openSocket(f, a2.cookie)
+    const s4 = await openSocket(f, b.cookie)
+    s.auth.logout(reqWith(a.cookie))
+    assert.equal(await s1.closed, 4001)
+    assert.equal(await s2.closed, 4001)
+    assert.equal(await stillOpen(s3.closed), true, '別のセッションまで切れた')
+    assert.equal(await stillOpen(s4.closed), true, 'ほかの人まで切れた')
+    for (const x of [s3, s4]) x.ws.close()
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('WebSocket: セッションの期限が切れたら(掃除で)、取り直しを断られたら、接続が切れる', async () => {
+  const s = setup()
+  const f = await wsSessionFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    const b = await loginAs(s, 'bob')
+    const sa = await openSocket(f, a.cookie)
+    const sb = await openSocket(f, b.cookie)
+    // 取り直しを断られた(失効)
+    s.clock.t += 56 * MIN
+    s.cognito.refreshTokens.clear()
+    assert.equal(await s.auth.credentialFor(b.user.sid), null)
+    assert.equal(await sb.closed, 4001)
+    // 期限切れ: 誰も API を呼ばなくても、掃除が切る
+    assert.equal(await stillOpen(sa.closed), true)
+    s.clock.t += 13 * 60 * MIN
+    s.auth.sweepExpired()
+    assert.equal(await sa.closed, 4001)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('WebSocket: 部屋が開くのを待つ間にセッションが終わったら、その接続を部屋に渡さない', async () => {
+  const s = setup()
+  const f = await wsSessionFixture(s.auth)
+  let release!: () => void
+  f.gate.wait = new Promise<void>((resolve) => (release = resolve))
+  try {
+    const a = await loginAs(s, 'alice')
+    const sa = await openSocket(f, a.cookie)
+    s.auth.logout(reqWith(a.cookie))
+    assert.equal(await sa.closed, 4001)
+    release()
+    await new Promise((r) => setTimeout(r, 50))
+    assert.deepEqual(f.connects, [], '終わったセッションの接続が部屋に渡った')
+  } finally {
+    release()
+    await close(f.server)
+  }
+})
+
+test('WebSocket: 自分で閉じた接続は名簿から外れる(セッション終了で閉じ直そうとして落ちない)', async () => {
+  const s = setup()
+  const f = await wsSessionFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    const sa = await openSocket(f, a.cookie)
+    sa.ws.close(1000)
+    await sa.closed
+    s.auth.logout(reqWith(a.cookie))
+    const again = await loginAs(s, 'alice')
+    const sb = await openSocket(f, again.cookie)
+    assert.equal(await stillOpen(sb.closed), true)
+    sb.ws.close()
   } finally {
     await close(f.server)
   }

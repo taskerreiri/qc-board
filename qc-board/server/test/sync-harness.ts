@@ -148,6 +148,8 @@ export class FakeGembase implements GembaseClient {
     if (!rec) throw new GembaseError('rejected', 404, 'RECORD_NOT_FOUND', '受付がありません')
     if (revision !== null && revision !== rec.revision) throw new GembaseError('conflict', 409, 'CONFLICT', '版が違います')
     for (const [code, v] of Object.entries(record)) rec.record[code] = structuredClone(v)
+    // 受付の状態は読み戻しの応答で record の値に重ねて返すので、書かれたら Stored 側も合わせる
+    if (record['intake_state']) rec.intakeState = String(record['intake_state'].value)
     rec.revision = String(Number(rec.revision) + 1)
     return { revision: rec.revision }
   }

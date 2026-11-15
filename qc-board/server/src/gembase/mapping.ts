@@ -4,7 +4,7 @@
  */
 import { createHmac } from 'node:crypto'
 import { PRIORITIES, type RequestCardShape } from '../../../shared/shapes'
-import { DESK_URL_SCHEMES, INSP_METHODS, INTAKE_STATES, type DisplayState, type IntakeState } from '../../../shared/vocab'
+import { DESK_URL_SCHEMES, INSP_METHODS, INTAKE_STATES, type DisplayState, type IntakeAction, type IntakeState } from '../../../shared/vocab'
 
 /** gembase(kintone 互換)のレコード。欄コード → { value }。$id・$revision も同じ形で入る */
 export type GembaseRecord = Record<string, { value: unknown }>
@@ -207,6 +207,28 @@ export const isItemField = (f: TwoWayField): boolean => ITEM_FIELDS.includes(f)
 export function boardUrlUpdate(value: string): GembaseRecord {
   return { board_url: field(value) }
 }
+
+/**
+ * 受付の状態を動かす本体(確定・差戻し・取消)。朝の画面(inspection-dx の src/morning/actions.mjs)と同じ欄だけを書く:
+ * 確定 = intake_state / 差戻し = intake_state・return_reason・sorted_at を空に / 取消 = intake_state・return_reason。
+ * reason は呼び手が前後の空白を落とし、差戻し・取消では空でないことを確かめてから渡す
+ */
+export function intakeStateUpdate(to: IntakeAction, reason: string): GembaseRecord {
+  switch (to) {
+    case '確定':
+      return { intake_state: field('確定') }
+    case '差戻し':
+      return { intake_state: field('差戻し'), return_reason: field(reason), sorted_at: field('') }
+    case '取消':
+      return { intake_state: field('取消'), return_reason: field(reason) }
+  }
+}
+/** 受付の今の状態(intake_state)。無ければ空 */
+export const intakeStateOf = (intake: GembaseRecord): string => str(intake['intake_state']?.value)
+/** 仕分けた日時(sorted_at)。仕分け前は空 */
+export const sortedAtOf = (intake: GembaseRecord): string => str(intake['sorted_at']?.value).trim()
+/** 受付の今の版($revision)。無ければ空 */
+export const intakeRevisionOf = (intake: GembaseRecord): string => str(intake['$revision']?.value)
 
 /** kintone のクエリの文字列リテラル("…"。" と \ は \ で escape) */
 const quote = (id: string): string => `"${id.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`

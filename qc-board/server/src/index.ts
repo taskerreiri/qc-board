@@ -4,17 +4,17 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, NOTIFY_CONFIG, PORT, UPLOAD_DIR, VERSION, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, resolvePublicUrl } from './config'
 import { createGembaseClient } from './gembase/client'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { createBoardSync, realSetTimer } from './gembase/sync'
 import { backup } from './maintenance'
-import { Notifier } from './notify'
 import { originGuard } from './origin'
 import { RoomManager } from './rooms'
 import { securityHeaders } from './security'
 import { adminRoutes } from './routes/admin'
 import { authRoutes } from './routes/auth'
+import { intakeStateRoutes } from './routes/intake-state'
 import { roomRoutes } from './routes/rooms'
 import { templateRoutes } from './routes/templates'
 import { uploadRoutes } from './routes/uploads'
@@ -48,17 +48,20 @@ const auth = Auth.init({
   cognito: { ...gembase.cognito, endpoint: gembase.cognitoEndpoint, jwksUri: gembase.cognitoJwksUri },
   secureCookie: BEHIND_HTTPS_PROXY
 })
-const notifier = new Notifier(NOTIFY_CONFIG)
-await notifier.init()
-if (process.env['QC_NOTIFY_WEBHOOK']) {
-  notifier.configure({ webhookUrl: process.env['QC_NOTIFY_WEBHOOK'], format: 'json' })
-}
-rooms.onHistory = (roomId, entries, room) => {
-  rooms
-    .meta(roomId)
-    .then((meta) => notifier.fromHistory(entries, roomId, meta?.name ?? roomId, (id) => room.getCard(id)))
-    .catch((err) => console.error('[notify] failed', err))
-}
+// 期限が切れたセッションを定期に捨てる(その人の WebSocket もここで切れる)
+setInterval(() => auth.sweepExpired(), 60_000).unref()
+
+// ---- gembase との同期: 受付を作る・変更を送る・状態を読み戻す(開始は、待ち受けを始めたあと)----
+const gembaseClient = createGembaseClient({ apiBase: gembase.apiBase })
+const sync = createBoardSync({
+  rooms,
+  gembase: gembaseClient,
+  auth,
+  config: { intakeToken: gembase.intakeToken, requestToken: gembase.requestToken, publicUrl, retrySec: GEMBASE_RETRY_SEC, pullSec: GEMBASE_PULL_SEC },
+  secret: Buffer.from(secret, 'utf8'),
+  now: Date.now,
+  setTimer: realSetTimer
+})
 
 // ---- 定期保守: バックアップ・自動アーカイブ ----------------------------------
 async function runBackup(): Promise<string | null> {
@@ -93,10 +96,11 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, version: VERSION, rooms: rooms.openCount() })
 })
 app.use(authRoutes(auth))
-app.use(roomRoutes(auth, rooms))
+app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl }))
+app.use(intakeStateRoutes(auth, rooms, { gembase: gembaseClient, sync }))
 app.use(templateRoutes(auth))
 app.use(versionRoutes(auth, rooms))
-app.use(adminRoutes(auth, rooms, notifier, runBackup))
+app.use(adminRoutes(auth, rooms, runBackup))
 app.use(uploadRoutes(auth))
 
 // ---- 静的配信(ビルド済みクライアント) -------------------------------
@@ -116,16 +120,7 @@ if (existsSync(CLIENT_DIR)) {
 const server = createServer(app)
 attachWebSocket(server, auth, rooms, { port: PORT, publicUrl })
 
-// ---- gembase との同期: 受付を作る・変更を送る・状態を読み戻す。落ちていた間の送信待ちも、起動後の一巡で同じ clientKey で送り直す ----
-const sync = createBoardSync({
-  rooms,
-  gembase: createGembaseClient({ apiBase: gembase.apiBase }),
-  auth,
-  config: { intakeToken: gembase.intakeToken, requestToken: gembase.requestToken, publicUrl, retrySec: GEMBASE_RETRY_SEC, pullSec: GEMBASE_PULL_SEC },
-  secret: Buffer.from(secret, 'utf8'),
-  now: Date.now,
-  setTimer: realSetTimer
-})
+// 巡回の開始。落ちていた間の送信待ちも、この一巡で同じ clientKey で送り直す
 void sync.start().catch((err) => console.error('[sync] 起動時の巡回に失敗', err instanceof Error ? err.name : typeof err))
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {

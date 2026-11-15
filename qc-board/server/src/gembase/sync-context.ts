@@ -49,6 +49,7 @@ export const MSG_TOKEN_UNUSABLE = 'ボード用トークンが使えません'
 export const MSG_UNSENT = '送れなかった変更を元に戻しました'
 export const MSG_CONFLICT = 'ほかで変わったので読み直しました'
 export const MSG_MULTI_ROW = '複数行の受付は朝の画面で直してください'
+export const MSG_WAITING = 'gembase に届かないので待っています'
 export const MSG_NOT_FOUND = 'gembase に受付が見つかりません'
 export const msgRefused = (message: string): string => `gembase が変更を断りました: ${message}`.slice(0, MAX_ERROR_TEXT)
 

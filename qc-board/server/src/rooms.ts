@@ -32,7 +32,7 @@ export interface RoomMeta {
   createdAt: string
 }
 
-const DEFAULT_ROOMS = ['品質管理室', '製造1課', '製造2課']
+const DEFAULT_ROOMS = ['ボード1']
 const PERSIST_DELAY_MS = 1000
 const ROOM_ID = /^[A-Za-z0-9_-]{1,40}$/
 
@@ -110,8 +110,7 @@ export class Room {
   constructor(
     readonly id: string,
     private readonly file: string,
-    private readonly logFile: string,
-    private readonly onHistory: (entries: HistoryEntry[]) => void
+    private readonly logFile: string
   ) {
     this.awareness.setLocalState(null)
     this.doc.on('update', (update: Uint8Array, origin: unknown) => {
@@ -159,10 +158,7 @@ export class Room {
           entries.push({ ts, user, shapeId, shapeType: m.get('type') as Shape['type'], action: 'update', fields, no: m.get('no') as string | undefined })
         }
       }
-      if (entries.length) {
-        void this.appendLog(entries)
-        this.onHistory(entries)
-      }
+      if (entries.length) void this.appendLog(entries)
     })
     this.awareness.on(
       'update',
@@ -585,8 +581,6 @@ export class RoomManager {
   private readonly live = new Map<string, Room>()
   /** 読込中のルーム。同じ id を同時に 2 回開いて別々の Room ができるのを防ぐ */
   private readonly opening = new Map<string, Promise<Room | null>>()
-  /** 履歴が追記されたときに呼ばれる(通知用) */
-  onHistory: ((roomId: string, entries: HistoryEntry[], room: Room) => void) | null = null
   /** クライアントの更新・依頼フォームの投入で依頼カードが変わったときに呼ばれる(gembase への送信用)。shapeIds は依頼カードだけ */
   onClientUpdate: ((roomId: string, shapeIds: string[], user: SessionUser, room: Room) => void) | null = null
   /** 版の復元が終わったときに呼ばれる(復元で古くなった値を gembase から読み直す) */
@@ -642,7 +636,7 @@ export class RoomManager {
 
   private async open(id: string): Promise<Room | null> {
     if (!(await this.meta(id))) return null
-    const room = new Room(id, join(this.dir, `${id}.yjs`), join(this.dir, `${id}.log.jsonl`), (entries) => this.onHistory?.(id, entries, room))
+    const room = new Room(id, join(this.dir, `${id}.yjs`), join(this.dir, `${id}.log.jsonl`))
     room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
     room.onRestored = () => this.onRestored?.(id)
     room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)

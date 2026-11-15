@@ -6,7 +6,6 @@ export const PORT = Number(process.env['PORT'] ?? 3000)
 export const DATA_DIR = resolve(process.env['QC_DATA_DIR'] ?? 'data')
 export const UPLOAD_DIR = join(DATA_DIR, 'uploads')
 export const CLIENT_DIR = resolve('dist/client')
-export const NOTIFY_CONFIG = resolve(process.env['QC_NOTIFY_CONFIG'] ?? 'config/notify.json')
 export const BACKUP_DIR = process.env['QC_BACKUP_DIR'] ? resolve(process.env['QC_BACKUP_DIR']) : ''
 export const BACKUP_KEEP = Number(process.env['QC_BACKUP_KEEP'] ?? 14)
 export const BACKUP_INTERVAL_H = Number(process.env['QC_BACKUP_INTERVAL_HOURS'] ?? 24)

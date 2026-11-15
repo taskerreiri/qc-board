@@ -16,8 +16,6 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
     QC_DATA_DIR=/data \
-    QC_KINTONE_CONFIG=/data/config/kintone.json \
-    QC_NOTIFY_CONFIG=/data/config/notify.json \
     QC_BACKUP_DIR=/backups
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force

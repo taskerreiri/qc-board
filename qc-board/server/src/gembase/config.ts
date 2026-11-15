@@ -44,6 +44,25 @@ function isHttpUrl(s: string): boolean {
 
 const trimSlashes = (s: string): string => s.replace(/\/+$/, '')
 
+/** ループバックのホスト名(URL.hostname の形。IPv6 は角括弧つき) */
+const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]', 'localhost']
+
+/**
+ * 環境変数で差し替える Cognito の窓口・JWKS の URL。パスワードを運ぶので https だけを許し、
+ * 試験の作り物のためにループバックの http だけ例外にする。通れば null、断るなら理由(値は入れない)
+ */
+function unsafeCognitoUrl(raw: string): string | null {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return 'URL として読めません'
+  }
+  if (u.protocol === 'https:') return null
+  if (u.protocol === 'http:' && LOOPBACK_HOSTS.includes(u.hostname)) return null
+  return 'https の URL にしてください(http はこの端末の 127.0.0.1・localhost・::1 だけ)'
+}
+
 export function readGembaseConfig(env: GembaseEnv = process.env, fsImpl: GembaseConfigFs = { readFileSync }): GembaseConfig {
   const path = text(env['QC_GEMBASE_CONFIG']) || DEFAULT_CONFIG_PATH
 
@@ -84,6 +103,11 @@ export function readGembaseConfig(env: GembaseEnv = process.env, fsImpl: Gembase
   if (!clientId) problems.push(`${path} の cognito.clientId`)
   if (!intakeToken) problems.push('環境変数(.env)の QC_GEMBASE_INTAKE_TOKEN')
   if (!requestToken) problems.push('環境変数(.env)の QC_GEMBASE_REQUEST_TOKEN')
+  for (const name of ['QC_COGNITO_ENDPOINT', 'QC_COGNITO_JWKS_URI']) {
+    const value = text(env[name])
+    const why = value ? unsafeCognitoUrl(value) : null
+    if (why) problems.push(`環境変数の ${name}(${why})`)
+  }
   if (problems.length > 0) throw new Error(`gembase の設定が足りません: ${problems.join('、')}`)
 
   const defaultEndpoint = `https://cognito-idp.${region}.amazonaws.com/`

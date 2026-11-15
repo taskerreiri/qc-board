@@ -518,6 +518,22 @@ test('readGembaseConfig は QC_GEMBASE_CONFIG・QC_COGNITO_ENDPOINT・QC_COGNITO
   assert.equal(c.cognitoJwksUri, 'http://127.0.0.1:7001/jwks.json')
 })
 
+test('readGembaseConfig は https でない QC_COGNITO_ENDPOINT・QC_COGNITO_JWKS_URI を、ループバック以外では断る(パスワードを平文で送らない)', () => {
+  const files = { 'config/gembase.json': JSON.stringify(GOOD_JSON) }
+  for (const name of ['QC_COGNITO_ENDPOINT', 'QC_COGNITO_JWKS_URI']) {
+    for (const bad of ['http://cognito.example.test/', 'http://192.168.0.5:7001/', 'http://127.0.0.1.evil.test/', 'http://localhost.evil.test/', 'ftp://127.0.0.1/', 'not a url']) {
+      const e = configError({ ...GOOD_ENV, [name]: bad }, files)
+      assert.ok(e.message.includes(name), `${name} ${bad}: ${e.message}`)
+    }
+    // https は どのホストでも、http は ループバック(127.0.0.1・::1・localhost)だけ通る
+    for (const good of ['https://cognito.example.test/', 'http://127.0.0.1:7001/', 'http://[::1]:7001/', 'http://localhost:7001/x']) {
+      readGembaseConfig({ ...GOOD_ENV, [name]: good }, fakeFs(files))
+    }
+  }
+  // 設定ファイルの値ではなく、環境変数が指す先だけを見る(何も書かなければ既定の https)
+  readGembaseConfig(GOOD_ENV, fakeFs(files))
+})
+
 test('readGembaseConfig はトークンが欠けたら何が欠けたかを投げ、トークンの値は文に入れない', () => {
   const files = { 'config/gembase.json': JSON.stringify(GOOD_JSON) }
   const noIntake = configError({ QC_GEMBASE_REQUEST_TOKEN: 'request-token-SECRET-B' }, files)
