@@ -6,7 +6,6 @@ export const PORT = Number(process.env['PORT'] ?? 3000)
 export const DATA_DIR = resolve(process.env['QC_DATA_DIR'] ?? 'data')
 export const UPLOAD_DIR = join(DATA_DIR, 'uploads')
 export const CLIENT_DIR = resolve('dist/client')
-export const USERS_FILE = resolve(process.env['QC_USERS_FILE'] ?? 'config/users.json')
 export const KINTONE_CONFIG = resolve(process.env['QC_KINTONE_CONFIG'] ?? 'config/kintone.json')
 export const NOTIFY_CONFIG = resolve(process.env['QC_NOTIFY_CONFIG'] ?? 'config/notify.json')
 export const BACKUP_DIR = process.env['QC_BACKUP_DIR'] ? resolve(process.env['QC_BACKUP_DIR']) : ''
@@ -25,3 +24,30 @@ export const VERSION = (() => {
 
 /** アップロード ID・添付 ID に許す文字 */
 export const SAFE_ID = /^[A-Za-z0-9_.-]{1,120}$/
+
+/**
+ * この図面ボードの公開 URL(末尾の / なし)。優先順位: 環境変数 QC_PUBLIC_URL > config/gembase.json の publicUrl > http://127.0.0.1:<PORT>。
+ * 書込の Origin 検査と、gembase へ書く board_url の元になる。QC_PUBLIC_URL が URL として読めなければ黙って別の値にせず投げる。
+ */
+export function resolvePublicUrl(
+  env: Record<string, string | undefined>,
+  gembase: { publicUrl?: string | undefined },
+  port: number
+): string {
+  const trimSlashes = (s: string): string => s.replace(/\/+$/, '')
+  const fromEnv = env['QC_PUBLIC_URL']?.trim()
+  if (fromEnv) {
+    let ok = false
+    try {
+      const u = new URL(fromEnv)
+      ok = u.protocol === 'http:' || u.protocol === 'https:'
+    } catch {
+      /* ok は false のまま */
+    }
+    if (!ok) throw new Error('環境変数 QC_PUBLIC_URL が http か https の URL ではありません')
+    return trimSlashes(fromEnv)
+  }
+  const fromFile = gembase.publicUrl?.trim()
+  if (fromFile) return trimSlashes(fromFile)
+  return `http://127.0.0.1:${port}`
+}

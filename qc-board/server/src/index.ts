@@ -3,11 +3,13 @@ import { createServer } from 'node:http'
 import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Auth } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, KINTONE_CONFIG, NOTIFY_CONFIG, PORT, UPLOAD_DIR, USERS_FILE, VERSION } from './config'
+import { Auth, loadOrCreateSecret } from './auth'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, KINTONE_CONFIG, NOTIFY_CONFIG, PORT, UPLOAD_DIR, VERSION, resolvePublicUrl } from './config'
+import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { Kintone } from './kintone'
 import { backup } from './maintenance'
 import { Notifier } from './notify'
+import { originGuard } from './origin'
 import { RoomManager } from './rooms'
 import { securityHeaders } from './security'
 import { adminRoutes } from './routes/admin'
@@ -19,12 +21,31 @@ import { versionRoutes } from './routes/versions'
 import { attachWebSocket } from './ws'
 
 
+// ---- 起動の前提: gembase・Cognito の設定が揃っていること(オープンモードは無い)----
+function refuseToStart(why: string): never {
+  console.error(`[qc-board] 起動できません: ${why}`)
+  process.exit(2)
+}
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) refuseToStart('環境変数 PORT が 1〜65535 の整数ではありません')
+let gembase: GembaseConfig
+let publicUrl: string
+try {
+  gembase = readGembaseConfig()
+  publicUrl = resolvePublicUrl(process.env, gembase, PORT)
+} catch (e) {
+  // 設定の不足を文にした物。トークンの値は入っていない
+  refuseToStart(e instanceof Error ? e.message : 'gembase の設定を読めません')
+}
+
 await mkdir(UPLOAD_DIR, { recursive: true })
 
 const rooms = new RoomManager(join(DATA_DIR, 'rooms'))
 await rooms.init()
-const auth = new Auth(USERS_FILE, join(DATA_DIR, 'secret'), process.env['QC_EMBED_KEY'], BEHIND_HTTPS_PROXY)
-await auth.init()
+const auth = Auth.init({
+  secret: await loadOrCreateSecret(join(DATA_DIR, 'secret')),
+  cognito: { ...gembase.cognito, endpoint: gembase.cognitoEndpoint, jwksUri: gembase.cognitoJwksUri },
+  secureCookie: BEHIND_HTTPS_PROXY
+})
 const kintone = new Kintone(KINTONE_CONFIG, process.env['KINTONE_MOCK'] === '1')
 await kintone.init()
 const notifier = new Notifier(NOTIFY_CONFIG)
@@ -63,6 +84,8 @@ if (AUTO_ARCHIVE_DAYS > 0) {
 const app = express()
 app.disable('x-powered-by')
 if (BEHIND_HTTPS_PROXY) app.set('trust proxy', 1)
+// Host と Origin の検査(同じ端末の別の頁から Cookie 付きで届く操作を断つ)。静的配信を含む全部の要求に掛けるので一番手前に置く
+app.use(originGuard(publicUrl, PORT))
 // CSP などのセキュリティヘッダ。前段(Caddy)が居ない社内 LAN 構成でも効くよう、アプリ自身が付ける
 app.use(securityHeaders(BEHIND_HTTPS_PROXY))
 // 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要、内容は最小限)
@@ -91,7 +114,7 @@ if (existsSync(CLIENT_DIR)) {
 }
 
 const server = createServer(app)
-attachWebSocket(server, auth, rooms)
+attachWebSocket(server, auth, rooms, { port: PORT, publicUrl })
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
@@ -99,8 +122,8 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   })
 }
 
-server.listen(PORT, async () => {
+server.listen(PORT, () => {
   console.log(
-    `[qc-board] http://localhost:${PORT}  data=${DATA_DIR}  auth=${await auth.mode()}  embed=${auth.embedEnabled() ? 'on' : 'off'}  kintone=${kintone.status().mode}  notify=${notifier.status().enabled ? 'on' : 'off'}  backup=${BACKUP_DIR || 'off'}  autoArchive=${AUTO_ARCHIVE_DAYS || 'off'}  httpsProxy=${BEHIND_HTTPS_PROXY ? 'on' : 'off'}`
+    `[qc-board] ${publicUrl}  data=${DATA_DIR}  auth=cognito  backup=${BACKUP_DIR || 'off'}  autoArchive=${AUTO_ARCHIVE_DAYS || 'off'}  httpsProxy=${BEHIND_HTTPS_PROXY ? 'on' : 'off'}`
   )
 })

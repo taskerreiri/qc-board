@@ -17,6 +17,7 @@
     "docs:coverage": "node scripts/gen-coverage.mjs"
   },
   "dependencies": {
+    "aws-jwt-verify": "^5.2.1",
     "express": "^5.2.1",
     "konva": "^10.3.3",
     "lib0": "^0.2.117",

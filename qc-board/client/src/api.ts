@@ -38,16 +38,13 @@ async function json<T>(r: Response): Promise<T> {
   return body as T
 }
 
-export async function authMode(): Promise<'open' | 'password'> {
-  return (await json<{ mode: 'open' | 'password' }>(await fetch('/api/auth/mode'))).mode
-}
-
-export async function login(name: string, password?: string): Promise<Me> {
+/** gembase と同じユーザー名・パスワードで入る */
+export async function login(username: string, password: string): Promise<Me> {
   return json(
     await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, password })
+      body: JSON.stringify({ username, password })
     })
   )
 }
@@ -73,17 +70,6 @@ export async function kintoneStatus(): Promise<KintoneStatus> {
 }
 export async function kintoneSync(roomId: string): Promise<{ created: number; updated: number; total: number }> {
   return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/kintone/sync`, { method: 'POST' }))
-}
-
-/** 埋め込み用ワンタイムトークンをセッションに交換する */
-export async function redeemToken(token: string): Promise<Me> {
-  return json(
-    await fetch('/api/auth/token', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token })
-    })
-  )
 }
 
 // ---- 依頼フォーム・履歴 -------------------------------------------------

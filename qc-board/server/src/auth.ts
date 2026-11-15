@@ -1,31 +1,87 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { IncomingMessage } from 'node:http'
 import type { NextFunction, Request, Response } from 'express'
+import { JwtVerifier } from 'aws-jwt-verify'
+import {
+  FailedAssertionError,
+  FetchError,
+  JwtInvalidSignatureError,
+  JwtParseError,
+  JwtWithoutValidKidError,
+  KidNotFoundInJwksError
+} from 'aws-jwt-verify/error'
+import { SimpleJwksCache } from 'aws-jwt-verify/jwk'
+import type { JwtPayload } from 'aws-jwt-verify/jwt-model'
 
 /**
- * 認証。
- * - config/users.json が無い(または空)なら「名前自己申告」のオープンモード
- * - あれば名前+パスワード。役割は admin / member / viewer(viewer は閲覧のみ)
- * - セッションは HMAC 署名付き Cookie。秘密鍵は data/secret に自動生成
- * 社内アカウント(Microsoft 365 等)連携は、この層を OIDC に差し替えて対応する想定
+ * 認証。gembase と同じ Cognito ユーザープールで入る(USER_PASSWORD_AUTH)。
+ * - 受け取ったアクセストークンを JWKS で確かめ、`cognito:groups` から役割を決める
+ * - セッションはサーバーのメモリ(sid → 利用者・アクセストークン・更新トークン)。トークンはディスクにも画面にも出さない
+ * - Cookie(qc_session)は { sid, exp } を HMAC 署名しただけの物。トークンは入っていない。サーバーを落とすとセッションは消える
+ * - gembase を呼ぶときは credentialFor(sid) で、その人のアクセストークンを(期限が近ければ取り直して)受け取る
  */
 export type Role = 'admin' | 'member' | 'viewer'
 export interface SessionUser {
   name: string
   role: Role
+  sid: string
 }
-interface StoredUser {
-  name: string
-  role: Role
-  hash: string
+
+export type AuthFailure = 'invalid' | 'forbidden' | 'challenge' | 'unavailable'
+
+/** ログインを断った理由。message は利用者にそのまま見せてよい固定の文(入力・Cognito の応答は入れない) */
+export class AuthError extends Error {
+  readonly kind: AuthFailure
+  constructor(kind: AuthFailure, message: string) {
+    super(message)
+    this.name = 'AuthError'
+    this.kind = kind
+  }
+}
+
+export interface AuthInit {
+  /** Cookie の署名鍵(16 文字以上) */
+  secret: string
+  cognito: {
+    region: string
+    userPoolId: string
+    clientId: string
+    /** Cognito の窓口。既定は https://cognito-idp.<region>.amazonaws.com/ */
+    endpoint?: string
+    /** JWKS の URL。既定は <issuer>/.well-known/jwks.json */
+    jwksUri?: string
+  }
+  fetchImpl?: typeof fetch
+  now?: () => number
+  /** HTTPS の前段の後ろで動かすとき true。Cookie に Secure を付ける */
+  secureCookie?: boolean
+  /** Cognito・JWKS への 1 回の問い合わせを打ち切るまで(ミリ秒) */
+  timeoutMs?: number
 }
 
 const COOKIE = 'qc_session'
-const SESSION_DAYS = 30
+const COOKIE_RE = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`)
+const SESSION_TTL_MS = 12 * 3600_000
+/** アクセストークンの残りがこれを切ったら、使う前に取り直す */
+const REFRESH_MARGIN_MS = 5 * 60_000
+const DEFAULT_TIMEOUT_MS = 15_000
 const ROLE_RANK: Record<Role, number> = { viewer: 0, member: 1, admin: 2 }
+const ADMIN_GROUPS = ['inspection-admin', 'gembase-admin']
+const MEMBER_GROUPS = ['requester']
+/** 混雑・流量制限。入力の誤りではなく、あとでやり直せば通るもの */
+const THROTTLED = new Set(['TooManyRequestsException', 'LimitExceededException', 'ThrottlingException'])
+
+const MSG_EMPTY = 'ユーザー名とパスワードを入れてください'
+const MSG_BAD_LOGIN = 'ユーザー名またはパスワードが違います'
+const MSG_LOGIN_FAILED = 'ログインできませんでした。gembase の画面でアカウントの状態を確かめてください'
+const MSG_FORBIDDEN = 'この図面ボードを使う権限がありません'
+const MSG_NEW_PASSWORD = '初回のパスワード変更は gembase の画面で済ませてください'
+const MSG_CHALLENGE = 'このアカウントは追加の認証が要るため、この画面ではログインできません'
+const MSG_TOKEN = 'ログインを確認できませんでした(受け取ったトークンが想定と違います)'
+const MSG_UNAVAILABLE = 'gembase のログイン窓口に接続できません。しばらくしてからやり直してください'
 
 declare module 'express-serve-static-core' {
   interface Request {
@@ -33,129 +89,324 @@ declare module 'express-serve-static-core' {
   }
 }
 
-export function hashPassword(password: string): string {
-  const salt = randomBytes(16).toString('hex')
-  const hash = scryptSync(password, salt, 64).toString('hex')
-  return `scrypt$${salt}$${hash}`
+/** アクセストークンの検査で「このトークンは受け付けない」と決めたときの印(文は使わない) */
+class TokenRejected extends Error {}
+
+interface Session {
+  user: SessionUser
+  access: string
+  refresh: string
+  /** アクセストークンの exp(ミリ秒) */
+  accessExp: number
+  /** セッション自体の期限(ミリ秒) */
+  exp: number
+  /** 取り直しの最中ならその Promise。同時の呼び出しはこれを分け合う */
+  refreshing?: Promise<RefreshOutcome> | undefined
 }
 
-function verifyPassword(password: string, stored: string): boolean {
-  const [algo, salt, hex] = stored.split('$')
-  if (algo !== 'scrypt' || !salt || !hex) return false
-  const a = scryptSync(password, salt, 64)
-  const b = Buffer.from(hex, 'hex')
-  return a.length === b.length && timingSafeEqual(a, b)
+/** ok: 新しいトークンに替えた / revoked: Cognito が断った・別人・グループ外れ(セッションを消した)/ transient: 繋がらないだけ(セッションは残す) */
+type RefreshOutcome = 'ok' | 'revoked' | 'transient'
+
+interface CognitoReply {
+  status: number
+  body: Record<string, unknown> | null
+  /** __type から名前だけを取り出した物。分類にだけ使い、文には入れない */
+  type: string
 }
 
-const EMBED_TOKEN_TTL_MS = 60_000
+const asObject = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null)
+const nonEmptyString = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null)
+
+/** `cognito:groups` から役割を決める。どれにも当たらなければ null(使わせない) */
+function roleFromGroups(groups: unknown): Role | null {
+  if (!Array.isArray(groups)) return null
+  const names = groups.filter((g): g is string => typeof g === 'string')
+  if (names.some((g) => ADMIN_GROUPS.includes(g))) return 'admin'
+  if (names.some((g) => MEMBER_GROUPS.includes(g))) return 'member'
+  return null
+}
+
+/** aws-jwt-verify が投げた物を、トークンの誤り(invalid)と取得側の不調(unavailable)に分ける */
+function failureOf(e: unknown): AuthError {
+  const tokenProblem =
+    e instanceof TokenRejected ||
+    e instanceof FailedAssertionError ||
+    e instanceof JwtParseError ||
+    e instanceof JwtInvalidSignatureError ||
+    e instanceof JwtWithoutValidKidError ||
+    e instanceof KidNotFoundInJwksError
+  return tokenProblem ? new AuthError('invalid', MSG_TOKEN) : new AuthError('unavailable', MSG_UNAVAILABLE)
+}
+
+/** data/secret を読む。無ければ乱数で作る(0600) */
+export async function loadOrCreateSecret(file: string): Promise<string> {
+  if (existsSync(file)) return (await readFile(file, 'utf8')).trim()
+  const secret = randomBytes(32).toString('hex')
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, secret, { mode: 0o600 })
+  return secret
+}
+
+type HasHeaders = Pick<IncomingMessage, 'headers'>
 
 export class Auth {
-  private secret = ''
-  /** 埋め込み用ワンタイムトークン(token → user, 期限) */
-  private readonly embedTokens = new Map<string, { user: SessionUser; exp: number }>()
-  constructor(
-    private readonly usersFile: string,
-    private readonly secretFile: string,
-    /** 外部アプリ(Mission Bridge 等)がユーザーを代理でログインさせるための共有鍵。未設定なら無効 */
-    private readonly embedKey: string | undefined,
-    /** HTTPS で配信するとき true。Cookie に Secure を付け、平文 HTTP では送られなくする */
-    private readonly secureCookie = false
-  ) {}
+  private readonly sessions = new Map<string, Session>()
+  private readonly verifier: ReturnType<typeof makeVerifier>
 
-  async init(): Promise<void> {
-    if (existsSync(this.secretFile)) {
-      this.secret = (await readFile(this.secretFile, 'utf8')).trim()
-    } else {
-      this.secret = randomBytes(32).toString('hex')
-      await mkdir(dirname(this.secretFile), { recursive: true })
-      await writeFile(this.secretFile, this.secret, { mode: 0o600 })
-    }
+  private constructor(
+    private readonly secret: string,
+    private readonly cognito: { clientId: string; endpoint: string },
+    private readonly fetchImpl: typeof fetch,
+    private readonly now: () => number,
+    private readonly secureCookie: boolean,
+    private readonly timeoutMs: number,
+    jwtOptions: { issuer: string; jwksUri: string; clientId: string }
+  ) {
+    this.verifier = makeVerifier(jwtOptions, (uri) => this.fetchJwks(uri))
   }
 
-  private async loadUsers(): Promise<StoredUser[]> {
-    if (!existsSync(this.usersFile)) return []
+  static init(options: AuthInit): Auth {
+    const { region, userPoolId, clientId } = options.cognito
+    if (typeof options.secret !== 'string' || options.secret.length < 16) throw new Error('Cookie の署名鍵(secret)が短すぎます')
+    if (!region || !userPoolId || !clientId) throw new Error('Cognito の設定(region・userPoolId・clientId)が足りません')
+    const issuer = `https://cognito-idp.${region}.amazonaws.com/${userPoolId}`
+    return new Auth(
+      options.secret,
+      { clientId, endpoint: options.cognito.endpoint || `https://cognito-idp.${region}.amazonaws.com/` },
+      options.fetchImpl ?? fetch,
+      options.now ?? Date.now,
+      options.secureCookie ?? false,
+      options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      { issuer, jwksUri: options.cognito.jwksUri || `${issuer}/.well-known/jwks.json`, clientId }
+    )
+  }
+
+  // ---- ログイン ---------------------------------------------------------
+  async login(username: string, password: string): Promise<{ cookie: string; user: SessionUser }> {
+    const name = typeof username === 'string' ? username.trim() : ''
+    if (!name || typeof password !== 'string' || password === '') throw new AuthError('invalid', MSG_EMPTY)
+    if (name.length > 128 || password.length > 256) throw new AuthError('invalid', MSG_BAD_LOGIN)
+
+    const reply = await this.callCognito({
+      AuthFlow: 'USER_PASSWORD_AUTH',
+      ClientId: this.cognito.clientId,
+      AuthParameters: { USERNAME: name, PASSWORD: password }
+    })
+    if (reply.status >= 400 && reply.status < 500 && !THROTTLED.has(reply.type)) {
+      throw new AuthError('invalid', reply.type === 'NotAuthorizedException' || reply.type === 'UserNotFoundException' ? MSG_BAD_LOGIN : MSG_LOGIN_FAILED)
+    }
+    if (reply.status < 200 || reply.status >= 300) throw new AuthError('unavailable', MSG_UNAVAILABLE)
+    const body = reply.body
+    if (body && body['ChallengeName'] !== undefined) {
+      throw new AuthError('challenge', body['ChallengeName'] === 'NEW_PASSWORD_REQUIRED' ? MSG_NEW_PASSWORD : MSG_CHALLENGE)
+    }
+    const result = asObject(body?.['AuthenticationResult'])
+    const access = nonEmptyString(result?.['AccessToken'])
+    const refresh = nonEmptyString(result?.['RefreshToken'])
+    if (!access || !refresh) throw new AuthError('unavailable', MSG_UNAVAILABLE)
+
+    const verified = await this.verifyAccess(access)
+    if (verified.role === null) throw new AuthError('forbidden', MSG_FORBIDDEN)
+
+    this.sweep()
+    const sid = randomBytes(24).toString('base64url')
+    const exp = this.now() + SESSION_TTL_MS
+    const user: SessionUser = { name: verified.name, role: verified.role, sid }
+    this.sessions.set(sid, { user, access, refresh, accessExp: verified.expMs, exp })
+    return { cookie: this.issueCookie(sid, exp), user: { ...user } }
+  }
+
+  logout(req: HasHeaders): void {
+    const sid = this.sidFromCookie(req)
+    if (sid) this.sessions.delete(sid)
+  }
+
+  /** 試験・管理用: 生きているセッションの数 */
+  activeSessions(): number {
+    return this.sessions.size
+  }
+
+  // ---- gembase を呼ぶための資格 -------------------------------------------
+  /**
+   * その人のアクセストークン。残りが 5 分を切っていれば取り直す(同時の呼び出しは 1 回の取り直しを分け合う)。
+   * セッションが無い・取り直しを Cognito に断られた(失効・グループ外れ)なら、セッションを消して null。
+   * 繋がらないだけの失敗は null を返すがセッションは残す(次に呼ばれたときに取り直す)。
+   */
+  async credentialFor(sid: string): Promise<{ bearer: string } | null> {
+    const s = this.sessions.get(sid)
+    if (!s) return null
+    if (s.exp <= this.now()) {
+      this.sessions.delete(sid)
+      return null
+    }
+    if (s.accessExp - this.now() >= REFRESH_MARGIN_MS) return { bearer: s.access }
+    s.refreshing ??= this.refresh(s).finally(() => {
+      s.refreshing = undefined
+    })
+    const outcome = await s.refreshing
+    // 取り直しの最中にログアウトされたセッションは、取り直しに成功していても返さない
+    if (outcome !== 'ok' || this.sessions.get(sid) !== s) return null
+    return { bearer: s.access }
+  }
+
+  private async refresh(s: Session): Promise<RefreshOutcome> {
+    const outcome = await this.refreshOnce(s).catch((): RefreshOutcome => 'transient')
+    if (outcome === 'revoked') this.sessions.delete(s.user.sid)
+    return outcome
+  }
+
+  private async refreshOnce(s: Session): Promise<RefreshOutcome> {
+    let reply: CognitoReply
     try {
-      const list = JSON.parse(await readFile(this.usersFile, 'utf8'))
-      return Array.isArray(list) ? list : []
-    } catch (err) {
-      console.error('[auth] users.json の読込に失敗', err)
-      return []
+      reply = await this.callCognito({
+        AuthFlow: 'REFRESH_TOKEN_AUTH',
+        ClientId: this.cognito.clientId,
+        AuthParameters: { REFRESH_TOKEN: s.refresh }
+      })
+    } catch {
+      return 'transient'
+    }
+    if (reply.status >= 500 || THROTTLED.has(reply.type)) return 'transient'
+    if (reply.status >= 400) return 'revoked'
+    if (reply.status < 200 || reply.status >= 300) return 'transient'
+    const access = nonEmptyString(asObject(reply.body?.['AuthenticationResult'])?.['AccessToken'])
+    if (!access) return 'transient'
+
+    let verified: { name: string; role: Role | null; expMs: number }
+    try {
+      verified = await this.verifyAccess(access)
+    } catch (e) {
+      return e instanceof AuthError && e.kind === 'unavailable' ? 'transient' : 'revoked'
+    }
+    // 別の人のトークン・グループが外れた人には、セッションを続けさせない
+    if (verified.name !== s.user.name || verified.role === null) return 'revoked'
+    s.access = access
+    s.accessExp = verified.expMs
+    s.user = { ...s.user, role: verified.role }
+    return 'ok'
+  }
+
+  // ---- Cognito への問い合わせ・トークンの検査 -----------------------------
+  /** 1 回だけ送る。繋がらない・時間切れ・読めない応答は unavailable。入力・応答の中身は文にも例外にも入れない */
+  private async callCognito(payload: Record<string, unknown>): Promise<CognitoReply> {
+    let status: number
+    let text: string
+    try {
+      const res = await this.fetchImpl(this.cognito.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-amz-json-1.1',
+          'X-Amz-Target': 'AWSCognitoIdentityProviderService.InitiateAuth'
+        },
+        body: JSON.stringify(payload),
+        // 転送には従わない(従うと、パスワードを入れた本体が別の宛先へ再送されうる)
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.timeoutMs)
+      })
+      status = res.status
+      text = await res.text()
+    } catch {
+      throw new AuthError('unavailable', MSG_UNAVAILABLE)
+    }
+    let body: Record<string, unknown> | null = null
+    try {
+      body = asObject(JSON.parse(text))
+    } catch {
+      /* JSON でない本体(ゲートウェイの HTML など)は読まない */
+    }
+    const rawType = typeof body?.['__type'] === 'string' ? (body['__type'] as string) : ''
+    const type = rawType.split('#').pop()!.split(':')[0]!.trim()
+    if (status >= 200 && status < 300 && body === null) throw new AuthError('unavailable', MSG_UNAVAILABLE)
+    return { status, body, type }
+  }
+
+  private async fetchJwks(uri: string): Promise<ArrayBuffer> {
+    try {
+      const res = await this.fetchImpl(uri, { redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs) })
+      if (!res.ok) throw new Error('status')
+      return await res.arrayBuffer()
+    } catch {
+      throw new FetchError(uri, 'JWKS を取得できません')
     }
   }
 
-  async mode(): Promise<'open' | 'password'> {
-    return (await this.loadUsers()).length > 0 ? 'password' : 'open'
+  /** 署名・発行者・期限・種類・クライアントを確かめ、名前と役割と期限を取り出す。失敗の文にトークンの中身は入れない */
+  private async verifyAccess(token: string): Promise<{ name: string; role: Role | null; expMs: number }> {
+    let payload: JwtPayload
+    try {
+      payload = await this.verifier.verify(token)
+    } catch (e) {
+      throw failureOf(e)
+    }
+    const exp = payload['exp']
+    return {
+      name: payload['username'] as string,
+      role: roleFromGroups(payload['cognito:groups']),
+      expMs: (exp as number) * 1000
+    }
   }
 
-  async login(name: string, password: string | undefined): Promise<SessionUser | null> {
-    name = name.trim()
-    if (!name || name.length > 40) return null
-    const users = await this.loadUsers()
-    if (users.length === 0) return { name, role: 'member' }
-    const u = users.find((x) => x.name === name)
-    if (!u || !password || !verifyPassword(password, u.hash)) return null
-    return { name: u.name, role: u.role ?? 'member' }
+  // ---- セッション Cookie ---------------------------------------------------
+  private sign(payload: string): string {
+    return createHmac('sha256', this.secret).update(payload).digest('base64url')
   }
 
-  // ---- 埋め込み連携(外部アプリからの代理ログイン) -------------------
-  embedEnabled(): boolean {
-    return !!this.embedKey && this.embedKey.length >= 16
-  }
-
-  /** 共有鍵を検証し、60 秒有効・1 回限りのトークンを発行する */
-  issueEmbedToken(key: string, name: string, role: Role): string | null {
-    if (!this.embedEnabled()) return null
-    const a = Buffer.from(key)
-    const b = Buffer.from(this.embedKey!)
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return null
-    name = name.trim()
-    if (!name || name.length > 40 || !(role in ROLE_RANK)) return null
-    // 期限切れを掃除
-    const now = Date.now()
-    for (const [t, v] of this.embedTokens) if (v.exp < now) this.embedTokens.delete(t)
-    const token = randomBytes(24).toString('base64url')
-    this.embedTokens.set(token, { user: { name, role }, exp: now + EMBED_TOKEN_TTL_MS })
-    return token
-  }
-
-  /** トークンをセッションに交換する(1 回限り) */
-  redeemEmbedToken(token: string): SessionUser | null {
-    const v = this.embedTokens.get(token)
-    this.embedTokens.delete(token)
-    if (!v || v.exp < Date.now()) return null
-    return v.user
-  }
-
-  // ---- セッション Cookie --------------------------------------------
-  issueCookie(user: SessionUser): string {
-    const exp = Date.now() + SESSION_DAYS * 86400_000
-    const payload = Buffer.from(JSON.stringify({ ...user, exp })).toString('base64url')
-    const sig = createHmac('sha256', this.secret).update(payload).digest('base64url')
-    const maxAge = SESSION_DAYS * 86400
-    return `${COOKIE}=${payload}.${sig}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${this.secureCookie ? '; Secure' : ''}`
+  private issueCookie(sid: string, exp: number): string {
+    const payload = Buffer.from(JSON.stringify({ sid, exp })).toString('base64url')
+    const maxAge = SESSION_TTL_MS / 1000
+    return `${COOKIE}=${payload}.${this.sign(payload)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${this.secureCookie ? '; Secure' : ''}`
   }
 
   clearCookie(): string {
     return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${this.secureCookie ? '; Secure' : ''}`
   }
 
-  userFromRequest(req: IncomingMessage): SessionUser | null {
+  /** Cookie の署名と期限を確かめて sid を取り出す。セッションが生きているかは見ない */
+  private sidFromCookie(req: HasHeaders): string | null {
     const raw = req.headers.cookie
-    if (!raw) return null
-    const m = raw.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`))
+    if (typeof raw !== 'string') return null
+    const m = raw.match(COOKIE_RE)
     if (!m) return null
-    const [payload, sig] = m[1]!.split('.')
+    const parts = m[1]!.split('.')
+    if (parts.length !== 2) return null
+    const [payload, sig] = parts as [string, string]
     if (!payload || !sig) return null
-    const expect = createHmac('sha256', this.secret).update(payload).digest('base64url')
-    if (expect.length !== sig.length || !timingSafeEqual(Buffer.from(expect), Buffer.from(sig))) return null
+    const expect = Buffer.from(this.sign(payload))
+    const given = Buffer.from(sig)
+    // 長さが違うと timingSafeEqual は例外を投げるので、先に長さで落とす(署名の長さは固定で秘密ではない)
+    if (expect.length !== given.length || !timingSafeEqual(expect, given)) return null
     try {
-      const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-      if (typeof data.exp !== 'number' || data.exp < Date.now()) return null
-      if (!(data.role in ROLE_RANK)) return null
-      return { name: String(data.name), role: data.role }
+      const data = asObject(JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')))
+      const sid = nonEmptyString(data?.['sid'])
+      if (!sid || sid.length > 64) return null
+      if (typeof data?.['exp'] !== 'number' || data['exp'] < this.now()) return null
+      return sid
     } catch {
       return null
     }
+  }
+
+  private sessionFromRequest(req: HasHeaders): Session | null {
+    const sid = this.sidFromCookie(req)
+    if (!sid) return null
+    const s = this.sessions.get(sid)
+    if (!s) return null
+    if (s.exp <= this.now()) {
+      this.sessions.delete(sid)
+      return null
+    }
+    return s
+  }
+
+  userFromRequest(req: HasHeaders): SessionUser | null {
+    const s = this.sessionFromRequest(req)
+    return s ? { ...s.user } : null
+  }
+
+  /** 期限切れのセッションを捨てる(メモリを無制限に増やさないため。ログインのたびに行う) */
+  private sweep(): void {
+    const now = this.now()
+    for (const [sid, s] of this.sessions) if (s.exp <= now) this.sessions.delete(sid)
   }
 
   /** express ミドルウェア: 指定ロール以上を要求 */
@@ -174,6 +425,26 @@ export class Auth {
       next()
     }
   }
+}
+
+function makeVerifier(opts: { issuer: string; jwksUri: string; clientId: string }, fetchJwks: (uri: string) => Promise<ArrayBuffer>) {
+  return JwtVerifier.create(
+    {
+      issuer: opts.issuer,
+      jwksUri: opts.jwksUri,
+      // aud は無い(アクセストークンは client_id で見る)
+      audience: null,
+      customJwtCheck: ({ header, payload }) => {
+        if (header.alg !== 'RS256') throw new TokenRejected()
+        if (payload['token_use'] !== 'access') throw new TokenRejected()
+        if (payload['client_id'] !== opts.clientId) throw new TokenRejected()
+        if (typeof payload.exp !== 'number') throw new TokenRejected()
+        const username = payload['username']
+        if (typeof username !== 'string' || username === '' || username.length > 200) throw new TokenRejected()
+      }
+    },
+    { jwksCache: new SimpleJwksCache({ fetcher: { fetch: (uri) => fetchJwks(uri) } }) }
+  )
 }
 
 export function canWrite(user: SessionUser): boolean {

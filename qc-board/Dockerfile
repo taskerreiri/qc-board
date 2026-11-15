@@ -16,7 +16,6 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
     QC_DATA_DIR=/data \
-    QC_USERS_FILE=/data/config/users.json \
     QC_KINTONE_CONFIG=/data/config/kintone.json \
     QC_NOTIFY_CONFIG=/data/config/notify.json \
     QC_BACKUP_DIR=/backups
@@ -26,7 +25,7 @@ COPY --from=build /app/dist ./dist
 COPY tsconfig.json tsconfig.server.json ./
 COPY shared ./shared
 COPY server ./server
-COPY scripts/add-user.mjs scripts/backup.mjs ./scripts/
+COPY scripts/backup.mjs ./scripts/
 COPY config/README.md config/kintone.example.json ./config/
 RUN mkdir -p /data /backups && chown -R node:node /app /data /backups
 USER node

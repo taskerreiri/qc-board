@@ -1,0 +1,840 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import express from 'express'
+import { createHmac } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { inspect } from 'node:util'
+import { Auth, AuthError, canWrite, type SessionUser } from '../src/auth'
+import { originGuard } from '../src/origin'
+import { authRoutes } from '../src/routes/auth'
+import {
+  CLIENT_ID,
+  DEFAULT_ENDPOINT,
+  DEFAULT_JWKS_URI,
+  ISSUER,
+  POOL_ID,
+  REGION,
+  authResult,
+  cognitoError,
+  createFakeCognito,
+  mintToken,
+  newPasswordRequired,
+  rawReply
+} from './cognito-fake'
+import { call, close, listen } from './http-helper'
+
+const SECRET = 'test-secret-0123456789abcdef'
+/** 漏れてはいけない値(パスワード)。文・ログ・応答のどこにも出ないことを確かめる */
+const PW = 'Pw-SECRET-do-not-leak-1'
+
+const MSG_BAD_LOGIN = 'ユーザー名またはパスワードが違います'
+const MSG_FORBIDDEN = 'この図面ボードを使う権限がありません'
+const MSG_NEW_PASSWORD = '初回のパスワード変更は gembase の画面で済ませてください'
+
+function setup(opts: { secureCookie?: boolean; timeoutMs?: number; endpoint?: string; jwksUri?: string } = {}) {
+  const clock = { t: Date.now() }
+  const cognito = createFakeCognito({ clock, ...(opts.endpoint ? { endpoint: opts.endpoint } : {}), ...(opts.jwksUri ? { jwksUri: opts.jwksUri } : {}) })
+  cognito.users.set('alice', { password: PW, groups: ['inspection-admin'] })
+  cognito.users.set('bob', { password: PW, groups: ['requester'] })
+  const auth = Auth.init({
+    secret: SECRET,
+    cognito: {
+      region: REGION,
+      userPoolId: POOL_ID,
+      clientId: CLIENT_ID,
+      ...(opts.endpoint ? { endpoint: opts.endpoint } : {}),
+      ...(opts.jwksUri ? { jwksUri: opts.jwksUri } : {})
+    },
+    fetchImpl: cognito.fetchImpl,
+    now: () => clock.t,
+    ...(opts.secureCookie ? { secureCookie: true } : {}),
+    ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {})
+  })
+  return { auth, cognito, clock }
+}
+
+type Setup = ReturnType<typeof setup>
+
+const reqWith = (cookie: string | undefined): IncomingMessage => ({ headers: cookie === undefined ? {} : { cookie } }) as unknown as IncomingMessage
+/** Set-Cookie の値から、リクエストの Cookie ヘッダーに載せる先頭の `名前=値` だけを取る */
+const cookieOf = (setCookie: string): string => setCookie.split(';')[0]!
+const MIN = 60_000
+
+async function rejection(p: Promise<unknown>): Promise<AuthError> {
+  try {
+    await p
+  } catch (e) {
+    assert.ok(e instanceof AuthError, `AuthError ではない: ${String(e)}`)
+    return e
+  }
+  assert.fail('断られるはずだった')
+}
+
+/** 失敗から取り出せる全部の文字列(message・stack・JSON・inspect)。ここに値が無いことを確かめる */
+function dumpOf(e: unknown): string {
+  const err = e as Error
+  return [err.message, err.stack ?? '', safeJson(e), inspect(e, { depth: 6 }), String(e)].join('\n')
+}
+const safeJson = (v: unknown): string => {
+  try {
+    return JSON.stringify(v)
+  } catch {
+    return ''
+  }
+}
+
+async function loginAs(s: Setup, name: string): Promise<{ cookie: string; user: SessionUser }> {
+  const r = await s.auth.login(name, PW)
+  return { cookie: cookieOf(r.cookie), user: r.user }
+}
+
+// ---- login: 通常の流れ・役割の写し -----------------------------------------
+test('login: Cognito に USER_PASSWORD_AUTH で問い合わせ、inspection-admin は admin になる', async () => {
+  const s = setup()
+  const { cookie, user } = await s.auth.login('alice', PW)
+  assert.equal(user.name, 'alice')
+  assert.equal(user.role, 'admin')
+  assert.equal(typeof user.sid, 'string')
+  assert.ok(user.sid.length >= 16)
+
+  assert.equal(s.cognito.initiate.length, 1)
+  const c = s.cognito.initiate[0]!
+  assert.equal(c.url, DEFAULT_ENDPOINT)
+  assert.equal(c.init.method, 'POST')
+  assert.equal(c.init.redirect, 'error', '転送に従うと、パスワードを入れた本体が別の宛先へ再送されうる')
+  assert.equal(c.headers.get('content-type'), 'application/x-amz-json-1.1')
+  assert.equal(c.headers.get('x-amz-target'), 'AWSCognitoIdentityProviderService.InitiateAuth')
+  assert.deepEqual(c.body, { AuthFlow: 'USER_PASSWORD_AUTH', ClientId: CLIENT_ID, AuthParameters: { USERNAME: 'alice', PASSWORD: PW } })
+
+  assert.deepEqual(s.cognito.jwksFetches, [DEFAULT_JWKS_URI])
+  await s.auth.login('bob', PW)
+  assert.equal(s.cognito.jwksFetches.length, 1, 'JWKS は鍵の入れ替わりが無い限り取り直さない')
+
+  assert.match(cookieOf(cookie), /^qc_session=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/)
+  assert.deepEqual(s.auth.userFromRequest(reqWith(cookie)), user)
+})
+
+test('login: 窓口と JWKS の差し替え(QC_COGNITO_ENDPOINT・QC_COGNITO_JWKS_URI)がそのまま使われる', async () => {
+  const s = setup({ endpoint: 'http://127.0.0.1:7001/', jwksUri: 'http://127.0.0.1:7001/jwks.json' })
+  await s.auth.login('alice', PW)
+  assert.equal(s.cognito.initiate[0]!.url, 'http://127.0.0.1:7001/')
+  assert.deepEqual(s.cognito.jwksFetches, ['http://127.0.0.1:7001/jwks.json'])
+})
+
+test('login: gembase-admin も admin、requester は member、両方持てば admin', async () => {
+  const s = setup()
+  s.cognito.users.set('carol', { password: PW, groups: ['gembase-admin'] })
+  s.cognito.users.set('dave', { password: PW, groups: ['requester', 'inspection-admin'] })
+  s.cognito.users.set('erin', { password: PW, groups: ['other-group', 'requester'] })
+  assert.equal((await s.auth.login('carol', PW)).user.role, 'admin')
+  assert.equal((await s.auth.login('bob', PW)).user.role, 'member')
+  assert.equal((await s.auth.login('dave', PW)).user.role, 'admin')
+  assert.equal((await s.auth.login('erin', PW)).user.role, 'member')
+})
+
+test('login: SessionUser.name はアクセストークンの username(ログインに打った名前ではない)', async () => {
+  const s = setup()
+  s.cognito.users.set('login-alias', { password: PW, groups: ['requester'], username: 'canonical-name' })
+  assert.equal((await s.auth.login('login-alias', PW)).user.name, 'canonical-name')
+})
+
+test('login: グループが無い・関係ないグループだけ・形が違うなら断り、セッションを作らない', async () => {
+  const s = setup()
+  s.cognito.users.set('nogroup', { password: PW })
+  s.cognito.users.set('stranger', { password: PW, groups: ['someone-else', 'viewer', 'Requester', 'inspection-admin2'] })
+  s.cognito.users.set('empty', { password: PW, groups: [] })
+  for (const name of ['nogroup', 'stranger', 'empty']) {
+    const e = await rejection(s.auth.login(name, PW))
+    assert.equal(e.kind, 'forbidden', name)
+    assert.equal(e.message, MSG_FORBIDDEN, name)
+  }
+  // cognito:groups が配列でない(文字列)ものも、グループ無しと同じ
+  s.cognito.override = (c) => (c.body.AuthFlow === 'USER_PASSWORD_AUTH' ? authResult(mintToken(s.cognito.claimsFor('bob', { 'cognito:groups': 'inspection-admin' }))) : undefined)
+  assert.equal((await rejection(s.auth.login('bob', PW))).kind, 'forbidden')
+  assert.equal(s.auth.activeSessions(), 0)
+})
+
+// ---- login: トークンの検査 ------------------------------------------------
+test('login: 受け取ったアクセストークンが想定と違えば全部断る(種類・クライアント・期限・署名・発行者・形)', async () => {
+  const s = setup()
+  const now = Math.floor(Date.now() / 1000)
+  const base = (extra: Record<string, unknown>) => s.cognito.claimsFor('alice', extra)
+  const cases: Array<[string, string]> = [
+    ['token_use = id', mintToken(base({ token_use: 'id' }))],
+    ['token_use が無い', mintToken(base({ token_use: undefined }))],
+    ['別の client_id', mintToken(base({ client_id: 'another-client' }))],
+    ['client_id が無い', mintToken(base({ client_id: undefined }))],
+    ['期限切れ', mintToken(base({ iat: now - 7200, exp: now - 3600 }))],
+    ['exp が無い', mintToken(base({ exp: undefined }))],
+    ['別の発行者', mintToken(base({ iss: 'https://cognito-idp.ap-northeast-1.amazonaws.com/ap-northeast-1_OTHERPOOL' }))],
+    ['JWKS に無い鍵での署名', mintToken(base({}), { key: 'foreign' })],
+    ['署名なし(alg: none)', mintToken(base({}), { header: { alg: 'none' }, unsigned: true })],
+    ['署名の欠け', mintToken(base({}), { unsigned: true })],
+    ['alg が RS256 でない', mintToken(base({}), { header: { alg: 'HS256' } })],
+    ['kid が JWKS に無い', mintToken(base({}), { header: { kid: 'unknown-kid' } })],
+    ['username が無い', mintToken(base({ username: undefined }))],
+    ['username が空', mintToken(base({ username: '' }))],
+    ['username が文字列でない', mintToken(base({ username: 42 }))],
+    ['JWT の形でない', 'not-a-jwt']
+  ]
+  for (const [label, token] of cases) {
+    s.cognito.override = (c) => (c.body.AuthFlow === 'USER_PASSWORD_AUTH' ? authResult(token) : undefined)
+    let e: AuthError
+    try {
+      e = await rejection(s.auth.login('alice', PW))
+    } catch (err) {
+      throw new Error(`${label}: 断られなかった(${String(err)})`)
+    }
+    assert.ok(e.kind === 'invalid' || e.kind === 'forbidden', `${label}: kind=${e.kind}`)
+    // 断る文にトークンの中身を入れない
+    for (const part of token.split('.')) {
+      if (part.length > 8) assert.equal(dumpOf(e).includes(part), false, `${label}: トークンの一部が文に入った`)
+    }
+  }
+  assert.equal(s.auth.activeSessions(), 0, '断ったログインでセッションができた')
+})
+
+test('login: JWKS の鍵に alg が書かれていなくても、RS256 以外で署名されたトークンは断る', async () => {
+  const s = setup()
+  s.cognito.jwksWithAlg = false
+  // 対照: alg の無い鍵でも、RS256 のトークンは通る
+  assert.equal((await s.auth.login('alice', PW)).user.role, 'admin')
+  s.cognito.override = (c) =>
+    c.body.AuthFlow === 'USER_PASSWORD_AUTH' ? authResult(mintToken(s.cognito.claimsFor('alice'), { header: { alg: 'RS384' } })) : undefined
+  const e = await rejection(s.auth.login('alice', PW))
+  assert.equal(e.kind, 'invalid')
+})
+
+test('login: AuthenticationResult にアクセストークンか更新トークンが無ければ断る', async () => {
+  const s = setup()
+  for (const body of [{}, { AuthenticationResult: {} }, { AuthenticationResult: { AccessToken: mintToken(s.cognito.claimsFor('alice')) } }, { AuthenticationResult: { RefreshToken: 'r' } }, []]) {
+    s.cognito.override = () => rawReply(200, body)
+    const e = await rejection(s.auth.login('alice', PW))
+    assert.equal(e.kind, 'unavailable', safeJson(body))
+  }
+  assert.equal(s.auth.activeSessions(), 0)
+})
+
+// ---- login: Cognito の答え ------------------------------------------------
+test('login: NEW_PASSWORD_REQUIRED は「初回のパスワード変更は gembase の画面で」で断る', async () => {
+  const s = setup()
+  s.cognito.override = () => newPasswordRequired()
+  const e = await rejection(s.auth.login('alice', PW))
+  assert.equal(e.kind, 'challenge')
+  assert.equal(e.message, MSG_NEW_PASSWORD)
+  assert.equal(s.auth.activeSessions(), 0)
+})
+
+test('login: 別のチャレンジ(MFA など)は、パスワード変更とは別の文で断る', async () => {
+  const s = setup()
+  s.cognito.override = () => rawReply(200, { ChallengeName: 'SMS_MFA', Session: 'x', ChallengeParameters: {} })
+  const e = await rejection(s.auth.login('alice', PW))
+  assert.equal(e.kind, 'challenge')
+  assert.notEqual(e.message, MSG_NEW_PASSWORD)
+  assert.ok(e.message.length > 0)
+})
+
+test('login: パスワード違い・ユーザー無しは同じ文(ユーザーの有無を教えない)', async () => {
+  const s = setup()
+  const wrongPw = await rejection(s.auth.login('alice', 'wrong'))
+  const noUser = await rejection(s.auth.login('nobody', 'wrong'))
+  assert.equal(wrongPw.kind, 'invalid')
+  assert.equal(wrongPw.message, MSG_BAD_LOGIN)
+  assert.equal(noUser.message, MSG_BAD_LOGIN)
+  s.cognito.override = () => cognitoError(400, 'UserNotFoundException', 'User does not exist.')
+  assert.equal((await rejection(s.auth.login('nobody', 'wrong'))).message, MSG_BAD_LOGIN)
+})
+
+test('login: 空の入力・長すぎる入力は Cognito に送らず断る', async () => {
+  const s = setup()
+  for (const [u, p] of [['', PW], ['alice', ''], ['  ', PW], ['a'.repeat(129), PW], ['alice', 'p'.repeat(257)]] as const) {
+    const e = await rejection(s.auth.login(u, p))
+    assert.equal(e.kind, 'invalid')
+  }
+  assert.equal(s.cognito.initiate.length, 0)
+})
+
+test('login: 窓口に届かない・5xx・混雑・読めない応答は unavailable で、その旨の文になる', async () => {
+  const s = setup()
+  const cases: Array<[string, () => Response]> = [
+    ['503', () => rawReply(503, { message: 'down' })],
+    ['500 の本文が HTML', () => new Response('<html>bad gateway</html>', { status: 502 })],
+    ['TooManyRequests', () => cognitoError(400, 'TooManyRequestsException', 'Rate exceeded')],
+    ['LimitExceeded', () => cognitoError(400, 'LimitExceededException', 'Limit')],
+    ['200 だが JSON でない', () => new Response('ok but not json', { status: 200 })]
+  ]
+  for (const [label, make] of cases) {
+    s.cognito.override = make
+    const e = await rejection(s.auth.login('alice', PW))
+    assert.equal(e.kind, 'unavailable', label)
+    assert.ok(e.message.includes('gembase'), label)
+  }
+  s.cognito.override = () => {
+    throw new TypeError('fetch failed')
+  }
+  assert.equal((await rejection(s.auth.login('alice', PW))).kind, 'unavailable')
+})
+
+test('login: 窓口が応えなければ timeoutMs で打ち切って unavailable', async () => {
+  const hang = (async (_input: unknown, init?: RequestInit) =>
+    new Promise<Response>((_ok, fail) => {
+      init?.signal?.addEventListener('abort', () => fail(new DOMException('aborted', 'AbortError')))
+    })) as typeof fetch
+  const auth = Auth.init({ secret: SECRET, cognito: { region: REGION, userPoolId: POOL_ID, clientId: CLIENT_ID }, fetchImpl: hang, timeoutMs: 40 })
+  const t0 = Date.now()
+  const e = await rejection(auth.login('alice', PW))
+  assert.equal(e.kind, 'unavailable')
+  assert.ok(Date.now() - t0 < 2000)
+})
+
+test('login: JWKS が取れない・読めないときは、トークンが偽物とは言わず unavailable', async () => {
+  const s = setup()
+  for (const make of [() => rawReply(500, {}), () => rawReply(200, { keys: 'not-an-array' }), () => new Response('<html>', { status: 200 })]) {
+    s.cognito.jwksOverride = make
+    const e = await rejection(s.auth.login('alice', PW))
+    assert.equal(e.kind, 'unavailable', e.message)
+  }
+  s.cognito.jwksOverride = () => {
+    throw new TypeError('fetch failed')
+  }
+  assert.equal((await rejection(s.auth.login('alice', PW))).kind, 'unavailable')
+  assert.equal(s.auth.activeSessions(), 0)
+})
+
+// ---- 値が漏れない -------------------------------------------------------
+test('パスワード・トークン・本文の中身は、失敗の文にも stack にも inspect にも入らない', async () => {
+  const s = setup()
+  const echo = `ECHO-${PW}`
+  const goodToken = mintToken(s.cognito.claimsFor('alice'))
+  const leaky: Array<[string, () => Response | never]> = [
+    ['400 で入力を写す本文', () => cognitoError(400, 'NotAuthorizedException', `Incorrect password ${echo}`)],
+    ['400 で __type に入力を写す', () => rawReply(400, { __type: `NotAuthorizedException ${echo}`, message: echo })],
+    ['500 で入力を写す本文', () => rawReply(500, { message: echo })],
+    ['200 で JSON でない本文に入力', () => new Response(`garbage ${echo} ${goodToken}`, { status: 200 })],
+    ['200 でチャレンジに入力', () => rawReply(200, { ChallengeName: `NEW_PASSWORD_REQUIRED ${echo}`, Session: echo })],
+    ['fetch が入力入りの例外', () => {
+      throw Object.assign(new TypeError(`fetch failed ${echo}`), { cause: new Error(`inner ${echo} ${goodToken}`) })
+    }],
+    ['不正トークン(中身にパスワード)', () => authResult(mintToken(s.cognito.claimsFor('alice', { token_use: 'id', note: echo })))]
+  ]
+  for (const [label, make] of leaky) {
+    s.cognito.override = make
+    const e = await rejection(s.auth.login('alice', PW))
+    const dump = dumpOf(e)
+    assert.equal(dump.includes(PW), false, `${label}: パスワードが漏れた`)
+    assert.equal(dump.includes('ECHO'), false, `${label}: 応答の本文が漏れた`)
+    assert.equal(dump.includes(goodToken), false, `${label}: トークンが漏れた`)
+    assert.equal(dump.includes('eyJ'), false, `${label}: JWT が漏れた`)
+  }
+})
+
+test('ログイン・取り直し・失敗のどれも、パスワードとトークンをログに出さない', async () => {
+  const s = setup()
+  const logged: string[] = []
+  const saved = { log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug }
+  for (const k of Object.keys(saved) as Array<keyof typeof saved>) console[k] = (...args: unknown[]) => void logged.push(args.map((a) => (typeof a === 'string' ? a : inspect(a, { depth: 6 }))).join(' '))
+  try {
+    const { user } = await loginAs(s, 'alice')
+    await s.auth.credentialFor(user.sid)
+    s.clock.t += 56 * MIN
+    await s.auth.credentialFor(user.sid)
+    s.cognito.override = () => cognitoError(400, 'NotAuthorizedException', `Incorrect ${PW}`)
+    await rejection(s.auth.login('alice', PW))
+    s.clock.t += 56 * MIN
+    await s.auth.credentialFor(user.sid)
+    s.cognito.override = () => rawReply(503, { message: PW })
+    await rejection(s.auth.login('alice', PW))
+  } finally {
+    Object.assign(console, saved)
+  }
+  const all = logged.join('\n')
+  assert.equal(all.includes(PW), false)
+  assert.equal(all.includes('eyJ'), false)
+  assert.equal(all.includes('refresh.'), false)
+  assert.equal(all.includes('SECRET'), false)
+})
+
+// ---- Cookie ---------------------------------------------------------------
+test('Cookie: HttpOnly・SameSite=Lax・Path=/・Max-Age=43200。Secure は secureCookie のときだけ', async () => {
+  const plain = await setup().auth.login('alice', PW)
+  assert.match(plain.cookie, /; Path=\/(;|$)/)
+  assert.match(plain.cookie, /; HttpOnly(;|$)/)
+  assert.match(plain.cookie, /; SameSite=Lax(;|$)/)
+  assert.match(plain.cookie, /; Max-Age=43200(;|$)/)
+  assert.doesNotMatch(plain.cookie, /Secure/)
+  const secure = await setup({ secureCookie: true }).auth.login('alice', PW)
+  assert.match(secure.cookie, /; Secure(;|$)/)
+  assert.match(secure.cookie, /; Max-Age=43200(;|$)/)
+  const s = setup({ secureCookie: true })
+  assert.match(s.auth.clearCookie(), /^qc_session=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0; Secure$/)
+  assert.match(setup().auth.clearCookie(), /^qc_session=; Path=\/; HttpOnly; SameSite=Lax; Max-Age=0$/)
+})
+
+const hmac = (payload: string, secret = SECRET): string => createHmac('sha256', secret).update(payload).digest('base64url')
+const payloadOf = (cookie: string): string => cookie.slice('qc_session='.length).split('.')[0]!
+const sigOf = (cookie: string): string => cookie.slice('qc_session='.length).split('.')[1]!
+const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url')
+const parse = (payload: string): { sid: string; exp: number } => JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+
+test('Cookie: 署名の無い・壊れた・改ざんされた Cookie は null(例外も投げない)', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const b = await loginAs(s, 'bob')
+  const { sid: aliceSid, exp } = parse(payloadOf(a.cookie))
+  assert.equal(aliceSid, a.user.sid)
+
+  const flip = (str: string): string => str.slice(0, -1) + (str.endsWith('A') ? 'B' : 'A')
+  const tampered: Array<[string, string | undefined]> = [
+    ['Cookie 無し', undefined],
+    ['別の名前の Cookie', 'other=abc'],
+    ['値が空', 'qc_session='],
+    ['区切りが無い', `qc_session=${payloadOf(a.cookie)}`],
+    ['署名が空', `qc_session=${payloadOf(a.cookie)}.`],
+    ['payload が空', `qc_session=.${sigOf(a.cookie)}`],
+    ['署名の最後の 1 字を変える', `qc_session=${payloadOf(a.cookie)}.${flip(sigOf(a.cookie))}`],
+    ['署名が短い', `qc_session=${payloadOf(a.cookie)}.${sigOf(a.cookie).slice(0, 10)}`],
+    ['署名が長い', `qc_session=${payloadOf(a.cookie)}.${sigOf(a.cookie)}AAAA`],
+    ['署名の後ろに余計な欄', `qc_session=${a.cookie.slice('qc_session='.length)}.junk`],
+    ['bob の署名に alice の sid', `qc_session=${payloadOf(a.cookie)}.${sigOf(b.cookie)}`],
+    ['alice の署名に bob の sid', `qc_session=${payloadOf(b.cookie)}.${sigOf(a.cookie)}`],
+    ['exp を延ばす(署名はそのまま)', `qc_session=${b64({ sid: aliceSid, exp: exp + 1e9 })}.${sigOf(a.cookie)}`],
+    ['payload が base64url でない', 'qc_session=!!!.???']
+  ]
+  for (const [label, header] of tampered) {
+    assert.equal(s.auth.userFromRequest(reqWith(header)), null, label)
+  }
+  // 元の Cookie は影響を受けず通る
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice')
+  assert.equal(s.auth.userFromRequest(reqWith(`other=1; ${b.cookie}; x=y`))?.name, 'bob')
+})
+
+test('Cookie: 正しく署名されていても、sid が無い・形が違う・期限切れ・別の鍵で署名なら null', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const sid = a.user.sid
+  const exp = Date.now() + 3600_000
+  const signed = (obj: unknown, secret = SECRET): string => {
+    const p = b64(obj)
+    return `qc_session=${p}.${hmac(p, secret)}`
+  }
+  assert.deepEqual(s.auth.userFromRequest(reqWith(signed({ sid, exp }))), a.user, '対照: 正しい署名・生きている sid は通る')
+  assert.equal(s.auth.userFromRequest(reqWith(signed({ sid: 'no-such-session-0123456789', exp }))), null, '存在しない sid')
+  assert.equal(s.auth.userFromRequest(reqWith(signed({ sid, exp: s.clock.t - 1 }))), null, '期限切れの Cookie')
+  assert.equal(s.auth.userFromRequest(reqWith(signed({ sid }))), null, 'exp が無い')
+  assert.equal(s.auth.userFromRequest(reqWith(signed({ sid, exp: 'tomorrow' }))), null, 'exp が数でない')
+  assert.equal(s.auth.userFromRequest(reqWith(signed({ exp }))), null, 'sid が無い')
+  assert.equal(s.auth.userFromRequest(reqWith(signed({ sid: 7, exp }))), null, 'sid が文字列でない')
+  assert.equal(s.auth.userFromRequest(reqWith(signed([sid, exp]))), null, 'オブジェクトでない')
+  assert.equal(s.auth.userFromRequest(reqWith(signed('text'))), null, 'JSON が文字列')
+  assert.equal(s.auth.userFromRequest(reqWith(signed({ sid, exp }, 'another-secret-0123456789abcdef'))), null, '別の鍵での署名')
+  // 同じ鍵を持つ別のサーバー(再起動後など)は、セッションを持たないので通さない
+  const restarted = setup().auth
+  assert.equal(restarted.userFromRequest(reqWith(a.cookie)), null)
+})
+
+test('Cookie: 発行から 12 時間でセッションごと切れる', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  s.clock.t += 12 * 60 * MIN - 1
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice')
+  s.clock.t += 2
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie)), null)
+  // Cookie 側の期限を延ばして署名し直しても(鍵を持つ側が作った物でも)、セッション自身の期限で断る
+  const p = b64({ sid: a.user.sid, exp: s.clock.t + 1e9 })
+  assert.equal(s.auth.userFromRequest(reqWith(`qc_session=${p}.${hmac(p)}`)), null)
+  assert.equal(await s.auth.credentialFor(a.user.sid), null)
+  assert.equal(s.auth.activeSessions(), 0, '切れたセッションがメモリに残った')
+})
+
+test('ログインのたびに期限切れのセッションを掃除する', async () => {
+  const s = setup()
+  await loginAs(s, 'alice')
+  await loginAs(s, 'bob')
+  assert.equal(s.auth.activeSessions(), 2)
+  s.clock.t += 13 * 60 * MIN
+  await loginAs(s, 'alice')
+  assert.equal(s.auth.activeSessions(), 1)
+})
+
+// ---- logout ---------------------------------------------------------------
+test('logout: そのセッションを消す。同じ Cookie はもう通らず、ほかの人のセッションは残る', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const b = await loginAs(s, 'bob')
+  const a2 = await loginAs(s, 'alice')
+  assert.notEqual(a.user.sid, a2.user.sid)
+  s.auth.logout(reqWith(a.cookie))
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie)), null)
+  assert.equal(await s.auth.credentialFor(a.user.sid), null)
+  assert.equal(s.auth.userFromRequest(reqWith(b.cookie))?.name, 'bob')
+  assert.equal(s.auth.userFromRequest(reqWith(a2.cookie))?.name, 'alice')
+  assert.equal(s.auth.activeSessions(), 2)
+})
+
+test('logout: 署名の合わない Cookie では何も消せない(他人の sid を指しても)', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const forged = `qc_session=${payloadOf(a.cookie)}.${hmac(payloadOf(a.cookie), 'another-secret-0123456789abcdef')}`
+  s.auth.logout(reqWith(forged))
+  s.auth.logout(reqWith(undefined))
+  s.auth.logout(reqWith('qc_session=garbage'))
+  assert.equal(s.auth.activeSessions(), 1)
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice')
+})
+
+// ---- credentialFor ---------------------------------------------------------
+function bearerClaims(bearer: string): Record<string, unknown> {
+  return JSON.parse(Buffer.from(bearer.split('.')[1]!, 'base64url').toString('utf8'))
+}
+
+test('credentialFor: 残りが十分なら今のアクセストークンを返し、Cognito には聞かない', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const first = await s.auth.credentialFor(a.user.sid)
+  assert.ok(first && first.bearer.split('.').length === 3)
+  assert.equal(bearerClaims(first.bearer)['username'], 'alice')
+  s.clock.t += 54 * MIN // 残り 6 分
+  assert.deepEqual(await s.auth.credentialFor(a.user.sid), first)
+  assert.equal(s.cognito.initiate.length, 1, '要らない取り直しをした')
+})
+
+test('credentialFor: 期限の 4 分前に REFRESH_TOKEN_AUTH で取り直し、以後は新しいトークンを返す', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const first = (await s.auth.credentialFor(a.user.sid))!
+  const refreshToken = [...s.cognito.refreshTokens.keys()][0]!
+
+  s.clock.t += 56 * MIN // 残り 4 分
+  const second = await s.auth.credentialFor(a.user.sid)
+  assert.ok(second)
+  assert.notEqual(second.bearer, first.bearer)
+  assert.equal(s.cognito.initiate.length, 2)
+  const c = s.cognito.initiate[1]!
+  assert.equal(c.url, DEFAULT_ENDPOINT)
+  assert.equal(c.init.redirect, 'error')
+  assert.equal(c.headers.get('x-amz-target'), 'AWSCognitoIdentityProviderService.InitiateAuth')
+  assert.equal(c.headers.get('content-type'), 'application/x-amz-json-1.1')
+  assert.deepEqual(c.body, { AuthFlow: 'REFRESH_TOKEN_AUTH', ClientId: CLIENT_ID, AuthParameters: { REFRESH_TOKEN: refreshToken } })
+  // 新しいトークンは、新しい時刻から 1 時間もつ。すぐ呼んでも取り直さない
+  assert.deepEqual(await s.auth.credentialFor(a.user.sid), second)
+  assert.equal(s.cognito.initiate.length, 2)
+  // 更新では更新トークンは返らないので、次の取り直しも同じ更新トークンで行う
+  s.clock.t += 56 * MIN
+  const third = await s.auth.credentialFor(a.user.sid)
+  assert.ok(third && third.bearer !== second.bearer)
+  assert.equal(s.cognito.initiate[2]!.body.AuthParameters?.['REFRESH_TOKEN'], refreshToken)
+  // セッション(Cookie)はそのまま使える
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice')
+})
+
+test('credentialFor: 取り直しを断られたら null を返し、セッションを消す(Cookie も通らなくなる)', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  s.clock.t += 56 * MIN
+  s.cognito.refreshTokens.clear() // 更新トークンが失効した
+  assert.equal(await s.auth.credentialFor(a.user.sid), null)
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie)), null)
+  assert.equal(s.auth.activeSessions(), 0)
+  assert.equal(await s.auth.credentialFor(a.user.sid), null)
+})
+
+test('credentialFor: Cognito に繋がらないだけなら null を返すが、セッションは残して次に取り直す', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  s.clock.t += 56 * MIN
+  for (const make of [() => rawReply(503, {}), () => cognitoError(400, 'TooManyRequestsException', 'x'), () => new Response('nope', { status: 200 }), () => rawReply(200, { AuthenticationResult: {} })]) {
+    s.cognito.override = make
+    assert.equal(await s.auth.credentialFor(a.user.sid), null)
+    assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice', '一時の失敗でログアウトさせた')
+  }
+  s.cognito.override = () => {
+    throw new TypeError('fetch failed')
+  }
+  assert.equal(await s.auth.credentialFor(a.user.sid), null)
+  assert.equal(s.auth.activeSessions(), 1)
+  s.cognito.override = undefined
+  const back = await s.auth.credentialFor(a.user.sid)
+  assert.ok(back && bearerClaims(back.bearer)['username'] === 'alice')
+})
+
+test('credentialFor: 取り直し中の同時の呼び出しは 1 回の取り直しを分け合う', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  s.clock.t += 56 * MIN
+  s.cognito.delayMs = 30
+  const got = await Promise.all(Array.from({ length: 8 }, () => s.auth.credentialFor(a.user.sid)))
+  assert.equal(s.cognito.initiate.filter((c) => c.body.AuthFlow === 'REFRESH_TOKEN_AUTH').length, 1, '取り直しが重なった')
+  assert.ok(got[0])
+  for (const g of got) assert.deepEqual(g, got[0])
+  // 取り直し中に失敗したときも、全員が同じ結果(null)を受け取り、取り直しは 1 回
+  s.clock.t += 56 * MIN
+  s.cognito.refreshTokens.clear()
+  const failed = await Promise.all(Array.from({ length: 8 }, () => s.auth.credentialFor(a.user.sid)))
+  assert.deepEqual(failed, Array(8).fill(null))
+  assert.equal(s.cognito.initiate.filter((c) => c.body.AuthFlow === 'REFRESH_TOKEN_AUTH').length, 2)
+})
+
+test('credentialFor: 取り直しの最中にログアウトされたら、セッションを生き返らせない', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  s.clock.t += 56 * MIN
+  s.cognito.delayMs = 30
+  const pending = s.auth.credentialFor(a.user.sid)
+  s.auth.logout(reqWith(a.cookie))
+  assert.equal(await pending, null)
+  assert.equal(s.auth.activeSessions(), 0)
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie)), null)
+})
+
+test('credentialFor: 取り直したトークンでグループが外れていたらセッションを消し、増えていれば役割を更新する', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  const b = await loginAs(s, 'bob')
+  s.clock.t += 56 * MIN
+  s.cognito.users.get('alice')!.groups = []
+  s.cognito.users.get('bob')!.groups = ['requester', 'gembase-admin']
+  assert.equal(await s.auth.credentialFor(a.user.sid), null)
+  assert.equal(s.auth.userFromRequest(reqWith(a.cookie)), null, 'グループを外された人が使い続けられる')
+  assert.ok(await s.auth.credentialFor(b.user.sid))
+  assert.equal(s.auth.userFromRequest(reqWith(b.cookie))?.role, 'admin')
+})
+
+test('credentialFor: 取り直しで別の人・不正なトークンが返ってきたらセッションを消す', async () => {
+  for (const make of [
+    (s: Setup) => authResult(mintToken(s.cognito.claimsFor('bob'))),
+    (s: Setup) => authResult(mintToken(s.cognito.claimsFor('alice', { token_use: 'id' }))),
+    (s: Setup) => authResult(mintToken(s.cognito.claimsFor('alice', { client_id: 'another-client' }))),
+    (s: Setup) => authResult(mintToken(s.cognito.claimsFor('alice'), { key: 'foreign' }))
+  ]) {
+    const s = setup()
+    const a = await loginAs(s, 'alice')
+    s.clock.t += 56 * MIN
+    s.cognito.override = (c) => (c.body.AuthFlow === 'REFRESH_TOKEN_AUTH' ? make(s) : undefined)
+    assert.equal(await s.auth.credentialFor(a.user.sid), null)
+    assert.equal(s.auth.activeSessions(), 0)
+  }
+})
+
+test('credentialFor: 知らない sid・空の sid は null', async () => {
+  const s = setup()
+  await loginAs(s, 'alice')
+  assert.equal(await s.auth.credentialFor('nope'), null)
+  assert.equal(await s.auth.credentialFor(''), null)
+  assert.equal(s.cognito.initiate.length, 1)
+})
+
+// ---- require / canWrite ------------------------------------------------------
+test('canWrite: viewer だけが書けない', () => {
+  assert.equal(canWrite({ name: 'x', role: 'viewer', sid: 's' }), false)
+  assert.equal(canWrite({ name: 'x', role: 'member', sid: 's' }), true)
+  assert.equal(canWrite({ name: 'x', role: 'admin', sid: 's' }), true)
+})
+
+interface Fixture {
+  server: Server
+  port: number
+  publicUrl: string
+}
+
+async function appFixture(auth: Auth): Promise<Fixture> {
+  const server = createServer()
+  const port = await listen(server)
+  const publicUrl = `http://127.0.0.1:${port}`
+  const app = express()
+  app.use(originGuard(publicUrl, port))
+  app.use(authRoutes(auth))
+  app.get('/any', auth.require('viewer'), (req, res) => void res.json({ name: req.user?.name }))
+  app.get('/member', auth.require('member'), (req, res) => void res.json({ name: req.user?.name }))
+  app.get('/admin', auth.require('admin'), (req, res) => void res.json({ name: req.user?.name }))
+  server.on('request', app)
+  return { server, port, publicUrl }
+}
+
+const postJson = (f: Fixture, path: string, body: unknown, headers: Record<string, string> = {}) =>
+  call(f.port, { method: 'POST', path, body, headers: { origin: f.publicUrl, ...headers } })
+
+test('require: Cookie が無ければ 401、役割が足りなければ 403、足りれば req.user が入る', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    const b = await loginAs(s, 'bob')
+    assert.equal((await call(f.port, { path: '/any' })).status, 401)
+    assert.deepEqual((await call(f.port, { path: '/any' })).json(), { error: 'ログインが必要です' })
+    assert.equal((await call(f.port, { path: '/any', headers: { cookie: 'qc_session=garbage.sig' } })).status, 401)
+
+    assert.equal((await call(f.port, { path: '/admin', headers: { cookie: b.cookie } })).status, 403)
+    assert.deepEqual((await call(f.port, { path: '/admin', headers: { cookie: b.cookie } })).json(), { error: 'この操作の権限がありません' })
+    for (const path of ['/any', '/member']) {
+      const r = await call(f.port, { path, headers: { cookie: b.cookie } })
+      assert.equal(r.status, 200, path)
+      assert.deepEqual(r.json(), { name: 'bob' })
+    }
+    for (const path of ['/any', '/member', '/admin']) {
+      assert.deepEqual((await call(f.port, { path, headers: { cookie: a.cookie } })).json(), { name: 'alice' }, path)
+    }
+  } finally {
+    await close(f.server)
+  }
+})
+
+// ---- ログインの口(routes/auth.ts)-----------------------------------------
+test('POST /api/auth/login: 成功すると名前と役割だけを返し、Cookie が付く。トークン・sid は返さない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    const r = await postJson(f, '/api/auth/login', { username: 'alice', password: PW })
+    assert.equal(r.status, 200)
+    assert.deepEqual(r.json(), { name: 'alice', role: 'admin' })
+    for (const secret of [PW, 'eyJ', 'refresh.', 'id-token', 'sid']) assert.equal(r.text.includes(secret), false, `応答に ${secret} が入った`)
+    const setCookie = r.headers['set-cookie']
+    assert.equal(setCookie?.length, 1)
+    const cookie = cookieOf(setCookie![0]!)
+    assert.match(setCookie![0]!, /HttpOnly/)
+
+    const me = await call(f.port, { path: '/api/auth/me', headers: { cookie } })
+    assert.equal(me.status, 200)
+    assert.deepEqual(me.json(), { name: 'alice', role: 'admin' })
+    assert.equal(me.text.includes('sid'), false)
+
+    const out = await postJson(f, '/api/auth/logout', {}, { cookie })
+    assert.equal(out.status, 200)
+    assert.match(out.headers['set-cookie']![0]!, /Max-Age=0/)
+    assert.equal((await call(f.port, { path: '/api/auth/me', headers: { cookie } })).status, 401)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('POST /api/auth/login: 失敗の種類ごとに 401・403・503 で、文にパスワードを入れない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    const bad = await postJson(f, '/api/auth/login', { username: 'alice', password: 'wrong' })
+    assert.equal(bad.status, 401)
+    assert.deepEqual(bad.json(), { error: MSG_BAD_LOGIN })
+
+    s.cognito.users.set('nogroup', { password: PW })
+    const forbidden = await postJson(f, '/api/auth/login', { username: 'nogroup', password: PW })
+    assert.equal(forbidden.status, 403)
+    assert.deepEqual(forbidden.json(), { error: MSG_FORBIDDEN })
+
+    s.cognito.override = () => newPasswordRequired()
+    const challenge = await postJson(f, '/api/auth/login', { username: 'alice', password: PW })
+    assert.equal(challenge.status, 403)
+    assert.deepEqual(challenge.json(), { error: MSG_NEW_PASSWORD })
+
+    s.cognito.override = () => rawReply(503, { message: `echo ${PW}` })
+    const down = await postJson(f, '/api/auth/login', { username: 'alice', password: PW })
+    assert.equal(down.status, 503)
+    for (const r of [bad, forbidden, challenge, down]) assert.equal(r.text.includes(PW), false)
+    assert.equal(down.text.includes('echo'), false)
+
+    for (const body of [{}, { username: 'alice' }, { password: PW }, { username: 5, password: PW }, []]) {
+      const r = await postJson(f, '/api/auth/login', body)
+      assert.equal(r.status, 401, safeJson(body))
+    }
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('POST /api/auth/login: 壊れた・大きすぎる本体は固定の文で 400。打ちかけのパスワードは応答にも標準エラーにも出ない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  const errors: string[] = []
+  const saved = console.error
+  console.error = (...args: unknown[]) => void errors.push(args.map((a) => (a instanceof Error ? `${a.stack}` : String(a))).join(' '))
+  try {
+    // 引用符の無い値: 既定の処理だと「Unexpected token ... "<本体の一部>" is not valid JSON」が標準エラーに出る
+    const broken = await call(f.port, { method: 'POST', path: '/api/auth/login', rawJson: `{"username":"alice","password":${PW}}`, headers: { origin: f.publicUrl } })
+    assert.equal(broken.status, 400)
+    assert.deepEqual(broken.json(), { error: 'リクエストの形が正しくありません' })
+    const big = await call(f.port, { method: 'POST', path: '/api/auth/login', body: { username: 'alice', password: 'x'.repeat(10_000) }, headers: { origin: f.publicUrl } })
+    assert.equal(big.status, 400)
+    assert.equal(broken.text.includes(PW), false)
+    assert.equal(errors.join('\n').includes(PW), false, '標準エラーに打ちかけのパスワードが出た')
+    assert.equal(s.cognito.initiate.length, 0)
+  } finally {
+    console.error = saved
+    await close(f.server)
+  }
+})
+
+test('POST /api/auth/login: 失敗が続くと 429 で止め、止めている間は正しいパスワードも受けない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    for (let i = 0; i < 8; i++) {
+      assert.equal((await postJson(f, '/api/auth/login', { username: 'alice', password: `wrong-${i}` })).status, 401, `${i} 回目`)
+    }
+    const callsBefore = s.cognito.initiate.length
+    const locked = await postJson(f, '/api/auth/login', { username: 'alice', password: PW })
+    assert.equal(locked.status, 429)
+    assert.ok(Number(locked.headers['retry-after']) > 0)
+    assert.equal(s.cognito.initiate.length, callsBefore, '止めている間に Cognito へ問い合わせた')
+    assert.equal(locked.text.includes(PW), false)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('POST /api/auth/login: 成功すれば数え直し、窓口の不調は失敗に数えない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    for (let i = 0; i < 7; i++) await postJson(f, '/api/auth/login', { username: 'bob', password: `wrong-${i}` })
+    assert.equal((await postJson(f, '/api/auth/login', { username: 'bob', password: PW })).status, 200)
+    for (let i = 0; i < 7; i++) assert.equal((await postJson(f, '/api/auth/login', { username: 'bob', password: `again-${i}` })).status, 401, `${i} 回目`)
+    // 窓口が落ちている間の試行は数えない(利用者のせいではない)
+    s.cognito.override = () => rawReply(503, {})
+    for (let i = 0; i < 12; i++) assert.equal((await postJson(f, '/api/auth/login', { username: 'carol', password: PW })).status, 503, `${i} 回目`)
+    s.cognito.override = undefined
+    s.cognito.users.set('carol', { password: PW, groups: ['requester'] })
+    assert.equal((await postJson(f, '/api/auth/login', { username: 'carol', password: PW })).status, 200)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('Origin の無いログイン・ログアウトは 403 で、Cognito には問い合わせない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    const noOrigin = await call(f.port, { method: 'POST', path: '/api/auth/login', body: { username: 'alice', password: PW } })
+    assert.equal(noOrigin.status, 403)
+    const other = await call(f.port, { method: 'POST', path: '/api/auth/login', body: { username: 'alice', password: PW }, headers: { origin: 'http://evil.test' } })
+    assert.equal(other.status, 403)
+    const logout = await call(f.port, { method: 'POST', path: '/api/auth/logout', body: {} })
+    assert.equal(logout.status, 403)
+    assert.equal(s.cognito.initiate.length, 0)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('/api/auth/mode・/api/auth/embed・/api/auth/token は無い(オープンモードも代理ログインも無い)', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    assert.equal((await call(f.port, { path: '/api/auth/mode' })).status, 404)
+    assert.equal((await postJson(f, '/api/auth/embed', { key: 'k', name: 'x', role: 'admin' })).status, 404)
+    assert.equal((await postJson(f, '/api/auth/token', { token: 't' })).status, 404)
+    // Cookie が無ければ、どの口も入れない
+    assert.equal((await call(f.port, { path: '/api/auth/me' })).status, 401)
+  } finally {
+    await close(f.server)
+  }
+})
+
+// ---- 初期化 -----------------------------------------------------------------
+test('Auth.init: 秘密が短い・設定が欠けていれば作れない', () => {
+  const ok = { region: REGION, userPoolId: POOL_ID, clientId: CLIENT_ID }
+  assert.throws(() => Auth.init({ secret: 'short', cognito: ok }))
+  assert.throws(() => Auth.init({ secret: '', cognito: ok }))
+  for (const key of ['region', 'userPoolId', 'clientId'] as const) {
+    assert.throws(() => Auth.init({ secret: SECRET, cognito: { ...ok, [key]: '' } }), Error, key)
+  }
+  assert.ok(Auth.init({ secret: SECRET, cognito: ok }))
+  assert.equal(ISSUER, `https://cognito-idp.${REGION}.amazonaws.com/${POOL_ID}`)
+})

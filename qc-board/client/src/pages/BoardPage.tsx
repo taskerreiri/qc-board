@@ -7,8 +7,6 @@ import { Board, type BoardStatus } from '../canvas/Board'
 import { Sidebar } from '../panel/Sidebar'
 import { RequestSheet } from '../panel/RequestSheet'
 import { roleLabel } from './Landing'
-import { isEmbed, notifyHost } from '../embed'
-import { useSingleSelection } from '../panel/useCards'
 import { useEditorSnapshot } from '../canvas/hooks'
 import { VersionsMenu } from '../canvas/VersionsMenu'
 
@@ -88,18 +86,13 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
     })
   }
 
-  useEffect(() => {
-    if (user) notifyHost({ event: 'board-opened', roomId, title })
-  }, [user, roomId, title])
-
   if (!user) return <p className="muted center">読み込み中…</p>
 
   const demo = new URLSearchParams(window.location.search).get('demo') === '1'
   const readonly = user.role === 'viewer'
 
   return (
-    <div className="app" data-drawer={drawerOpen} data-sidebar={sidebarOpen} data-embed={isEmbed()} style={{ ['--drawer-h' as string]: `${drawerH}px` }}>
-      {editor && <SelectionNotifier editor={editor} roomId={roomId} />}
+    <div className="app" data-drawer={drawerOpen} data-sidebar={sidebarOpen} style={{ ['--drawer-h' as string]: `${drawerH}px` }}>
       <header className="app__header">
         <button className="link" onClick={() => navigate('/')}>
           ← ボード一覧
@@ -149,19 +142,6 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
       )}
     </div>
   )
-}
-
-/** 埋め込み時: 選択中の依頼カードをホストへ通知する */
-function SelectionNotifier({ editor, roomId }: { editor: Editor; roomId: string }): null {
-  const sel = useSingleSelection(editor)
-  const card = sel?.type === 'request-card' ? sel : null
-  const shapeId = card?.id ?? null
-  const partNo = card?.partNo
-  const status = card?.status
-  useEffect(() => {
-    notifyHost({ event: 'card-selected', roomId, shapeId, partNo, status })
-  }, [roomId, shapeId, partNo, status])
-  return null
 }
 
 /** 接続中の人数。クリックで一覧を出し、相手の画面に追従できる */

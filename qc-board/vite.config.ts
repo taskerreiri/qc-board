@@ -21,7 +21,9 @@ export default defineConfig({
     port: 5173,
     host: true,
     proxy: {
-      '/api': { target: `http://localhost:${SERVER_PORT}`, ws: true }
+      // changeOrigin: サーバーは Host が localhost:<PORT> の要求だけを受ける。開発中の Origin(http://localhost:5173)を通すには
+      // サーバー側を QC_PUBLIC_URL=http://localhost:5173 で起動する
+      '/api': { target: `http://localhost:${SERVER_PORT}`, ws: true, changeOrigin: true }
     }
   }
 })
