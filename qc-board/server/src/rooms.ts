@@ -565,7 +565,6 @@ export class RoomManager {
       requestedAt: input.requestedAt || new Date().toISOString().slice(0, 10),
       linkedShapeIds,
       no: '',
-      kintoneRecordId: '',
       archived: false
     } as RequestCardShape
     room.putShape(card, user)

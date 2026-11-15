@@ -74,12 +74,12 @@ server/src/
 - 受付番号: 依頼カードにサーバーが `QC-YYYY-NNNN` を自動採番(年ごとの連番、作成経路を問わない)
 - 依頼フォーム: `/form/<ボードID>` で依頼者がボードを開かずに依頼を出せる(品番・ロット・数量・部門・件名・希望納期・優先度・備考・図面添付)。
   送信するとボードにカードと図面が置かれ、受付番号が表示される。スマホ・タブレット対応
-- 状態: 未受付 / 受付 / 検査中 / 保留 / 差戻し / 完了 / 取消。優先度: 通常 / 至急(カードに赤帯)
+- 状態(表示用・ボードでは動かせない): 受付 / 準備中 / 実施中 / 完了 / 保留 / 差戻し / 取消。優先度: 通常 / 至急(カードに赤帯)
 - 取消: 依頼カードは物理削除せず「取消」状態にする(Delete キーも同じ)。記録として残る
 - アーカイブ: 完了・取消のカードを一覧の「アーカイブ」でボードから外す。一覧(チェックで表示)と kintone には残る
 - 変更履歴: 誰がいつ何を変えたかをサーバーが `data/rooms/<id>.log.jsonl` に追記(5MB で 5 世代ローテーション)。カード編集画面の「変更履歴」と `GET /api/rooms/:id/history` で参照
 - 検査結果: 合格 / 条件付合格 / 不合格 を記録。判定者・判定日は自動記録。所見(測定値)欄あり
-- 状態遷移ルール: 現在の状態から移れる状態だけが選べる。ルールは `shared/shapes.ts` の `STATUS_TRANSITIONS` 1 箇所で変更
+- 状態の丸め: gembase の受付と依頼の状態から 7 つの表示に丸める。規則は `server/src/gembase/mapping.ts` の `displayState` 1 箇所
 - 通知: `config/notify.json`(または `QC_NOTIFY_WEBHOOK`)を設定すると、新規依頼・状態変更・検査結果・担当割当を Teams / Slack / 汎用 JSON の Webhook へ送る
 - バックアップ: `QC_BACKUP_DIR` を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持)。手動は `npm run backup`、管理者 API `POST /api/admin/backup`
 - 自動アーカイブ: `QC_AUTO_ARCHIVE_DAYS=N` で完了・取消のまま N 日経ったカードを毎時アーカイブ。手動は `POST /api/admin/archive {days}`

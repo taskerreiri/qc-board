@@ -25,7 +25,7 @@ export interface ShapeViewProps {
 
 const FONT = "'Yu Gothic UI', 'Hiragino Sans', 'Noto Sans JP', 'Segoe UI', system-ui, sans-serif"
 const DISPLAY = "'Lora', 'Yu Mincho', 'Hiragino Mincho ProN', 'Noto Serif JP', Georgia, serif"
-const STATUS_BG: Record<string, string> = { 未受付: '#e8e6dc', 受付: '#dfe9f2', 検査中: '#f6e4da', 保留: '#ebe4f0', 差戻し: '#f3dcd4', 完了: '#e4e9d9', 取消: '#e8e6dc' }
+const STATUS_BG: Record<string, string> = { 受付: '#dfe9f2', 準備中: '#e8e6dc', 実施中: '#f6e4da', 保留: '#ebe4f0', 差戻し: '#f3dcd4', 完了: '#e4e9d9', 取消: '#e8e6dc' }
 
 /** 1 図形 = 1 Group。Group に shapeId 属性を付け、当たり判定から図形を逆引きする */
 export function ShapeView({ shape, draft, draggable, handlers }: ShapeViewProps): JSX.Element {
@@ -343,12 +343,7 @@ function CardView({ shape: s }: { shape: RequestCardShape }): JSX.Element {
   const rowY = [40, 62, 84]
   const status = s.status
   const badge = STATUS_BG[status] ?? '#e5e7eb'
-  const badges = [
-    s.linkedShapeIds.length ? `📎 図面 ${s.linkedShapeIds.length}` : '',
-    s.kintoneRecordId ? `kintone #${s.kintoneRecordId}` : ''
-  ]
-    .filter(Boolean)
-    .join('   ')
+  const badges = [s.linkedShapeIds.length ? `📎 図面 ${s.linkedShapeIds.length}` : ''].filter(Boolean).join('   ')
   const urgent = s.priority === '至急'
   const cancelled = s.status === '取消'
   const head = s.no ? `${s.no}` : s.title

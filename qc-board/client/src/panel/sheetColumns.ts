@@ -26,8 +26,7 @@ export const COLUMNS: Column[] = [
   { key: 'result', label: '結果', width: 110, kind: 'result' },
   { key: 'resultNote', label: '所見', width: 160, kind: 'text' },
   { key: 'judgedBy', label: '判定者', width: 80, kind: 'readonly' },
-  { key: 'judgedAt', label: '判定日', width: 96, kind: 'readonly' },
-  { key: 'kintoneRecordId', label: 'kintone', width: 80, kind: 'readonly' }
+  { key: 'judgedAt', label: '判定日', width: 96, kind: 'readonly' }
 ]
 
 export const DAY = 86400_000

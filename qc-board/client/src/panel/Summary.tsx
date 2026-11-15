@@ -1,5 +1,6 @@
 import type { JSX } from 'react'
-import { CLOSED_STATUSES, REQUEST_STATUSES, RESULTS, type RequestCardShape } from '@shared/shapes'
+import { CLOSED_STATUSES, RESULTS, type RequestCardShape } from '@shared/shapes'
+import { DISPLAY_STATES } from '@shared/vocab'
 import { DAY, dueState } from './sheetColumns'
 
 /** 集計ビュー: 状態別・部門別の件数、リードタイム、納期、担当別の持ち件数 */
@@ -70,7 +71,7 @@ function groupCount(cards: RequestCardShape[], key: (c: RequestCardShape) => str
 }
 
 function BreakdownTable({ title, rows, cards, ...rest }: { title: string; rows: Array<[string, RequestCardShape[]]>; cards: RequestCardShape[]; 'data-testid'?: string }): JSX.Element {
-  const statuses = REQUEST_STATUSES.filter((s) => cards.some((c) => c.status === s))
+  const statuses = DISPLAY_STATES.filter((s) => cards.some((c) => c.status === s))
   return (
     <div className="breakdown" data-testid={rest['data-testid']}>
       <h3>{title}</h3>

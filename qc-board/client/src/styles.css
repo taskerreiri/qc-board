@@ -109,7 +109,7 @@ button { font: inherit; }
 .qc-card__head { display: flex; justify-content: space-between; font-weight: 600; }
 .qc-card__status { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--qc-panel-2); }
 .qc-card__status[data-status='受付'] { background: var(--qc-blue-soft); }
-.qc-card__status[data-status='検査中'] { background: var(--qc-accent-soft); }
+.qc-card__status[data-status='実施中'] { background: var(--qc-accent-soft); }
 .qc-card__status[data-status='完了'] { background: var(--qc-green-soft); }
 .qc-card__row { display: flex; gap: 6px; color: var(--qc-muted); }
 .qc-card__row b { color: var(--qc-text); min-width: 3em; }
@@ -128,7 +128,7 @@ button { font: inherit; }
 .counts { display: flex; flex-wrap: wrap; gap: 4px; }
 .counts__item { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--qc-panel-2); }
 .counts__item[data-status='受付'] { background: var(--qc-blue-soft); }
-.counts__item[data-status='検査中'] { background: var(--qc-accent-soft); }
+.counts__item[data-status='実施中'] { background: var(--qc-accent-soft); }
 .counts__item[data-status='完了'] { background: var(--qc-green-soft); }
 .list { width: 100%; border-collapse: collapse; font-size: 12px; }
 .list th { text-align: left; color: var(--qc-muted); font-weight: 500; padding: 4px 4px; border-bottom: 1px solid var(--qc-border); }
@@ -237,7 +237,6 @@ button { font: inherit; }
 .qc-card__status[data-status='保留'], .counts__item[data-status='保留'] { background: var(--qc-purple-soft); }
 .qc-card__status[data-status='差戻し'], .counts__item[data-status='差戻し'] { background: var(--qc-red-soft); }
 .qc-card__status[data-status='取消'], .counts__item[data-status='取消'] { background: var(--qc-panel-2); color: var(--qc-muted); }
-.qc-card__status[data-status='未受付'], .counts__item[data-status='未受付'] { background: var(--qc-panel-2); }
 .badge--urgent { background: var(--qc-red); color: #fff; }
 .badges { display: flex; gap: 6px; flex-wrap: wrap; }
 .grid td[data-priority='至急'] select { color: var(--qc-red); font-weight: 600; }

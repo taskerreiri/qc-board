@@ -1,4 +1,4 @@
-import { PRIORITIES, REQUEST_STATUSES, RESULTS, canTransition, normalizeDate, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
+import { PRIORITIES, RESULTS, normalizeDate, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
 import type { Column } from './sheetColumns'
 
 export interface CellPos {
@@ -55,17 +55,15 @@ export function parseTsv(text: string): string[][] {
 
 /**
  * 貼り付けた値を列の種類に合わせて検証し、カードへの patch にする。
- * 受け付けない値(読み取り専用列、移れない状態、未知の優先度など)は null を返して飛ばす
+ * 受け付けない値(読み取り専用列・状態の列、未知の優先度など)は null を返して飛ばす
  */
-export function coerceCell(col: Column, raw: string, card: RequestCardShape, judge: { by: string; at: string }): Partial<RequestCardShape> | null {
+export function coerceCell(col: Column, raw: string, judge: { by: string; at: string }): Partial<RequestCardShape> | null {
   const v = raw.trim()
   switch (col.kind) {
     case 'readonly':
+    case 'select':
+      // 状態は貼り付けでは変えられない(ボードでは動かせない)
       return null
-    case 'select': {
-      const s = REQUEST_STATUSES.find((x) => x === v)
-      return s && canTransition(card.status, s) ? { status: s } : null
-    }
     case 'priority':
       return PRIORITIES.includes(v as Priority) ? { priority: v as Priority } : null
     case 'result': {
@@ -103,7 +101,7 @@ export function pastePatches(
     const card = rows[r]
     const col = cols[c]
     if (!card || !col) return
-    const patch = coerceCell(col, raw, card, judge)
+    const patch = coerceCell(col, raw, judge)
     if (!patch) return
     out.set(card.id, { ...(out.get(card.id) ?? {}), ...patch })
   }

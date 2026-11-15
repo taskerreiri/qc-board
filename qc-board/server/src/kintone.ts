@@ -115,7 +115,7 @@ class RestAdapter implements Adapter {
   private toFields(r: RequestRecord): Record<string, { value: string }> {
     const out: Record<string, { value: string }> = {}
     for (const [key, code] of Object.entries(this.c.fields) as Array<[keyof RequestRecord, string]>) {
-      if (!code || key === 'kintoneRecordId') continue
+      if (!code) continue
       const v = r[key]
       // 日付フィールドに空文字は送れないので省く
       if ((key === 'requestedAt' || key === 'dueDate') && !v) continue

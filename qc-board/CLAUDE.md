@@ -17,6 +17,7 @@
 npm ci
 npm run dev          # server(:3000) + vite(:5173) を同時起動
 npm run typecheck    # tsc(client 用と server 用の 2 つ)
+npm run test:unit    # 純関数の単体試験(server/test/*.test.ts)
 npm run build        # dist/client を作る
 npm start            # ビルド済みを本番同様に起動
 
@@ -50,7 +51,8 @@ server/src/
   routes/*.ts           auth / rooms / templates / versions / admin / uploads
   ws.ts                 WebSocket(閲覧者は読み取り専用)
   rooms.ts              ルーム(Yjs 文書・採番・履歴・版・アーカイブ)
-shared/shapes.ts      図形定義・状態遷移ルール・CSV/kintone 変換(client と server で共有)
+shared/shapes.ts      図形定義・CSV/kintone 変換(client と server で共有)
+shared/vocab.ts       状態・検査方法などの語彙の定数
 standalone/qc-board.html   バニラ JS の単一ファイル版(デモ用。本体とは別実装)
 deploy/               Dockerfile 用 Compose・Caddyfile・CloudFormation
 docs/                 concept.md(構想と決定事項)/ deploy.md(社内LAN)/ aws.md(AWS)/
@@ -63,7 +65,7 @@ docs/                 concept.md(構想と決定事項)/ deploy.md(社内LAN)/ a
 - **ルームはサーバーのメモリ上**にある。したがって**サーバーは 1 台構成**。複数台に分散すると同じボードが分かれる。
 - **依頼カードは物理削除しない**。Delete は状態を「取消」にするだけ。履歴と一覧に残す(監査のため)。
 - **受付番号 `QC-YYYY-NNNN`** はサーバーが採番する。クライアントで振らない。
-- **状態遷移にはルールがある**(`shared/shapes.ts` の `STATUS_TRANSITIONS`)。一覧やフォームの選択肢は `canTransition` で絞る。
+- **カードの状態は表示用の 7 つ**(`shared/vocab.ts` の `DISPLAY_STATES`)。gembase の受付と依頼の状態から `displayState`(`server/src/gembase/mapping.ts`)で丸めた結果で、ボードでは動かせない。遷移の検査は gembase の仕事。
 - **依存はすべて MIT / Apache-2.0**。ライセンス費用・透かし・キーが要るものは入れない(tldraw は v0.6 で撤去済み)。
 - 画像はサーバーの `data/uploads/` に保存し、全員が同じ URL を参照する(ログイン必須)。
 

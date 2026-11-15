@@ -1,6 +1,6 @@
 import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
-import { PRIORITIES, REQUEST_STATUSES, RESULTS, canTransition, todayString, type ImageShape, type InspectionResult, type Priority, type RequestCardShape, type RequestStatus } from '@shared/shapes'
+import { PRIORITIES, RESULTS, todayString, type ImageShape, type InspectionResult, type Priority, type RequestCardShape } from '@shared/shapes'
 import { fetchHistory, type HistoryEntry } from '../api'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { focusShape, updateCard } from './useCards'
@@ -61,7 +61,6 @@ export function CardEditor({
       </div>
       <div className="badges">
         {p.priority === '至急' && <span className="badge badge--urgent">至急</span>}
-        {p.kintoneRecordId && <span className="badge badge--ok">kintone #{p.kintoneRecordId}</span>}
         {p.archived && <span className="badge">アーカイブ済み</span>}
       </div>
       {!readonly && p.archived && (
@@ -71,16 +70,9 @@ export function CardEditor({
       )}
       <label className="field">
         <span>状態</span>
-        <select
-          value={p.status}
-          disabled={readonly}
-          onChange={(e) => update({ status: e.target.value as RequestStatus })}
-          data-field="status"
-        >
-          {REQUEST_STATUSES.filter((s) => canTransition(p.status, s)).map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </select>
+        <span className="grid__ro" data-field="status">
+          {p.status}
+        </span>
       </label>
       <label className="field">
         <span>優先度</span>

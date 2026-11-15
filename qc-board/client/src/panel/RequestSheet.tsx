@@ -5,8 +5,6 @@ import {
   CARD_W,
   CLOSED_STATUSES,
   PRIORITIES,
-  REQUEST_STATUSES,
-  canTransition,
   csvToRequests,
   parseCsv,
   todayString,
@@ -14,9 +12,9 @@ import {
   toRequestRecord,
   type ImportedRow,
   type Priority,
-  type RequestCardShape,
-  type RequestStatus
+  type RequestCardShape
 } from '@shared/shapes'
+import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
 import { kintoneStatus, kintoneSync, type KintoneStatus } from '../api'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { addCardAtCenter, focusShape, updateCard, useCards, useSingleSelection } from './useCards'
@@ -42,7 +40,7 @@ export function RequestSheet({
   const selected = useSingleSelection(editor)
   const [view, setView] = useState<'list' | 'summary'>('list')
   const [query, setQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<RequestStatus | ''>('')
+  const [statusFilter, setStatusFilter] = useState<DisplayState | ''>('')
   const [deptFilter, setDeptFilter] = useState('')
   const [overdueOnly, setOverdueOnly] = useState(false)
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'no', dir: -1 })
@@ -204,8 +202,6 @@ export function RequestSheet({
   const bulk = (patch: Partial<RequestCardShape>) => {
     editor.updateShapes(checkedCards.map((c) => ({ id: c.id, patch })))
   }
-  /** 選択中の全カードから移れる状態だけ */
-  const bulkStatuses = REQUEST_STATUSES.filter((s) => checkedCards.length > 0 && checkedCards.every((c) => canTransition(c.status, s)))
   const [bulkAssignee, setBulkAssignee] = useState('')
 
   const addCard = () => addCardAtCenter(editor)
@@ -283,7 +279,7 @@ export function RequestSheet({
   }
 
   const active = cards.filter((c) => !c.archived)
-  const counts = REQUEST_STATUSES.map((st) => [st, active.filter((c) => c.status === st).length] as const).filter(([, n]) => n > 0)
+  const counts = DISPLAY_STATES.map((st) => [st, active.filter((c) => c.status === st).length] as const).filter(([, n]) => n > 0)
   const overdue = active.filter((c) => dueState(c, today) === 'overdue').length
   const archivable = active.filter((c) => CLOSED_STATUSES.includes(c.status))
   const archiveClosed = () => editor.updateShapes(archivable.map((c) => ({ id: c.id, patch: { archived: true } })))
@@ -315,9 +311,9 @@ export function RequestSheet({
         {view === 'list' && (
           <>
             <input className="sheet__search" placeholder="検索(品番・部門・備考など)" value={query} onChange={(e) => setQuery(e.target.value)} data-testid="sheet-search" />
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as RequestStatus | '')} data-testid="sheet-filter">
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as DisplayState | '')} data-testid="sheet-filter">
               <option value="">すべての状態</option>
-              {REQUEST_STATUSES.map((s) => (
+              {DISPLAY_STATES.map((s) => (
                 <option key={s}>{s}</option>
               ))}
             </select>
@@ -434,12 +430,6 @@ export function RequestSheet({
       {view === 'list' && !readonly && checkedCards.length > 0 && (
         <div className="sheet__bulk" data-testid="bulk-bar">
           <strong>{checkedCards.length} 件を選択中</strong>
-          <select value="" onChange={(e) => e.target.value && bulk({ status: e.target.value as RequestStatus })} data-testid="bulk-status">
-            <option value="">状態を変更…</option>
-            {bulkStatuses.map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
           <select value="" onChange={(e) => e.target.value && bulk({ priority: e.target.value as Priority })} data-testid="bulk-priority">
             <option value="">優先度を変更…</option>
             {PRIORITIES.map((s) => (
@@ -574,7 +564,6 @@ export function RequestSheet({
                         column={c}
                         value={String(rec[c.key] ?? '')}
                         readonly={readonly}
-                        status={rec.status}
                         onChange={(v) => {
                           if (c.key === 'result') {
                             updateCard(editor, card.id, v === '未判定' ? { result: '未判定', judgedBy: '', judgedAt: '' } : { result: v as never, judgedBy: editor.userName, judgedAt: todayString() })

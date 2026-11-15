@@ -2,33 +2,14 @@
  * ボード上の図形データの定義。クライアント(描画)とサーバー(同期・kintone)の両方から参照する。
  * Yjs の `shapes` マップに shapeId → Y.Map(この形の平坦なオブジェクト)で保持する。
  */
-export const REQUEST_STATUSES = ['未受付', '受付', '検査中', '保留', '差戻し', '完了', '取消'] as const
-export type RequestStatus = (typeof REQUEST_STATUSES)[number]
-/** 終了扱いの状態(アーカイブ対象) */
-export const CLOSED_STATUSES: readonly RequestStatus[] = ['完了', '取消']
+import { DISPLAY_STATES, LEGACY_STATUS, type DisplayState, type IntakeState, type SyncState } from './vocab'
+
+/** 終了扱いの表示(アーカイブ対象) */
+export const CLOSED_STATUSES: readonly DisplayState[] = ['完了', '取消']
 export const PRIORITIES = ['通常', '至急'] as const
 export type Priority = (typeof PRIORITIES)[number]
 export const RESULTS = ['未判定', '合格', '条件付合格', '不合格'] as const
 export type InspectionResult = (typeof RESULTS)[number]
-
-/**
- * 状態遷移ルール(現在の状態 → 移れる状態)。運用に合わせてここを書き換える。
- * - 差戻し: 情報不足で依頼者に返す。依頼者が直したら「受付」へ
- * - 保留: 一時停止。再開は「受付」または「検査中」
- * - 完了 → 検査中: 不合格の再検査など
- */
-export const STATUS_TRANSITIONS: Record<RequestStatus, readonly RequestStatus[]> = {
-  未受付: ['受付', '差戻し', '取消'],
-  受付: ['検査中', '保留', '差戻し', '取消'],
-  検査中: ['完了', '保留', '差戻し', '受付'],
-  保留: ['受付', '検査中', '取消'],
-  差戻し: ['受付', '取消'],
-  完了: ['検査中'],
-  取消: ['未受付']
-}
-export function canTransition(from: RequestStatus, to: RequestStatus): boolean {
-  return from === to || (STATUS_TRANSITIONS[from] ?? []).includes(to)
-}
 
 export type ShapeType =
   | 'draw'
@@ -170,14 +151,23 @@ export interface FrameShape extends ShapeBase {
 }
 export interface RequestCardShape extends ShapeBase {
   type: 'request-card'
-  /** 受付番号(サーバーが採番。例 QC-2026-0001)。人が参照する主キー */
+  /** 受付番号(gembase が採番。例 R-0007)。人が参照する主キー。古いカードの QC-YYYY-NNNN はそのまま残る */
   no: string
   title: string
+  /** 依頼部門(gembase の requester_dept) */
   dept: string
+  /** 工事名(gembase の project) */
+  project: string
+  /** 品番(gembase の items[0].target_id) */
   partNo: string
+  /** 検査方法(INSP_METHODS のどれか) */
+  inspMethod: string
+  /** 溶接線番号(UT のとき必須) */
+  weldNo: string
   lot: string
   qty: string
-  status: RequestStatus
+  /** 表示用の状態。受付と依頼の状態から丸めた結果で、ボードでは動かせない */
+  status: DisplayState
   /** 依頼者名(カード作成時のユーザー名を自動記録) */
   requester: string
   /** 依頼日 YYYY-MM-DD */
@@ -200,8 +190,18 @@ export interface RequestCardShape extends ShapeBase {
   archived: boolean
   /** 紐付けた図面・写真(画像図形)の id */
   linkedShapeIds: string[]
-  /** kintone 連携済みならレコード番号。未連携は空文字 */
-  kintoneRecordId: string
+  /** 机(別システム)の画面への URL。画面でリンクにするのは deskHref を通った物だけ */
+  deskUrl: string
+  /** gembase の受付レコード番号($id)。未送信は空文字 */
+  gembaseId: string
+  /** 最後に読んだ gembase の版($revision) */
+  gembaseRevision: string
+  /** gembase の受付の状態(要確認・確定・差戻し・取消)。未送信は空文字 */
+  intakeState: IntakeState | ''
+  /** gembase との同期の状態。空文字は同期済み */
+  syncState: SyncState
+  /** 同期に失敗した理由(画面に出す文) */
+  syncError: string
 }
 
 export type Shape =
@@ -274,11 +274,14 @@ export function defaultsFor(type: ShapeType): ShapeDefaults {
         h: CARD_H,
         no: '',
         title: '検査依頼',
-        dept: '製造1課',
+        dept: '',
+        project: '',
         partNo: '',
+        inspMethod: '',
+        weldNo: '',
         lot: '',
         qty: '',
-        status: '未受付',
+        status: '受付',
         requester: '',
         requestedAt: '',
         note: '',
@@ -291,7 +294,12 @@ export function defaultsFor(type: ShapeType): ShapeDefaults {
         judgedAt: '',
         archived: false,
         linkedShapeIds: [],
-        kintoneRecordId: ''
+        deskUrl: '',
+        gembaseId: '',
+        gembaseRevision: '',
+        intakeState: '',
+        syncState: '',
+        syncError: ''
       }
   }
 }
@@ -302,7 +310,7 @@ export function normalizeShape(raw: Record<string, unknown>): Shape | null {
   if (!type || typeof raw['id'] !== 'string') return null
   try {
     const d = defaultsFor(type)
-    return {
+    const s = {
       ...d,
       ...raw,
       x: Number(raw['x'] ?? 0),
@@ -314,6 +322,14 @@ export function normalizeShape(raw: Record<string, unknown>): Shape | null {
       locked: raw['locked'] === true,
       groupId: typeof raw['groupId'] === 'string' ? raw['groupId'] : null
     } as Shape
+    if (s.type === 'request-card') {
+      // 古い状態語(未受付・検査中)を今の表示に読み替える
+      const st = String(s.status)
+      if (Object.hasOwn(LEGACY_STATUS, st)) s.status = LEGACY_STATUS[st]!
+      // 古い QC-YYYY-NNNN のカードは gembase へ送らない。札だけ付けてそのまま残す
+      if (String(s.no).startsWith('QC-') && !s.gembaseId) s.syncState = '旧番号'
+    }
+    return s
   } catch {
     return null
   }
@@ -337,7 +353,7 @@ export interface RequestRecord {
   partNo: string
   lot: string
   qty: string
-  status: RequestStatus
+  status: DisplayState
   requester: string
   requestedAt: string
   note: string
@@ -349,7 +365,6 @@ export interface RequestRecord {
   judgedBy: string
   judgedAt: string
   archived: boolean
-  kintoneRecordId: string
 }
 
 export const REQUEST_RECORD_COLUMNS: Array<{ key: keyof RequestRecord; label: string }> = [
@@ -371,7 +386,6 @@ export const REQUEST_RECORD_COLUMNS: Array<{ key: keyof RequestRecord; label: st
   { key: 'judgedBy', label: '判定者' },
   { key: 'judgedAt', label: '判定日' },
   { key: 'archived', label: 'アーカイブ' },
-  { key: 'kintoneRecordId', label: 'kintone' },
   { key: 'boardName', label: 'ボード' },
   { key: 'shapeId', label: 'ID' }
 ]
@@ -419,8 +433,7 @@ export function toRequestRecord(card: RequestCardShape, boardName: string): Requ
     resultNote: card.resultNote,
     judgedBy: card.judgedBy,
     judgedAt: card.judgedAt,
-    archived: card.archived,
-    kintoneRecordId: card.kintoneRecordId
+    archived: card.archived
   }
 }
 
@@ -517,7 +530,7 @@ export function csvToRequests(rows: string[][]): { rows: ImportedRow[]; unknownH
           no = v
           break
         case 'status':
-          if ((REQUEST_STATUSES as readonly string[]).includes(v)) fields.status = v as RequestStatus
+          if ((DISPLAY_STATES as readonly string[]).includes(v)) fields.status = v as DisplayState
           break
         case 'priority':
           if ((PRIORITIES as readonly string[]).includes(v)) fields.priority = v as Priority
@@ -535,7 +548,6 @@ export function csvToRequests(rows: string[][]): { rows: ImportedRow[]; unknownH
           break
         case 'shapeId':
         case 'boardName':
-        case 'kintoneRecordId':
           break
         default:
           fields[k] = v
