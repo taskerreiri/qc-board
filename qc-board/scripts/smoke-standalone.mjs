@@ -9,12 +9,12 @@ const errors = []
 const open = async () => { const p = await ctx.newPage(); p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()) }); await p.goto(file); return p }
 const ok = (l, c) => { console.log(c ? 'ok ' : 'NG ', l); if (!c) process.exitCode = 1 }
 const a = await open()
-await a.fill('input[placeholder="例: 山田"]', '山田')
-await a.fill('input[placeholder^="新しいボード名"]', '品質管理室')
+await a.fill('input[placeholder^="例:"]', '試験者')
+await a.fill('input[placeholder^="新しいボード名"]', 'ボード1')
 await a.click('button:has-text("作成")')
 await a.click('.rooms button >> nth=0')
 await a.waitForSelector('#board canvas')
-ok('ボードが開く', await a.evaluate(() => !!window.qc && window.qc.S.boardName === '品質管理室'))
+ok('ボードが開く', await a.evaluate(() => !!window.qc && window.qc.S.boardName === 'ボード1'))
 const board = await a.locator('#board').boundingBox(); const pt = (x, y) => [board.x + x, board.y + y]
 // 付箋(デモ)がある → 依頼カードツールでクリック
 await a.keyboard.press('c'); await a.mouse.move(...pt(500, 100)); await a.mouse.down(); await a.mouse.move(...pt(520, 120)); await a.mouse.up()
@@ -45,13 +45,13 @@ await a.click('[data-testid="tpl-btn"]'); await a.click('[data-tpl="why5"]')
 ok('雛形なぜなぜ分析(16 図形)', await a.evaluate(() => window.qc.S.sel.size === 15 || window.qc.S.sel.size === 16))
 await a.keyboard.press('Delete')
 // 一覧: 2 件目をフォームから作って範囲貼り付け
-await a.evaluate(() => window.qc.createShape({ type: 'request-card', x: 900, y: 100, partNo: 'B-200', dept: '製造2課' }, { select: false }))
+await a.evaluate(() => window.qc.createShape({ type: 'request-card', x: 900, y: 100, partNo: 'B-200', dept: '試験工事' }, { select: false }))
 ok('2 行の一覧', (await a.locator('.grid tbody tr').count()) === 2)
 await a.locator('.grid tbody tr input[data-col="assignee"]').first().focus()
 await a.keyboard.press('Shift+ArrowDown')
 ok('Shift+↓ で範囲', (await a.locator('td[data-range="true"]').count()) === 2)
-const pasted = await a.evaluate(() => { const dt = new DataTransfer(); dt.setData('text/plain', '田中'); const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); document.activeElement.dispatchEvent(ev); return ev.defaultPrevented })
-ok('1 値を範囲に貼ると両方に入る', pasted && (await a.evaluate(() => window.qc.cards().every((c) => c.assignee === '田中'))))
+const pasted = await a.evaluate(() => { const dt = new DataTransfer(); dt.setData('text/plain', '担当A'); const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }); document.activeElement.dispatchEvent(ev); return ev.defaultPrevented })
+ok('1 値を範囲に貼ると両方に入る', pasted && (await a.evaluate(() => window.qc.cards().every((c) => c.assignee === '担当A'))))
 // 集計
 await a.click('.tab:has-text("集計")'); ok('集計ビュー', (await a.locator('.tile').count()) >= 4); await a.click('.tab:has-text("依頼一覧")')
 // 版

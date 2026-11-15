@@ -9,7 +9,7 @@
     "dev:server": "tsx watch server/src/index.ts",
     "dev:client": "vite",
     "build": "vite build",
-    "start": "tsx server/src/index.ts",
+    "start": "node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs server/src/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
     "test:unit": "node --import tsx --test server/test/*.test.ts",
     "test:e2e": "node scripts/e2e-sync.mjs",

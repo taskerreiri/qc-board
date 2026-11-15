@@ -1,80 +1,113 @@
-# 導入手順(社内 LAN のサーバー 1 台で運用する)
+# 導入手順(この PC に常駐させる)
 
-クラウド(AWS)に置く場合は `docs/aws.md` を参照。
+図面ボードは、検査の窓口になる PC の中で動かし、その PC のブラウザで `http://127.0.0.1:<PORT>/` を開いて使う。待ち受けは既定で `127.0.0.1` だけなので、LAN・ほかの端末からは繋がらない(ファイアウォールの設定も要らない)。
+受付と依頼の正本は gembase で、ボードはそれを読み書きするだけ。ログインは gembase と同じ Cognito のアカウント。
 
-対象: Windows Server / Windows 10・11 の常時起動 PC、または Linux。Node.js 22 以上が動けばよい。
-所要: 初回 30 分程度。副作用: サーバーに `data/`(ボード・画像・履歴)と `config/`(ユーザー・連携設定)が作られる。
+クラウドに置く場合の参考は `docs/aws.md`(現在の運用ではない)。
+
+対象: Windows 10・11 の PC。Node.js 22.9 以上が動けばよい(`.env` の読み込みに `--env-file-if-exists` を使う)。
+所要: 初回 30 分程度。副作用: `data/`(ボード・画像・履歴・ログ)、`config/gembase.json`、`.env` が作られる。
 
 ## 1. 準備
 
-1. Node.js 22 LTS をインストール(https://nodejs.org/)。`node -v` で 22 以上を確認
-2. リポジトリを取得(Git があれば `git clone`、無ければ ZIP を展開)。以下 `C:\qc-board` に置いた前提
-3. 依存の取得とビルド
+1. Node.js 22.9 以上(LTS)をインストール(https://nodejs.org/)。`node -v` で確認。**タスクを動かすユーザーの PATH に `node` が入っている**こと
+2. リポジトリを取得(`git clone`)。以下、`qc-board/` のフォルダを `C:/qc-board` に置いた前提
+3. 依存の取得とビルド(`dist/client` ができる。ビルド前は常駐が起動しない)
 
-```bat
-cd C:\qc-board
+```powershell
+cd C:/qc-board
 npm ci
 npm run build
 ```
 
 ## 2. 設定
 
-### ユーザー(パスワード認証にする場合)
+### gembase への接続(`config/gembase.json` と `.env`)
 
-```bat
-node scripts\add-user.mjs 山田 <パスワード> admin
-node scripts\add-user.mjs 佐藤 <パスワード> member
-node scripts\add-user.mjs 見学者 <パスワード> viewer
+1. `config/gembase.example.json` を `config/gembase.json` にコピーし、`apiBase`・`recordUrl`・`cognito` を埋める(秘密ではない値だけ)
+2. `.env`(Git 管理外)を作り、次を書く。書き方の全部は `config/README.md`
+
+```
+PORT=<採番した値>
+QC_GEMBASE_INTAKE_TOKEN=<ボード用トークン>
+QC_GEMBASE_REQUEST_TOKEN=<依頼を読むトークン>
+QC_PUBLIC_URL=http://127.0.0.1:<PORT>
 ```
 
-`config\users.json` が無い間は名前だけで入れるオープンモード。まずオープンモードで試し、定着したらユーザー登録に切り替える運用が楽。
+- **`PORT` は決め打ちしない**。`~/.claude/PORTS.md` の proj 帯から、`. C:/dev/tools/ports.ps1; Get-FreePort -Band proj` で空きを調べて採番し、台帳に書く。`.env` に `PORT` が無いと、常駐(`scripts/windows/run.ps1`)は「`~/.claude/PORTS.md` から採番して .env に書く」と出して終了コード 2 で止まる
+- **`QC_PUBLIC_URL` は本番で設定する**(既定は `http://127.0.0.1:<PORT>`)。書込の `Origin` 検査と、gembase へ書くカードへのリンク(`board_url`)の元になる
+- **本番の `.env` に `QC_COGNITO_ENDPOINT`・`QC_COGNITO_JWKS_URI` を書かない**(試験で Cognito を作り物に差し替える変数)
+- トークンは `.env` にだけ書く。画面・ログ・リポジトリ・このドキュメントには値を書かない
 
-### Mission Bridge から埋め込む場合
+### Cognito の前提
 
-`QC_EMBED_KEY` に 16 文字以上の秘密文字列を設定し、同じ値を Mission Bridge 側のメインプロセスに持たせる(`examples/mission-bridge-host/`)。
+- gembase が使っているアプリクライアントが **`USER_PASSWORD_AUTH` を許可**していること
+- アクセストークンの有効期間が **5 分より長い**こと
+- 使うグループ: `inspection-admin`・`gembase-admin`(管理者)、`requester`(依頼者)。どれにも入っていない人はログインできない
 
-### kintone / 通知
+### ボードは 1 つのホスト名で 1 つ
 
-`config\kintone.example.json` → `config\kintone.json`、通知は `config\notify.json`。書き方は `config\README.md`。
+セッションの Cookie はポートで分かれない。`127.0.0.1` で 2 つのボードをポート違いで動かすと互いにログアウトされる。**ホスト名 1 つにつきボード 1 つ**にする。
 
-### 環境変数(推奨値)
+### 環境変数(任意)
 
 | 変数 | 推奨 | 意味 |
 |---|---|---|
-| `PORT` | 3000 | 待ち受けポート |
-| `QC_DATA_DIR` | `D:\qc-board-data` | データ保存先。OS ドライブと分ける |
-| `QC_BACKUP_DIR` | `\\nas\backup\qc-board` または別ドライブ | 定期バックアップ先 |
+| `QC_DATA_DIR` | `D:/qc-board-data` | データ保存先。OS ドライブと分ける |
+| `QC_BACKUP_DIR` | 別ドライブ・共有フォルダ | 定期バックアップ先 |
 | `QC_BACKUP_KEEP` | 30 | 保持世代 |
 | `QC_AUTO_ARCHIVE_DAYS` | 14 | 完了・取消から 14 日でボードから外す |
-| `QC_EMBED_KEY` | (秘密) | Mission Bridge 埋め込み |
-| `QC_BEHIND_HTTPS_PROXY` | HTTPS の前段がある時 1 | Cookie に Secure を付け、X-Forwarded-* を信用する |
+| `QC_HOST` | (書かない) | 待ち受け先。既定の `127.0.0.1` のまま |
+| `QC_BEHIND_HTTPS_PROXY` | (書かない) | HTTPS の前段を置くときだけ 1(§5) |
 
-## 3. 起動確認
+## 3. 起動確認(手で)
 
-```bat
-set PORT=3000
-set QC_DATA_DIR=D:\qc-board-data
+```powershell
+cd C:/qc-board
 npm start
 ```
 
-サーバー自身で http://localhost:3000/ を開き、別 PC から http://<サーバーの IP または名前>:3000/ を開けることを確認。
-Windows ファイアウォールで受信ポート 3000(TCP)を許可する。
+`npm start` は `.env` を読み込んで起動する。起動の表示に `host=127.0.0.1`・`port=<PORT>`・`gembase=<ホスト名>`・`cognito=<プール ID>` が出る(トークンは出ない)。
+ブラウザで `http://127.0.0.1:<PORT>/` を開き、gembase のアカウントでログインできることを確かめる。`http://localhost:<PORT>/` で開いても、`127.0.0.1` の同じ頁へ転送される(Cookie と `Origin` の検査を 1 つの名前に揃えるため)。
+確かめたら Ctrl+C で止める。
 
-## 4. 常駐(Windows サービス化)
+## 4. 常駐(タスクスケジューラ)
 
-[NSSM](https://nssm.cc/) を使うのが最も簡単。
+`scripts/windows/` の 3 つ(PowerShell 7 = `pwsh` で動く)。
+
+| ファイル | 役目 |
+|---|---|
+| `run.ps1` | `qc-board/` に移って `node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs server/src/index.ts` を流し、出力を `data/logs/board-YYYYMMDD.log` へ追記する。`.env` に `PORT` が無い・`dist/client` が無い・`node` が無いときは、理由を出して終了コード 2 |
+| `install-task.ps1` | タスク `QcBoard` を登録する(同名があれば置き換え)。`-Mode LoggedOn`(既定。ログオン時に起動・サインイン中だけ動く)か `-Mode Always`(起動時に開始・サインアウト中も動く)。落ちたら 1 分後に 3 回まで再起動。作業フォルダは `qc-board/` |
+| `uninstall-task.ps1` | タスクを消す(動いていれば止めてから) |
+
+登録と起動はユーザーが自分で流す。
+
+```powershell
+pwsh -NoProfile -File C:/qc-board/scripts/windows/install-task.ps1 -Mode LoggedOn
+Start-ScheduledTask -TaskName QcBoard
+```
+
+- 登録せずに引数だけ確かめるときは `-WhatIf` を付ける
+- 動いているか: `data/logs/board-YYYYMMDD.log` に `run start` と起動の表示(`host=`・`port=`)が出る。`http://127.0.0.1:<PORT>/api/health` が `{"ok":true,...}` を返す
+- 終了コード 2 で止まったときは、ログの 1 行目の指示に従う(`.env` に `PORT` を書く・`npm run build` を先に実行する)
+- **止めるとき**: タスクスケジューラの停止は `SIGTERM` を送らずにプロセスを終わらせることがある。保存は編集の約 1 秒後なので、止める直前の約 1 秒の編集は失われうる。先に画面での編集を止めてから、`uninstall-task.ps1` か `Stop-ScheduledTask -TaskName QcBoard` で止める
+- 再起動するとセッションは消える(メモリ上のため)。画面は自動でログインへ戻る
+
+### 代案: NSSM(Windows サービス)
+
+サービスとして動かしたいときは [NSSM](https://nssm.cc/)。`.env` を読ませるため `--env-file-if-exists=.env` を付ける。
 
 ```bat
-nssm install QcBoard "C:\Program Files\nodejs\node.exe" "C:\qc-board\node_modules\tsx\dist\cli.mjs" "server\src\index.ts"
+nssm install QcBoard "C:\Program Files\nodejs\node.exe" "--env-file-if-exists=.env" "node_modules\tsx\dist\cli.mjs" "server\src\index.ts"
 nssm set QcBoard AppDirectory C:\qc-board
-nssm set QcBoard AppEnvironmentExtra PORT=3000 QC_DATA_DIR=D:\qc-board-data QC_BACKUP_DIR=E:\backup\qc-board QC_AUTO_ARCHIVE_DAYS=14
-nssm set QcBoard AppStdout C:\qc-board\logs\out.log
-nssm set QcBoard AppStderr C:\qc-board\logs\err.log
+nssm set QcBoard AppStdout C:\qc-board\data\logs\out.log
+nssm set QcBoard AppStderr C:\qc-board\data\logs\err.log
 nssm set QcBoard AppRotateFiles 1
 nssm start QcBoard
 ```
 
-停止は `nssm stop QcBoard`、削除は `nssm remove QcBoard confirm`。サーバー再起動時に自動で立ち上がる。
+停止は `nssm stop QcBoard`、削除は `nssm remove QcBoard confirm`。タスクスケジューラ版と同時には使わない(同じポートを取り合う)。
 
 ### Linux(systemd)の場合
 
@@ -86,8 +119,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=/opt/qc-board
-Environment=PORT=3000 QC_DATA_DIR=/var/lib/qc-board QC_BACKUP_DIR=/var/backups/qc-board QC_AUTO_ARCHIVE_DAYS=14
-ExecStart=/usr/bin/npm start
+ExecStart=/usr/bin/node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs server/src/index.ts
 Restart=always
 User=qcboard
 
@@ -99,45 +131,39 @@ WantedBy=multi-user.target
 sudo systemctl enable --now qc-board
 ```
 
-## 5. HTTPS にする(推奨)
+## 5. HTTPS・前段(逆プロキシ)を置く場合
 
-LAN 内でも、パスワードや図面を平文で流さないために HTTPS 化を推奨。[Caddy](https://caddyserver.com/) を前段に置くと設定は 3 行。
+この PC の中だけで使うなら不要。前段(Caddy など)を置くなら:
 
-```
-qc-board.example.local {
-    tls internal
-    reverse_proxy localhost:3000
-}
-```
-
-`tls internal` は社内用の自己署名証明書。各 PC に Caddy のルート証明書を配布するか、社内 CA の証明書を指定する。
-WebSocket は reverse_proxy がそのまま通す。
+- `QC_PUBLIC_URL` を前段の公開アドレス(`https://…`)にし、`QC_BEHIND_HTTPS_PROXY=1` にする(Cookie に Secure、`X-Forwarded-*` を信用)
+- ボードは `Host` を `127.0.0.1:<PORT>` か `localhost:<PORT>` に限る。前段で `Host` をそれに書き換える(Caddy なら `header_up Host 127.0.0.1:<PORT>`)
+- 前段が別のホスト・コンテナなら `QC_HOST` を前段から届く宛先にする(`0.0.0.0` など。LAN に開くので前段のアクセス制限が前提)
 
 ## 6. バックアップと復旧
 
 - 自動: `QC_BACKUP_DIR` を設定すれば起動時と 24 時間ごとに `data/` を丸ごとコピー(`QC_BACKUP_KEEP` 世代)
 - 手動: `npm run backup`(サーバー稼働中でも可)
-- 復旧: サービスを止め、`QC_DATA_DIR` の中身をバックアップの世代フォルダの中身で置き換えて再起動。
-  `data/secret`(セッション署名鍵)はバックアップに含めていないので、復旧後は全員が再ログインになる
+- 復旧: タスクを止め、`QC_DATA_DIR` の中身をバックアップの世代フォルダの中身で置き換えて再起動。`data/secret`(セッション署名鍵)はバックアップに含めていないので、復旧後は全員が再ログインになる
+- ボードの内容(カードの配置・図面・履歴)はこの PC の `data/` にだけある。受付そのものは gembase にあるので失われないが、カードの配置と図面は `data/` のバックアップからしか戻せない
 
 ## 7. 更新(新しい版を入れる)
 
-```bat
-nssm stop QcBoard
-cd C:\qc-board
-git pull            (ZIP の場合は上書き展開)
+```powershell
+Stop-ScheduledTask -TaskName QcBoard
+cd C:/qc-board
+git pull
 npm ci
 npm run build
-nssm start QcBoard
+Start-ScheduledTask -TaskName QcBoard
 ```
 
 `data/` は触らないので、ボードの内容は引き継がれる。
 
 ## 8. 動作確認のチェックリスト
 
-- [ ] 別 PC のブラウザからログインしてボードが開く
-- [ ] 2 台で同じボードを開き、片方の描画がもう片方に出る(名前付きカーソルが見える)
-- [ ] 依頼フォームから送信して受付番号が出る
-- [ ] サーバーを再起動しても内容が残る
-- [ ] `QC_BACKUP_DIR` にフォルダができている
-- [ ] (kintone を使う場合)「kintone へ送信」で新規レコードができる
+- [ ] `http://127.0.0.1:<PORT>/` で gembase のアカウントのログインができる(権限の無いアカウントは断られる)
+- [ ] 依頼フォームから送信して、gembase の受付番号が出る
+- [ ] 同じボードを 2 つのブラウザで開き、片方の描画がもう片方に出る
+- [ ] サーバーを再起動しても内容が残る(ログインし直しは要る)
+- [ ] `data/logs/board-YYYYMMDD.log` に起動の表示が出ている
+- [ ] 別の端末から `http://<この PC の IP>:<PORT>/` で繋がらない

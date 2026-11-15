@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { join, resolve } from 'node:path'
 
 /** 環境変数から読む設定(既定値つき) */
@@ -26,6 +27,21 @@ export const VERSION = (() => {
 
 /** アップロード ID・添付 ID に許す文字 */
 export const SAFE_ID = /^[A-Za-z0-9_.-]{1,120}$/
+
+/** 待ち受け先の既定。同じ端末の中だけ(LAN・ほかの端末からは繋がらない) */
+export const DEFAULT_HOST = '127.0.0.1'
+
+/**
+ * 待ち受け先(環境変数 QC_HOST)。無い・空なら DEFAULT_HOST。IP アドレスかホスト名の形でなければ、黙って全部の口で待ち受けにせず投げる。
+ * 公開 URL(resolvePublicUrl)の既定は、これではなく http://127.0.0.1:<PORT>。
+ */
+export function resolveHost(env: Record<string, string | undefined>): string {
+  const raw = env['QC_HOST']?.trim()
+  if (!raw) return DEFAULT_HOST
+  const isHostName = /^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/.test(raw)
+  if (isIP(raw) === 0 && !isHostName) throw new Error('環境変数 QC_HOST が待ち受け先(IP アドレスかホスト名)の形ではありません')
+  return raw
+}
 
 /**
  * この図面ボードの公開 URL(末尾の / なし)。優先順位: 環境変数 QC_PUBLIC_URL > config/gembase.json の publicUrl > http://127.0.0.1:<PORT>。

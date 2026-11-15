@@ -1,5 +1,12 @@
 # AWS で動かす(EC2 1 台 + Docker Compose + Caddy)
 
+> **参考の構成です。現在の運用ではありません。** 図面ボードは、検査の窓口になる PC に常駐させ、`127.0.0.1` で使います(`docs/deploy.md`)。AWS の資源は増やさない方針で、受付と依頼の正本は gembase です。
+> クラウドに置くなら、次を満たす必要があります。
+> - gembase への接続: `config/gembase.json`(`config/gembase.example.json` をコピー)と、`deploy/.env` のトークン 2 つ(`QC_GEMBASE_INTAKE_TOKEN`・`QC_GEMBASE_REQUEST_TOKEN`)。Cognito の前提は `config/README.md`
+> - コンテナは `QC_HOST=0.0.0.0`(Dockerfile で設定済み)、公開のアドレスは `QC_PUBLIC_URL`(compose が `https://${QC_DOMAIN}` を渡す)
+> - 前段(Caddy)は `Host` を `127.0.0.1:3000` に書き換えて中継する(`deploy/Caddyfile` に設定済み)。書き換えないと、ボードの Host の検査で 403 になる
+> - 図面・写真は、この構成ではクラウドのディスクに置かれる(端末の外へ出さない、という現在の方針とは異なる)
+
 対象: 複数拠点・複数メンバーがブラウザから同時編集できるように、QC Board のサーバーをクラウドに置く。
 所要: AWS の権限がある人が 1〜2 時間。副作用: AWS に EC2・EBS・(任意で)S3 と Route 53 のレコードが作られ、月額費用が発生する。
 費用の具体額は選ぶインスタンスと地域で変わるため、AWS の料金計算ツールで見積もる。
@@ -33,7 +40,7 @@ IAM ロール・S3 バケット・Docker 導入・起動・日次 S3 同期)ま�
 3. 作成完了後、出力 `PublicIp` に DNS の A レコードを向ける
 4. 出力 `ConnectCommand`(SSM Session Manager。鍵不要)で接続し、`sudo tail -f /var/log/qc-board-setup.log` で
    初期設定の完了(`docker compose up` の終了)を待つ。5〜10 分程度
-5. 出力 `AddUserCommand` でユーザーを登録し、`https://<ドメイン>/` を開く
+5. 出力 `GembaseSetup` の手順で gembase の接続(`config/gembase.json` とトークン 2 つ)を設定し、`https://<ドメイン>/` を開く。ログインは gembase のアカウント
 
 注意:
 - リポジトリが非公開の場合、EC2 からの `git clone` に認証が要る。`RepoUrl` に読み取り専用トークン付きの URL
@@ -111,7 +118,8 @@ docker --version && docker compose version
 git clone <このリポジトリの URL> qc-board-repo
 cd qc-board-repo/qc-board/deploy   # リポジトリには他のプロジェクトも同居している
 cp .env.example .env
-nano .env        # QC_DOMAIN, QC_ALLOW_IPS, QC_EMBED_KEY などを埋める
+nano .env        # QC_DOMAIN, QC_ALLOW_IPS, QC_GEMBASE_INTAKE_TOKEN, QC_GEMBASE_REQUEST_TOKEN などを埋める
+cp ../config/gembase.example.json ../config/gembase.json   # 接続先を埋める(config/README.md)
 ```
 
 ## 3. 起動
@@ -125,19 +133,10 @@ docker compose logs -f qc-board   # 起動ログ。httpsProxy=on と出ている
 
 ブラウザで `https://qc-board.example.com/` を開く。初回は Caddy が証明書を取りに行くため数十秒かかる。
 
-### ユーザー登録(パスワード認証にする)
+### ログイン
 
-```bash
-docker compose exec qc-board node scripts/add-user.mjs 山田 '<パスワード>' admin
-docker compose exec qc-board node scripts/add-user.mjs 佐藤 '<パスワード>' member
-```
-
-`users.json` は `./data/config/users.json`(ホスト側)に作られる。ファイルが無い間は名前だけで入れるオープンモードなので、
-インターネットに公開する前に必ず登録する。
-
-### kintone / 通知
-
-`./data/config/kintone.json`、`./data/config/notify.json` を置く(書き方は `config/README.md`)。置いたら `docker compose restart qc-board`。
+ログインは gembase と同じ Cognito のアカウントで、ユーザーの管理は gembase 側(このサーバーにはユーザーの登録は無い)。
+グループ `inspection-admin`・`gembase-admin`(管理者)か `requester`(依頼者)に入っている人だけが入れる。Cognito の前提(`USER_PASSWORD_AUTH` の許可など)は `config/README.md`。
 
 ## 4. バックアップ
 
@@ -177,7 +176,7 @@ cd qc-board/deploy && docker compose --env-file .env up -d --build
 
 - Cookie は HTTPS 前提の `Secure` 付き(`QC_BEHIND_HTTPS_PROXY=1`)。平文 HTTP では動かない前提で運用する
 - SSH は鍵認証のみ、22 番は管理者 IP に限定。可能なら **SSM Session Manager** に切り替えて 22 番を閉じる
-- `QC_EMBED_KEY` と `.env` は Git に入れない(`.gitignore` 済み)。値は AWS Secrets Manager か Parameter Store に控える
+- `.env`(gembase のトークン 2 つ)は Git に入れない(`.gitignore` 済み)。値は AWS Secrets Manager か Parameter Store に控える
 - 画像や品質データがクラウドに置かれることについて、社内の情報管理規程の確認を先に済ませる
 
 ## 別案: ECS Fargate で動かす

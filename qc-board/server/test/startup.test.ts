@@ -6,8 +6,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createFakeCognito } from './cognito-fake'
@@ -84,6 +85,57 @@ test('起動: QC_PUBLIC_URL が URL でない・PORT が整数でないときも
   }
 })
 
+test('起動: QC_HOST が待ち受け先として読めなければ終了コード 2(黙って全部の口で待ち受けない)', () => {
+  const dir = workDir()
+  try {
+    const config = writeConfig(dir, GOOD_JSON)
+    const base = { PORT: '5999', QC_DATA_DIR: join(dir, 'data'), QC_GEMBASE_CONFIG: config, QC_GEMBASE_INTAKE_TOKEN: 'a', QC_GEMBASE_REQUEST_TOKEN: 'b' }
+    for (const bad of ['not a host', 'http://127.0.0.1', '127.0.0.1:3000', '/x']) {
+      const r = runToExit(cleanEnv({ ...base, QC_HOST: bad }))
+      assert.equal(r.status, 2, `${bad}: ${r.stderr}`)
+      assert.ok(r.stderr.includes('QC_HOST'), r.stderr)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('起動: QC_HOST で待ち受け先を変えられる。127.0.0.2 にすると、127.0.0.1 では繋がらない(起動の表示にも出る)', async () => {
+  const dir = workDir()
+  const port = await freePort()
+  const config = writeConfig(dir, GOOD_JSON)
+  mkdirSync(join(dir, 'data'), { recursive: true })
+  const logs: string[] = []
+  const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], {
+    cwd: ROOT,
+    env: cleanEnv({ PORT: String(port), QC_HOST: '127.0.0.2', QC_DATA_DIR: join(dir, 'data'), QC_GEMBASE_CONFIG: config, QC_GEMBASE_INTAKE_TOKEN: 'a', QC_GEMBASE_REQUEST_TOKEN: 'b' }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  child.stdout!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+  child.stderr!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+  try {
+    await waitFor(child, logs, 'auth=cognito')
+    assert.ok(logs.join('').includes('host=127.0.0.2'), logs.join(''))
+    // 公開 URL の既定は QC_HOST ではなく http://127.0.0.1:<PORT>
+    assert.ok(logs.join('').includes(`http://127.0.0.1:${port}`), logs.join(''))
+    assert.equal(await tcpReachable('127.0.0.2', port), true)
+    assert.equal(await tcpReachable('127.0.0.1', port), false, 'QC_HOST を無視して 127.0.0.1 でも待ち受けている')
+  } finally {
+    child.kill()
+    await new Promise((r) => setTimeout(r, 200))
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('npm start は .env を読み込んで起動する(node --env-file-if-exists=.env)。試験・検証の起動はこれを通さない', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> }
+  assert.equal(pkg.scripts['start'], 'node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs server/src/index.ts')
+  // 開発者の手元の .env が、試験の起動に混ざらない(.env の読み込みは npm start だけ)
+  for (const rel of ['scripts/e2e-sync.mjs', 'scripts/verify-hardening.mjs']) {
+    assert.ok(!readFileSync(join(ROOT, rel), 'utf8').includes('--env-file'), `${rel} が --env-file で起動している`)
+  }
+})
+
 /** 作り物の Cognito を localhost の HTTP で立てる(窓口 = / への POST、JWKS = /jwks.json)。起動したサーバーが本物の fetch で叩く */
 async function fakeCognitoOverHttp() {
   const server = createServer()
@@ -114,6 +166,18 @@ async function freePort(): Promise<number> {
   const port = await listen(s)
   await close(s)
   return port
+}
+
+/** その宛先へ TCP で繋がるか(Host の検査より前の、待ち受け先の確認) */
+function tcpReachable(host: string, port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port })
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once('error', () => resolve(false))
+  })
 }
 
 async function waitFor(child: ChildProcess, logs: string[], marker: string): Promise<void> {
@@ -154,6 +218,17 @@ test('起動: 設定が揃えば立ち上がり、Cognito でログインでき�
     const startup = logs.join('')
     assert.ok(startup.includes(publicUrl), startup)
     for (const gone of ['embed=', 'kintone=', 'notify=']) assert.equal(startup.includes(gone), false, `起動の表示に ${gone} が残っている`)
+    // 起動の表示: 待ち受け先・ポート・gembase(ホスト名だけ)・Cognito(プール ID だけ)
+    assert.ok(startup.includes('host=127.0.0.1'), startup)
+    assert.ok(startup.includes(`port=${port}`), startup)
+    assert.ok(startup.includes('gembase=gembase.test '), startup)
+    assert.equal(startup.includes('gembase.test/api'), false, 'gembase の道筋まで出した')
+    assert.ok(startup.includes('cognito=ap-northeast-1_TESTPOOL'), startup)
+    assert.equal(startup.includes('testclientid'), false, 'クライアント ID を出した')
+
+    // 既定は 127.0.0.1 だけで待ち受ける(同じ端末の別の loopback 宛て・LAN からは繋がらない)
+    assert.equal(await tcpReachable('127.0.0.1', port), true)
+    assert.equal(await tcpReachable('127.0.0.2', port), false, '127.0.0.1 以外でも待ち受けている')
 
     // Host
     assert.equal((await call(port, { path: '/api/health' })).status, 200)

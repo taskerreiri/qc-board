@@ -15,6 +15,7 @@ FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
+    QC_HOST=0.0.0.0 \
     QC_DATA_DIR=/data \
     QC_BACKUP_DIR=/backups
 COPY package.json package-lock.json ./

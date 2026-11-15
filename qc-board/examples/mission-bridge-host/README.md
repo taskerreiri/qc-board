@@ -1,33 +1,19 @@
-# Mission Bridge への埋め込み例
+# Mission Bridge のウィンドウにボードを表示する例
 
-QC Board を Mission Bridge(Electron)のウィンドウ内に表示し、Mission Bridge のログインユーザーで
-自動ログインさせる最小例。`main.js` と `preload.js` を Mission Bridge の該当箇所に移植する。
+QC Board を Mission Bridge(Electron)のウィンドウ内の一領域に表示する最小例。`main.js` を Mission Bridge の該当箇所に移植する。
+
+**ログインの代理(ホストが利用者を指定して自動ログインさせる口)は、もう無い。** ログインは gembase と同じ Cognito のアカウントで、
+ボードの画面のログイン欄から利用者が自分で入る(セッションは `WebContentsView` の Cookie に残る)。ホストへのイベント通知(`postMessage`)も無い。
 
 ## 流れ
 
-1. QC Board サーバーを `QC_EMBED_KEY=<16文字以上の秘密>` を付けて起動
-2. Mission Bridge のメインプロセスが `POST /api/auth/embed { key, name, role }` でトークンを取得(60 秒有効・1 回限り)
-3. `WebContentsView`(または `<webview>`)で `http://<server>/embed?token=...&board=<ボードID>` を読み込む
-4. QC Board がトークンをセッション Cookie に交換し、ボードを表示する
-5. QC Board 内のイベント(`ready` / `board-opened` / `card-selected` / `error`)は `window.postMessage` で飛ぶので、
-   preload で `ipcRenderer` に中継して受け取る
-
-## `<webview>` を使う場合
-
-レンダラー側で `webviewTag: true` を有効にし、次のように置く。
-
-```html
-<webview id="qc" src="about:blank" preload="./preload.js" style="width:100%;height:100%"></webview>
-<script>
-  // メインプロセスで取得したトークンを IPC で受け取ってから
-  document.getElementById('qc').src = `${QC_BOARD_URL}/embed?token=${token}&board=${boardId}`
-  document.getElementById('qc').addEventListener('ipc-message', (e) => console.log(e.channel, e.args))
-</script>
-```
+1. QC Board を、この PC で常駐させる(`docs/deploy.md`)。待ち受けは `127.0.0.1` だけなので、ホストも同じ PC で動かす
+2. `QC_BOARD_URL` に、ボードの公開 URL(`.env` の `QC_PUBLIC_URL`。既定 `http://127.0.0.1:<PORT>`)を渡して `main.js` を動かす
+3. `WebContentsView` が `<QC_BOARD_URL>/`(ボードを選ぶ画面)か `<QC_BOARD_URL>/b/<ボードID>` を読み込む
+4. 利用者が gembase のアカウントでログインする
 
 ## 注意
 
-- 共有鍵はメインプロセスだけが持つ。レンダラーや設定画面に出さない
-- 役割(`admin` / `member` / `viewer`)は Mission Bridge 側で決めて渡す。QC Board 側の users.json は不要
-- 埋め込み中は QC Board のヘッダーが縮み、ログアウトボタンが消える
-- ボード ID は `GET /api/rooms`(要ログイン)で取得できる。ボード名ではなく `id` を渡す
+- `QC_BOARD_URL` は、ボードの公開 URL と**ホスト名まで同じ**にする(`127.0.0.1` と `localhost` は別の名前で、Cookie も別)。`localhost` で開くと `127.0.0.1` へ転送される
+- ブラウザの `<iframe>` で別サイトに埋め込む形は、`SameSite=Lax` の Cookie が届かず動かない。`WebContentsView` / `<webview>` はトップレベル扱いなので動く
+- ボード ID は、ログイン後に `GET /api/rooms` で取得できる。ボード名ではなく `id` を使う

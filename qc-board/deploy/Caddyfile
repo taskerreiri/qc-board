@@ -11,7 +11,9 @@
     header {
         -Server
     }
+    # qc-board は Host が 127.0.0.1:<PORT> か localhost:<PORT> の要求しか受けない(同じ端末の別の頁からの操作を断つ検査)。中継のとき書き換える
     reverse_proxy qc-board:3000 {
+        header_up Host 127.0.0.1:3000
         header_up X-Forwarded-Proto {scheme}
     }
 }

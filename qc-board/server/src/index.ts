@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, resolveHost, resolvePublicUrl } from './config'
 import { createGembaseClient } from './gembase/client'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { createBoardSync, realSetTimer } from './gembase/sync'
@@ -30,7 +30,9 @@ function refuseToStart(why: string): never {
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) refuseToStart('環境変数 PORT が 1〜65535 の整数ではありません')
 let gembase: GembaseConfig
 let publicUrl: string
+let host: string
 try {
+  host = resolveHost(process.env)
   gembase = readGembaseConfig()
   publicUrl = resolvePublicUrl(process.env, gembase, PORT)
 } catch (e) {
@@ -132,8 +134,10 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   })
 }
 
-server.listen(PORT, () => {
+// 既定は 127.0.0.1(この端末の中だけ)。QC_HOST を変えない限り、LAN・ほかの端末からは繋がらない
+server.listen(PORT, host, () => {
+  // 起動の表示。gembase は apiBase のホスト名だけ、cognito はプール ID だけ(トークン・クライアント ID は出さない)
   console.log(
-    `[qc-board] ${publicUrl}  data=${DATA_DIR}  auth=cognito  backup=${BACKUP_DIR || 'off'}  autoArchive=${AUTO_ARCHIVE_DAYS || 'off'}  httpsProxy=${BEHIND_HTTPS_PROXY ? 'on' : 'off'}`
+    `[qc-board] ${publicUrl}  host=${host}  port=${PORT}  gembase=${new URL(gembase.apiBase).hostname}  cognito=${gembase.cognito.userPoolId}  data=${DATA_DIR}  auth=cognito  backup=${BACKUP_DIR || 'off'}  autoArchive=${AUTO_ARCHIVE_DAYS || 'off'}  httpsProxy=${BEHIND_HTTPS_PROXY ? 'on' : 'off'}`
   )
 })

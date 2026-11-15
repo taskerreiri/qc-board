@@ -1,8 +1,8 @@
 /**
  * セキュリティヘッダ。
  *
- * Caddy(AWS 構成)でも同じものを付けているが、社内 LAN で `npm start` だけで動かす場合は
- * 前段が居ないため、アプリ自身が付ける。二重に付かないよう、ここが唯一の出どころとする。
+ * 前段(逆プロキシ)が居なくても、`npm start` だけで動かす場合に同じ守りが効くよう、アプリ自身が付ける。
+ * 二重に付かないよう、ここが唯一の出どころとする。
  *
  * CSP はビルド済みクライアントの実態に合わせた最小限:
  * - dist/client/index.html にインラインの <script> / <style> は無い → 'unsafe-inline' 不要
@@ -15,7 +15,7 @@ import type { NextFunction, Request, Response } from 'express'
 /**
  * 埋め込みを許す親オリジン。既定は自分自身のみ。
  * Electron の WebContentsView / <webview> はトップレベル扱いなので、この値の影響を受けない。
- * kintone 等の iframe に載せるときだけ、そのオリジンを空白区切りで指定する。
+ * 別のサイトの iframe に載せるときだけ、そのオリジンを空白区切りで指定する。
  */
 const FRAME_ANCESTORS = process.env['QC_FRAME_ANCESTORS']?.trim() || "'self'"
 

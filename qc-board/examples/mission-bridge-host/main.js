@@ -1,29 +1,14 @@
 // Mission Bridge(Electron)側の組み込み例: メインプロセス
-// 前提: QC Board サーバーが QC_EMBED_KEY を設定して起動している。
-// 副作用: ホスト側は共有鍵を保持する(メインプロセスのみ。レンダラーへ渡さない)。
-const { app, BaseWindow, WebContentsView, ipcMain } = require('electron')
-const path = require('node:path')
+// 前提: QC Board がこの PC で動いている(docs/deploy.md)。QC_BOARD_URL にボードの公開 URL(.env の QC_PUBLIC_URL)を渡す。
+// ログインの代理(自動ログイン)は無い。利用者がボードの画面で、gembase のアカウントでログインする。
+const { app, BaseWindow, WebContentsView } = require('electron')
 
-const QC_BOARD_URL = process.env.QC_BOARD_URL ?? 'http://localhost:3000'
-const QC_EMBED_KEY = process.env.QC_EMBED_KEY ?? '' // 本番では設定ファイルや資格情報ストアから読む
+const QC_BOARD_URL = process.env.QC_BOARD_URL
+if (!QC_BOARD_URL) throw new Error('QC_BOARD_URL にボードの公開 URL を渡してください(例: .env の QC_PUBLIC_URL と同じ値)')
 
-/** 1) 共有鍵で 60 秒有効・1 回限りのトークンを取得 */
-async function fetchEmbedToken(name, role = 'member') {
-  const res = await fetch(`${QC_BOARD_URL}/api/auth/embed`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ key: QC_EMBED_KEY, name, role })
-  })
-  if (!res.ok) throw new Error(`embed token: ${res.status} ${await res.text()}`)
-  return (await res.json()).token
-}
-
-/** 2) QC Board をウィンドウ内の一領域に埋め込む */
-async function openQcBoard(win, { name, role, boardId }) {
-  const token = await fetchEmbedToken(name, role)
-  const view = new WebContentsView({
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
-  })
+/** QC Board をウィンドウ内の一領域に表示する。boardId を渡せばそのボード、無ければボードを選ぶ画面 */
+async function openQcBoard(win, { boardId } = {}) {
+  const view = new WebContentsView({ webPreferences: { contextIsolation: true } })
   win.contentView.addChildView(view)
   const layout = () => {
     const { width, height } = win.getContentBounds()
@@ -32,21 +17,12 @@ async function openQcBoard(win, { name, role, boardId }) {
   }
   layout()
   win.on('resize', layout)
-
-  const q = new URLSearchParams({ token, ...(boardId ? { board: boardId } : {}) })
-  await view.webContents.loadURL(`${QC_BOARD_URL}/embed?${q}`)
+  await view.webContents.loadURL(boardId ? `${QC_BOARD_URL}/b/${encodeURIComponent(boardId)}` : `${QC_BOARD_URL}/`)
   return view
 }
 
-// 3) QC Board からのイベント(preload が中継)を受け取る
-ipcMain.on('qc-board:event', (_e, msg) => {
-  // msg.event: 'ready' | 'board-opened' | 'card-selected' | 'error'
-  console.log('[qc-board]', msg)
-})
-
 app.whenReady().then(async () => {
   const win = new BaseWindow({ width: 1500, height: 950 })
-  // Mission Bridge のログインユーザー名・役割をそのまま渡す
-  await openQcBoard(win, { name: '山田', role: 'member', boardId: undefined })
+  await openQcBoard(win)
 })
 app.on('window-all-closed', () => app.quit())

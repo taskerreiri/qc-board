@@ -1,0 +1,38 @@
+/**
+ * server/src/config.ts の、環境変数から決める値(QC_HOST・QC_PUBLIC_URL)。
+ * 待ち受け先は既定で 127.0.0.1(同じ端末の中だけ)。公開 URL の既定は http://127.0.0.1:<PORT>。
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { DEFAULT_HOST, resolveHost, resolvePublicUrl } from '../src/config'
+
+test('QC_HOST: 無い・空なら 127.0.0.1(端末の外には開けない)', () => {
+  assert.equal(DEFAULT_HOST, '127.0.0.1')
+  assert.equal(resolveHost({}), '127.0.0.1')
+  assert.equal(resolveHost({ QC_HOST: '' }), '127.0.0.1')
+  assert.equal(resolveHost({ QC_HOST: '   ' }), '127.0.0.1')
+})
+
+test('QC_HOST: 書いてあればその待ち受け先(前後の空白は落とす)。IP・ホスト名・IPv6 を読める', () => {
+  assert.equal(resolveHost({ QC_HOST: '0.0.0.0' }), '0.0.0.0')
+  assert.equal(resolveHost({ QC_HOST: ' 127.0.0.2 ' }), '127.0.0.2')
+  assert.equal(resolveHost({ QC_HOST: 'localhost' }), 'localhost')
+  assert.equal(resolveHost({ QC_HOST: '::1' }), '::1')
+  assert.equal(resolveHost({ QC_HOST: 'board-pc.example' }), 'board-pc.example')
+})
+
+test('QC_HOST: 待ち受け先として読めない値は投げる(黙って全部の口で待ち受けにしない)。値は文に入れず、変数名を出す', () => {
+  for (const bad of ['not a host', 'http://127.0.0.1', '127.0.0.1:3000', '/x', 'a;b', '127.0.0.1\n0.0.0.0']) {
+    assert.throws(
+      () => resolveHost({ QC_HOST: bad }),
+      (e: unknown) => e instanceof Error && e.message.includes('QC_HOST') && !e.message.includes(bad.trim()),
+      JSON.stringify(bad)
+    )
+  }
+})
+
+test('QC_PUBLIC_URL が無ければ http://127.0.0.1:<PORT>(QC_HOST を変えても公開 URL の既定は変わらない)', () => {
+  assert.equal(resolvePublicUrl({}, {}, 6003), 'http://127.0.0.1:6003')
+  assert.equal(resolvePublicUrl({ QC_HOST: '0.0.0.0' }, {}, 6003), 'http://127.0.0.1:6003')
+  assert.equal(resolvePublicUrl({ QC_PUBLIC_URL: ' ' }, {}, 6003), 'http://127.0.0.1:6003')
+})

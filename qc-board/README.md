@@ -4,26 +4,29 @@
 > QC Board のファイルはすべてこの `qc-board/` 配下にあり、コマンドはこのフォルダで実行する。
 
 品質管理室が各部門から紙で受け取っている検査依頼をデジタル化するための業務アプリ。
-**ブラウザから多人数で同時に書き込めるホワイトボード**を土台に、後段でスプレッドシート式リスト・画像一覧・kintone 連携を載せていく。
+**ブラウザから多人数で同時に書き込めるホワイトボード**を土台に、依頼カード・スプレッドシート式の一覧・図面の紐付けを載せている。
+受付と依頼の**正本は gembase**。ボードは、gembase と同じアカウントでログインして、受付を作る・欄を直す・確定/差戻し/取消をする入口で、gembase の状態をカードへ読み戻す。
 
-## クラウド(AWS)で動かす
+## この PC で動かす(常駐)
 
-`docs/aws.md` に EC2 1 台 + Docker Compose + Caddy(HTTPS 自動)の手順。`Dockerfile`、`deploy/`(Compose・Caddyfile・CloudFormation テンプレート)を同梱。CI が Docker イメージをビルドして GHCR に公開。
-HTTPS の前段を置くときは `QC_BEHIND_HTTPS_PROXY=1`(Cookie に Secure を付け、X-Forwarded-* を信用する)。死活監視は `GET /api/health`。
+検査の窓口になる PC の中で動かし、その PC のブラウザで `http://127.0.0.1:<PORT>/` を開いて使う。待ち受けは既定で `127.0.0.1` だけ(`QC_HOST`)。
+タスクスケジューラ(`QcBoard`)で常駐させる手順は `docs/deploy.md`、スクリプトは `scripts/windows/`(`run.ps1`・`install-task.ps1`・`uninstall-task.ps1`)。
+gembase への接続の設定は `config/README.md`。`PORT` は決め打ちせず、`~/.claude/PORTS.md` の proj 帯から採番して `.env` に書く。死活監視は `GET /api/health`。
+`docs/aws.md` と `deploy/`(Docker・Caddy・CloudFormation)は、クラウドに置く場合の参考で、現在の運用ではない。
 
 ## 単一ファイル版(standalone/qc-board.html)
 
-ここまでの機能をバニラ JS の HTML 1 ファイルで再現したもの。ダブルクリックで開くだけで動く(サーバー不要、外部ライブラリなし)。
-保存は localStorage、同時編集は同じブラウザの別タブ間だけ(BroadcastChannel)、認証・kintone・通知・バックアップは無し(kintone は番号を振るモック)。
+ボードの機能をバニラ JS の HTML 1 ファイルで再現した、**gembase に繋がらない**デモ。ダブルクリックで開くだけで動く(サーバー不要、外部ライブラリなし)。
+保存は localStorage、同時編集は同じブラウザの別タブ間だけ(BroadcastChannel)、認証・通知・バックアップは無し(受付番号は仮番号)。
 本体との差分はファイル先頭のコメントと入口画面の「この版の制約」にまとめてある。動作確認は `node scripts/smoke-standalone.mjs`。
 
 ## 構成
 
 ```
 client/   ブラウザ側 (Vite + React 19 + TypeScript)。キャンバスは自作(Konva で描画、Yjs で同期)。client/src/canvas/ に閉じ込める
-server/   同期サーバー (Node.js + express + ws + Yjs)。ボードごとに 1 ルーム、Yjs のバイナリ更新をファイル保存
-shared/   両者で共有する図形定義(ペン・文字・付箋・矢印・図形・画像・検査依頼カード)
-scripts/  E2E テスト(2ブラウザで同期を検証)
+server/   同期サーバー (Node.js + express + ws + Yjs)。ボードごとに 1 ルーム、Yjs のバイナリ更新をファイル保存。gembase・Cognito との通信もここ
+shared/   両者で共有する図形定義(ペン・文字・付箋・矢印・図形・画像・検査依頼カード)・語彙・リンクの判定
+scripts/  E2E・セキュリティ検証(作り物の gembase・Cognito で 2 ブラウザの同期を検証)と、Windows 常駐の道具(scripts/windows/)
 ```
 
 主なファイル(どこを直せばよいか):
@@ -46,11 +49,14 @@ client/src/panel/
   RequestSheet.tsx / sheetColumns.ts / SheetCell.tsx / sheetRange.ts / Summary.tsx   一覧、列定義、セル、範囲コピー/貼り付け、集計ビュー
 server/src/
   index.ts              起動・定期保守・ルーターの組み立て
-  config.ts             環境変数の読み取り
-  routes/*.ts           auth / rooms(依頼・履歴・kintone)/ templates / versions / admin / uploads
-  ws.ts                 WebSocket 接続(閲覧者は読み取り専用)
-  rooms.ts              ルーム(Yjs 文書、採番、履歴、版、アーカイブ)
-  auth.ts / kintone.ts / notify.ts / maintenance.ts
+  config.ts             環境変数の読み取り(PORT・QC_HOST・QC_PUBLIC_URL ほか)
+  origin.ts             Host・Origin の検査と、もう一方の loopback 名への転送
+  routes/*.ts           auth / rooms(依頼フォーム・カードの状態・設定)/ intake-state(確定・差戻し・取消)/ templates / versions / admin / uploads
+  gembase/*.ts          gembase との連携(client・config・mapping・create・push・pull・sync)。カードと受付の写しは mapping.ts だけが知る
+  ws.ts                 WebSocket 接続(読み取り専用の接続は書込を捨てる)
+  rooms.ts              ルーム(Yjs 文書、履歴、版、アーカイブ)
+  auth.ts               Cognito でのログイン・セッション・トークンの取り直し
+  maintenance.ts / security.ts / ratelimit.ts
 ```
 
 - 同時編集: Yjs(CRDT)+ y-websocket 互換の自前サーバー。競合解決は Yjs、取り消しは自分の変更のみ対象
@@ -68,108 +74,89 @@ server/src/
   表(B キー。セルをダブルクリックで編集、Tab で次のセル、行・列の追加/削除、1 行目を見出しに)、レーザーポインター(P キー。なぞった軌跡が全員に光って消える。閲覧者も使える)、
   自作の雛形(図形を選んで右クリック「選択範囲を雛形として保存」。全員の雛形メニューに出る。削除は作成者か管理者)、画像のトリミング(画像を選んで「トリミング」→ 範囲を決めて適用。「解除」で元に戻る)。
   **使用ライブラリはすべて MIT(Konva / react-konva / Yjs / perfect-freehand)で、ライセンス費用・透かし・キーは無い**
-- 認証: `config/users.json` が無ければ名前自己申告のオープンモード。あれば名前+パスワード(役割: admin / member / viewer)。
-  viewer はサーバー側で読み取り専用として接続される
-- 画像: `PUT /api/uploads/:id` でサーバーに保存し、全員が同じ URL を参照(ログイン必須)
-- 受付番号: 依頼カードにサーバーが `QC-YYYY-NNNN` を自動採番(年ごとの連番、作成経路を問わない)
-- 依頼フォーム: `/form/<ボードID>` で依頼者がボードを開かずに依頼を出せる(品番・ロット・数量・部門・件名・希望納期・優先度・備考・図面添付)。
-  送信するとボードにカードと図面が置かれ、受付番号が表示される。スマホ・タブレット対応
-- 状態(表示用・ボードでは動かせない): 受付 / 準備中 / 実施中 / 完了 / 保留 / 差戻し / 取消。優先度: 通常 / 至急(カードに赤帯)
-- 取消: 依頼カードは物理削除せず「取消」状態にする(Delete キーも同じ)。記録として残る
-- アーカイブ: 完了・取消のカードを一覧の「アーカイブ」でボードから外す。一覧(チェックで表示)と kintone には残る
+- 認証: gembase と同じ Cognito のアカウントでログインする(`USER_PASSWORD_AUTH`)。グループで役割が決まる: `inspection-admin`・`gembase-admin` → 管理者、`requester` → 依頼者。どちらでもない人は入れない。
+  パスワードはこのサーバーに保存しない。セッションはサーバーのメモリ(12 時間)で、再起動するとログインし直し
+- 画像: `PUT /api/uploads/:id` でサーバーに保存し、全員が同じ URL を参照(ログイン必須)。図面・写真は端末の外へ出さない(gembase には送らない)
+- 受付番号: gembase が付ける(`receipt_no`)。送信前・送信待ちのカードは空で、付いたらカードに入る
+- 依頼フォーム: `/form/<ボードID>` で依頼者がボードを開かずに依頼を出せる(工事名・品番・検査方法・溶接線・ロット・数量・部門・件名・希望納期・優先度・備考・図面添付)。
+  送信するとボードにカードと図面が置かれ、gembase に受付ができて受付番号が表示される(10 秒待っても付かなければ「送信待ち」で、付いたらカードに入る)。スマホ・タブレット対応
+- 状態(表示用・ボードでは動かせない): 受付 / 準備中 / 実施中 / 完了 / 保留 / 差戻し / 取消。gembase の受付と依頼の状態から丸めた結果。優先度: 通常 / 至急(カードに赤帯)
+- 受付の操作(管理者): カードの編集画面から 確定 / 差戻し / 取消(差戻し・取消は理由が要る)。gembase が断れば理由を出し、カードは変えない
+- 同期: カードの欄の変更は、2 秒まとめて、**直した人のトークン**で gembase の受付へ送る。送れなかった物は「送信待ち」「更新待ち」として残り、戻れば自動で送る。`gembase が変更を断りました`・`ほかで変わったので読み直しました` などの理由はカードに出る
+- 削除: 依頼カードは物理削除せず、アーカイブにする(Delete キーも同じ)。記録として残る
+- アーカイブ: 完了・取消のカードを一覧の「アーカイブ」でボードから外す。一覧(チェックで表示)には残る
 - 変更履歴: 誰がいつ何を変えたかをサーバーが `data/rooms/<id>.log.jsonl` に追記(5MB で 5 世代ローテーション)。カード編集画面の「変更履歴」と `GET /api/rooms/:id/history` で参照
-- 検査結果: 合格 / 条件付合格 / 不合格 を記録。判定者・判定日は自動記録。所見(測定値)欄あり
 - 状態の丸め: gembase の受付と依頼の状態から 7 つの表示に丸める。規則は `server/src/gembase/mapping.ts` の `displayState` 1 箇所
-- 通知: `config/notify.json`(または `QC_NOTIFY_WEBHOOK`)を設定すると、新規依頼・状態変更・検査結果・担当割当を Teams / Slack / 汎用 JSON の Webhook へ送る
 - バックアップ: `QC_BACKUP_DIR` を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持)。手動は `npm run backup`、管理者 API `POST /api/admin/backup`
 - 自動アーカイブ: `QC_AUTO_ARCHIVE_DAYS=N` で完了・取消のまま N 日経ったカードを毎時アーカイブ。手動は `POST /api/admin/archive {days}`
 - PDF 図面: ドロップ・貼り付け・依頼フォーム添付で PDF をページごとに画像化して取り込む(ブラウザ側で変換、最大 10 ページ)
 - タブレット: 900px 以下でサイドバーを折りたたみ(☰)、2 本指でピンチズーム
-- 依頼一覧: 下部ドロワーのスプレッドシート。セル直接編集(↑↓ Enter で行移動、Esc で解除)、行のチェックで一括変更(状態・優先度・担当・アーカイブ)、
+- 依頼一覧: 下部ドロワーのスプレッドシート。セル直接編集(↑↓ Enter で行移動、Esc で解除)、行のチェックで一括変更(優先度・担当・アーカイブ)、
   並べ替え、検索、状態・部門・納期超過・依頼日の期間で絞り込み、納期超過(赤)・2 日以内(黄)・至急(左帯)の強調、
-  表示列の選択と列幅のドラッグ変更(保存される)、CSV 出力、CSV 取り込み(見出しは出力と同じ。受付番号が一致すれば更新、無ければ新規。日付表記は自動で正規化)、
+  表示列の選択と列幅のドラッグ変更(保存される)、CSV 出力(Excel で開ける。先頭が `=` `+` `-` `@` のセルは式として実行されないよう `'` を付ける)、
   セル範囲のコピー/貼り付け(Shift+クリック / Shift+矢印で範囲を選び、Ctrl+C でタブ区切り、Ctrl+V で Excel からの複数行貼り付け。1 値を範囲に貼ると全セルに入る。読み取り専用列や移れない状態は飛ばす)
-- 集計: 一覧の「集計」タブに対応中件数、納期超過、至急、平均リードタイム、不合格数のタイルと、部門別・担当別・納期超過の内訳
+- 集計: 一覧の「集計」タブに対応中件数、納期超過、至急、平均リードタイムのタイルと、部門別・担当別・納期超過の内訳
 - 図面の紐付け: 依頼カードから「図面を紐付け」→ ギャラリーかキャンバスの画像をクリック
-- kintone: `config/kintone.json` を置くと「kintone へ送信」が有効になる。カードの shape id を外部キーに作成/更新し、
-  レコード番号をカードへ書き戻す。`KINTONE_MOCK=1` で接続せずに動作確認できる
-- Mission Bridge への埋め込み: `QC_EMBED_KEY` を設定すると、ホストアプリが共有鍵でワンタイムトークンを取得し
-  `/embed?token=...&board=<id>` を `WebContentsView` / `<webview>` で開くだけで自動ログインできる。
-  カード選択などのイベントは `postMessage` でホストへ通知。実装例は `examples/mission-bridge-host/`
+- カードから gembase・机へ: 受付が付いたカードは「gembase で開く」で受付の画面へ。カードの「机の URL」が机の形(`pdfdesk://open?page_key=…`)なら「机で開く」になる(ほかの形はリンクにしない)
+- gembase からボードへ: gembase の受付の `board_url`(`<公開 URL>/b/<ボード>?card=<カード>`)を開くと、そのカードが選ばれた状態でボードが開く
 - データ保存先: `data/rooms/<id>.snapshot.json`(環境変数 `QC_DATA_DIR` で変更可)
 
 ## 開発
 
 ```bash
 npm install
-npm run dev          # server(3000) と Vite(5173) を同時起動。http://localhost:5173 を開く
+cp config/gembase.example.json config/gembase.json   # 値を入れる(config/README.md)。.env に PORT とトークン 2 つを書く
+npm run dev          # server と Vite(5173)を同時起動。server には PORT・トークンを環境変数で渡す(dev は .env を読まない)
 npm run typecheck
+npm run test:unit    # 単体・結合の試験
 npm run backup       # data/ を backups/<日時>/ にコピー(14 世代保持)
 ```
 
+`npm start` と常駐(`scripts/windows/run.ps1`)は `.env` を読み込んで起動する(`node --env-file-if-exists=.env`)。試験・検証のスクリプトは `.env` を読まず、必要な環境変数を自分で渡す(手元の `.env` が試験に混ざらない)。
+
 ### 環境変数一覧
+
+秘密(トークン)は `.env` に書く(Git 管理外)。gembase の接続先など秘密でない物は `config/gembase.json`。詳細は `config/README.md`。
 
 | 変数 | 既定 | 意味 |
 |---|---|---|
-| `PORT` | 3000 | 待ち受けポート |
-| `QC_DATA_DIR` | data | ボード・画像・履歴・採番カウンタの保存先 |
-| `QC_USERS_FILE` | config/users.json | ユーザー定義(無ければオープンモード) |
-| `QC_KINTONE_CONFIG` | config/kintone.json | kintone 連携設定 |
-| `KINTONE_MOCK` | | `1` で kintone に接続せずモック動作 |
-| `QC_NOTIFY_CONFIG` | config/notify.json | 通知設定 |
-| `QC_NOTIFY_WEBHOOK` | | 設定ファイルの代わりに Webhook URL を直接指定(JSON 形式で送信) |
-| `QC_EMBED_KEY` | | Mission Bridge 埋め込み用の共有鍵(16 文字以上) |
+| `PORT` | 3000 | 待ち受けポート。常駐(`run.ps1`)は `.env` に無ければ止まる。`~/.claude/PORTS.md` から採番する |
+| `QC_HOST` | 127.0.0.1 | 待ち受け先。既定では、この端末の外から繋がらない |
+| `QC_PUBLIC_URL` | http://127.0.0.1:<PORT> | この図面ボードの公開 URL。書込の `Origin` 検査と、gembase へ書く `board_url` の元 |
+| `QC_GEMBASE_CONFIG` | config/gembase.json | gembase の接続先の設定ファイル |
+| `QC_GEMBASE_INTAKE_TOKEN` | | ボード用トークン(`intake` の view / add / edit) |
+| `QC_GEMBASE_REQUEST_TOKEN` | | 依頼の状態を読むトークン(`request` の view) |
+| `QC_GEMBASE_RETRY_SEC` / `QC_GEMBASE_PULL_SEC` | 30 / 60 | gembase への送り直しの間隔 / 状態を読み戻す間隔(秒) |
+| `QC_COGNITO_ENDPOINT` / `QC_COGNITO_JWKS_URI` | | **試験専用**(Cognito を作り物に差し替える)。本番の `.env` に書かない |
+| `QC_DATA_DIR` | data | ボード・画像・履歴の保存先 |
 | `QC_BACKUP_DIR` / `QC_BACKUP_KEEP` / `QC_BACKUP_INTERVAL_HOURS` | 無効 / 14 / 24 | 定期バックアップ |
 | `QC_AUTO_ARCHIVE_DAYS` | 0(無効) | 完了・取消カードの自動アーカイブまでの日数 |
+| `QC_BEHIND_HTTPS_PROXY` | | HTTPS の前段を置くときだけ `1`(Cookie に Secure、`X-Forwarded-*` を信用) |
+| `QC_FRAME_ANCESTORS` | 自分自身のみ | 別のサイトの iframe に載せるときだけ、そのオリジン |
 
-## 本番相当で動かす(社内 LAN のサーバー 1 台)
+## 本番相当で動かす(この PC に常駐)
 
-詳しい導入手順(Windows サービス化、HTTPS、バックアップ、更新)は `docs/deploy.md`。
+詳しい導入手順(タスクスケジューラでの常駐、バックアップ、更新)は `docs/deploy.md`。
 
 ## セキュリティと機能の裏取り
 
 - **セキュリティ設計**: `docs/security.md`(社内審査への提出を想定。認証・入力検証・通信・データ保護・監査・残課題)
-- **機能一覧**: `docs/functional-coverage.md`(E2E 173 項目から自動生成。`npm run docs:coverage` で更新)
+- **機能一覧**: `docs/functional-coverage.md`(E2E の項目から自動生成。`npm run docs:coverage` で更新)
 
 ```
-npm run test:security   # 上の設計どおりに守れているかを攻撃側の動きで検証(25 項目)
-npm run test:e2e        # 2 ブラウザで同時編集・権限・埋め込みを検証(173 項目)
+npm run test:unit       # 単体・結合の試験(認証・Host/Origin・gembase との同期・ルート・起動・Windows 常駐の道具)
+npm run test:security   # 上の設計どおりに守れているかを攻撃側の動きで検証(30 項目)
+npm run build && npm run test:e2e   # 2 ブラウザで同時編集・権限・gembase との同期を検証(231 項目)
 ```
 
-```bash
+```powershell
 npm install
 npm run build        # dist/client を生成
-PORT=3000 npm start  # 同一ポートで静的配信 + WebSocket
+npm start            # .env を読み込んで起動。静的配信 + WebSocket を同じポートで
 ```
 
-他の PC からは `http://<サーバーのIP>:3000/` にアクセスする。
-前提: Node.js 22 以上。副作用: `data/` 配下にボード・画像・セッション署名鍵が書き込まれる。
-
-### ユーザー登録(パスワード認証にする場合)
-
-```bash
-node scripts/add-user.mjs 山田 <パスワード> admin
-node scripts/add-user.mjs 佐藤 <パスワード> member
-node scripts/add-user.mjs 見学者 <パスワード> viewer
-```
-
-`config/users.json` にハッシュ化して保存される(Git 管理外)。ファイルを削除するとオープンモードに戻る。
-社内アカウント(Microsoft 365 等)でのログインは `server/src/auth.ts` を OIDC に差し替えて対応する想定。
-
-### Mission Bridge から埋め込む
-
-```bash
-QC_EMBED_KEY=<16文字以上の秘密> PORT=3000 npm start
-```
-
-Mission Bridge 側の手順とコードは `examples/mission-bridge-host/README.md`。
-注意: ブラウザの `<iframe>` で別サイトに埋め込む形は Cookie の SameSite 制約で動かない(HTTPS + SameSite=None が必要)。
-Electron の `WebContentsView` / `<webview>` はトップレベル扱いなので問題ない。
-
-### kintone 連携の設定
-
-`config/kintone.example.json` を `config/kintone.json` にコピーして、サブドメイン・アプリ ID・API トークン・フィールドコードを埋める。
-詳細は `config/README.md`。
+`http://127.0.0.1:<PORT>/` を開く(`localhost` で開くと同じ頁へ転送される)。**ログインは gembase のアカウント**で、アカウントの管理は gembase 側。
+前提: Node.js 22.9 以上(`--env-file-if-exists` を使う)、`config/gembase.json` と `.env`(`config/README.md`)。副作用: `data/` 配下にボード・画像・セッション署名鍵が書き込まれ、gembase に受付ができる(試すときは試験用の gembase で)。
 
 ## CI
 
@@ -183,14 +170,14 @@ npx playwright-core install chromium   # 初回のみ(既存の Chrome を使う
 npm run test:e2e
 ```
 
-パスワード認証 + kintone モック + 埋め込み鍵 + 通知 Webhook(ローカル受け口)+ バックアップ先を指定してサーバーを起動し、
-2 つのブラウザで同じボードを開いて次を確認する(173 項目):
-同期(カード・ペン)、受付番号の採番、取り消し/やり直し、スナップ・矢印の吸着と追従・描画途中のリアルタイム表示、相手の選択範囲・文字装飾・グループ/ロック・複数ページ・コメント、コピー/貼り付け・右クリック・整列・重なり順・微調整・直線/線種/矢頭/図形の種類/ラベル・PNG 保存・検索・追従、区画・ミニマップ・版の保存と復元・雛形、表(セル編集・Tab・行列の増減)・レーザーポインター・自作の雛形(保存・共有・権限)・画像のトリミングと解除、サイドバーと一覧セルの編集、検索・フィルタ、CSV、画像アップロードとギャラリー、
-図面の紐付け、kintone 送信(新規→更新)とレコード番号の書き戻し、閲覧者の読み取り専用(サーバーで拒否)、未ログイン時の 401、
-一覧のキーボード移動・範囲コピー/貼り付け・一括変更・納期超過の強調・部門と期間の絞り込み・集計ビュー・表示列と列幅・CSV 取り込み、
-依頼フォーム(画像添付・至急・受付番号表示)、変更履歴(操作者名)、取消(Delete キー含む)、アーカイブと再表示、
-検査結果(判定者・判定日の自動記録)、状態遷移の制限、Webhook 通知の内容、管理者 API の権限、バックアップ作成、自動アーカイブ、
-PDF の画像化、タブレット幅のサイドバーとピンチズーム、埋め込み連携(トークン・ホスト通知・1 回限り)、永続化と再接続時の復元。
+作り物の Cognito と作り物の gembase(どちらもこのスクリプトの中で立てる。本物には触れない)+ バックアップ先を指定してサーバーを起動し、
+2 つのブラウザで同じボードを開いて次を確認する(231 項目):
+同期(カード・ペン)、gembase の受付の作成と受付番号、取り消し/やり直し、スナップ・矢印の吸着と追従・描画途中のリアルタイム表示、相手の選択範囲・文字装飾・グループ/ロック・複数ページ・コメント、コピー/貼り付け・右クリック・整列・重なり順・微調整・直線/線種/矢頭/図形の種類/ラベル・PNG 保存・検索・追従、区画・ミニマップ・版の保存と復元・雛形、表(セル編集・Tab・行列の増減)・レーザーポインター・自作の雛形(保存・共有・権限)・画像のトリミングと解除、サイドバーと一覧セルの編集、検索・フィルタ、CSV 出力、画像アップロードとギャラリー、
+図面の紐付け、カードの欄の変更の gembase への送信(本人のトークン)と読み戻し、受付の確定・差戻し・取消、机の URL のリンク、読み取り専用の接続の書込拒否(サーバーで拒否)、未ログイン時の 401、
+一覧のキーボード移動・範囲コピー/貼り付け・一括変更・納期超過の強調・部門と期間の絞り込み・集計ビュー・表示列と列幅、
+依頼フォーム(画像添付・至急・受付番号表示)、変更履歴(操作者名)、削除(アーカイブ)と再表示、
+管理者 API の権限、バックアップ作成、自動アーカイブ、
+PDF の画像化、タブレット幅のサイドバーとピンチズーム、永続化と再接続時の復元、サーバーのログと保存データにトークン・パスワードが無いこと。
 `SHOT_DIR` を指定すると両画面のスクリーンショットを保存する。
 
 ## ライセンス
