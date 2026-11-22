@@ -1259,25 +1259,40 @@ test('Auth.init: 秘密が短い・設定が欠けていれば作れない', () 
   assert.equal(ISSUER, `https://cognito-idp.${REGION}.amazonaws.com/${POOL_ID}`)
 })
 
-test('WebSocket: 役が管理者でなくなったら(取り直しでグループが変わった)、その人の接続だけが閉じる。役が変わらない人・昇格した人は閉じない(論点 B2)', async () => {
+test('WebSocket: 役が管理者でなくなったら(取り直しでグループが変わった)、その人の接続だけが閉じる。役が変わらない人・管理者のまま・昇格した人は閉じない(論点 B2)', async () => {
   const s = setup()
   const f = await wsSessionFixture(s.auth)
+  const opened: Array<{ ws: WebSocket }> = []
+  // 閉じるのを待つ所には時間の上限を付ける(閉じない不具合のとき、試験が止まらず、落ちて知らせる)
+  const closedWithin = async (p: Promise<number>, ms = 3000): Promise<number | 'timeout'> => Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))])
+  const open = async (cookie: string, room = 'r1') => {
+    const x = await openSocket(f, cookie, room)
+    opened.push(x)
+    return x
+  }
   try {
     const a = await loginAs(s, 'alice')
     const c = await loginAs(s, 'carol')
-    const sa1 = await openSocket(f, a.cookie)
-    const sa2 = await openSocket(f, a.cookie, 'r2')
-    const sc = await openSocket(f, c.cookie)
+    const sa1 = await open(a.cookie)
+    const sa2 = await open(a.cookie, 'r2')
+    const sc = await open(c.cookie)
+    // carol は、グループが別の管理者グループに替わるだけ(管理者のまま): 閉じない
+    s.cognito.users.set('carol', { password: PW, groups: ['gembase-admin'] })
+    // 昇格(依頼者 -> 管理者)の知らせが来ても、その sid の接続は閉じない(聞き手の判断は「新しい役で部屋を開けるか」だけ)
+    for (const listener of (s.auth as unknown as { roleListeners: Set<(sid: string, role: string) => void> }).roleListeners) listener(c.user.sid, 'admin')
     // alice のグループから管理者が外れ、依頼者だけになる。アクセストークンの更新の時に Cognito が新しいグループを返す
     s.cognito.users.set('alice', { password: PW, groups: ['requester'] })
     s.clock.t += 56 * MIN
     assert.ok(await s.auth.credentialFor(a.user.sid), '取り直しは通る(セッションは残る)')
-    assert.equal(await sa1.closed, 4001)
-    assert.equal(await sa2.closed, 4001)
-    assert.equal(await stillOpen(sc.closed), true, '役が変わらない人まで切れた')
+    assert.equal(await closedWithin(sa1.closed), 4001)
+    assert.equal(await closedWithin(sa2.closed), 4001)
+    assert.equal(await stillOpen(sc.closed), true, '役が変わらない人・昇格の知らせの人まで切れた')
     assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.role, 'member', '役は新しい値に変わっている')
-    sc.ws.close()
+    assert.ok(await s.auth.credentialFor(c.user.sid), 'carol の取り直しも通る')
+    assert.equal(await stillOpen(sc.closed), true, '管理者のままの人が、取り直しで切れた')
   } finally {
+    // 開いたままの接続を待たない(待つと、サーバーを閉じる所で止まる)
+    for (const x of opened) x.ws.terminate()
     await close(f.server)
   }
 })
