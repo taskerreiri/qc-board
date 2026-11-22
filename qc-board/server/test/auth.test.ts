@@ -1258,3 +1258,26 @@ test('Auth.init: 秘密が短い・設定が欠けていれば作れない', () 
   assert.ok(Auth.init({ secret: SECRET, cognito: ok }))
   assert.equal(ISSUER, `https://cognito-idp.${REGION}.amazonaws.com/${POOL_ID}`)
 })
+
+test('WebSocket: 役が管理者でなくなったら(取り直しでグループが変わった)、その人の接続だけが閉じる。役が変わらない人・昇格した人は閉じない(論点 B2)', async () => {
+  const s = setup()
+  const f = await wsSessionFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    const c = await loginAs(s, 'carol')
+    const sa1 = await openSocket(f, a.cookie)
+    const sa2 = await openSocket(f, a.cookie, 'r2')
+    const sc = await openSocket(f, c.cookie)
+    // alice のグループから管理者が外れ、依頼者だけになる。アクセストークンの更新の時に Cognito が新しいグループを返す
+    s.cognito.users.set('alice', { password: PW, groups: ['requester'] })
+    s.clock.t += 56 * MIN
+    assert.ok(await s.auth.credentialFor(a.user.sid), '取り直しは通る(セッションは残る)')
+    assert.equal(await sa1.closed, 4001)
+    assert.equal(await sa2.closed, 4001)
+    assert.equal(await stillOpen(sc.closed), true, '役が変わらない人まで切れた')
+    assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.role, 'member', '役は新しい値に変わっている')
+    sc.ws.close()
+  } finally {
+    await close(f.server)
+  }
+})
