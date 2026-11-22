@@ -167,6 +167,7 @@ export class Auth {
   private readonly sessions = new Map<string, Session>()
   private readonly verifier: ReturnType<typeof makeVerifier>
   private readonly endListeners = new Set<(sid: string) => void>()
+  private readonly roleListeners = new Set<(sid: string, role: Role) => void>()
   /** 一時的な失敗の知らせを最後に出した時刻(種類ごと) */
   private readonly lastNotice = new Map<string, number>()
 
@@ -250,6 +251,11 @@ export class Auth {
   /** セッションが終わったとき(ログアウト・期限切れ・取り直しの拒否)に、その sid で呼ばれる。接続の切断などに使う */
   onSessionEnd(listener: (sid: string) => void): void {
     this.endListeners.add(listener)
+  }
+
+  /** 取り直しで役が変わったとき(グループが変わった)に、その sid と新しい役で呼ばれる。役が下がった人の WebSocket を閉じるのに使う */
+  onRoleChange(listener: (sid: string, role: Role) => void): void {
+    this.roleListeners.add(listener)
   }
 
   /** セッションを消し、聞き手に知らせる。もう無ければ何もしない。聞き手の失敗でセッションの削除を止めない */
@@ -340,7 +346,17 @@ export class Auth {
     if (verified.name !== s.user.name || verified.role === null) return 'revoked'
     s.access = access
     s.accessExp = verified.expMs
+    const changed = s.user.role !== verified.role
     s.user = { ...s.user, role: verified.role }
+    if (changed) {
+      for (const listener of this.roleListeners) {
+        try {
+          listener(s.user.sid, verified.role)
+        } catch {
+          /* 聞き手の失敗で、取り直しの結果を変えない */
+        }
+      }
+    }
     return 'ok'
   }
 
@@ -512,6 +528,14 @@ function makeVerifier(opts: { issuer: string; jwksUri: string; clientId: string 
     },
     { jwksCache: new SimpleJwksCache({ fetcher: { fetch: (uri) => fetchJwks(uri) } }) }
   )
+}
+
+/**
+ * 部屋(キャンバス)を開ける人。管理者(統括)だけ。依頼者(requester = member)は依頼フォームだけを使う(論点 B2)。
+ * カードは Yjs で部屋の全員に配られ、gembase の行の絞りを通らないので、入口(一覧・カード・履歴・版・雛形・WebSocket)で断る。
+ */
+export function canOpenRooms(user: SessionUser): boolean {
+  return user.role === 'admin'
 }
 
 export function canWrite(user: SessionUser): boolean {

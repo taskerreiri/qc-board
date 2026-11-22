@@ -24,10 +24,12 @@ export function Landing(): JSX.Element {
       .finally(() => setChecked(true))
   }, [])
 
+  // 部屋の一覧は管理者だけが読める(依頼者は依頼フォームだけ。論点 B2)。依頼者には読みに行かない
+  const isAdmin = user?.role === 'admin'
   useEffect(() => {
-    if (!user) return
+    if (!isAdmin) return
     listRooms().then(setRooms).catch((e) => setError(String(e)))
-  }, [user])
+  }, [isAdmin])
 
   const doLogin = async () => {
     setError('')
@@ -63,13 +65,15 @@ export function Landing(): JSX.Element {
     }
   }
 
-  const canWrite = user?.role !== 'viewer'
+  const canWrite = isAdmin // ボードを作る欄は管理者だけ(依頼者には出さない)
 
   return (
     <div className="landing">
       <div className="landing__card">
         <h1>QC Board</h1>
-        <p className="landing__lead">{!checked ? '' : user ? 'ボードを選んでください。' : 'gembase と同じアカウントでログインします'}</p>
+        <p className="landing__lead">
+          {!checked ? '' : user ? (isAdmin ? 'ボードを選んでください。' : '依頼は、統括から受け取った依頼フォームのリンクから出します。') : 'gembase と同じアカウントでログインします'}
+        </p>
         {error && <p className="error">{error}</p>}
 
         {!checked ? (
@@ -104,7 +108,7 @@ export function Landing(): JSX.Element {
                 ログアウト
               </button>
             </div>
-            <h2>ボード</h2>
+            {isAdmin && <h2>ボード</h2>}
             <ul className="rooms">
               {rooms.map((r) => (
                 <li key={r.id} className="rooms__row">

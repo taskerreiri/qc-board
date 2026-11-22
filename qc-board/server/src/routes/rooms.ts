@@ -1,5 +1,5 @@
 import express, { Router, type Request, type Response } from 'express'
-import type { Auth } from '../auth'
+import { canOpenRooms, type Auth } from '../auth'
 import type { BoardSync } from '../gembase/sync'
 import { validateCard } from '../gembase/mapping'
 import type { Room, RoomManager } from '../rooms'
@@ -56,11 +56,12 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
   const r = Router()
   const clock = deps.clock ?? realWaitClock
 
-  r.get('/api/rooms', auth.require('viewer'), async (_req, res) => {
+  // 部屋を開くものは、依頼者(requester)には断る(論点 B2。依頼者は /form/:roomId だけ)。部屋の一覧・カードの一覧・履歴・部屋の作成は管理者だけ
+  r.get('/api/rooms', auth.require('admin'), async (_req, res) => {
     res.json(await rooms.list())
   })
 
-  r.post('/api/rooms', auth.require('member'), express.json(), async (req, res) => {
+  r.post('/api/rooms', auth.require('admin'), express.json(), async (req, res) => {
     const name = String(req.body?.name ?? '').trim()
     if (!name || name.length > 60) {
       res.status(400).json({ error: 'name は 1〜60 文字' })
@@ -74,7 +75,7 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     res.json({ recordUrl: deps.recordUrl })
   })
 
-  r.get('/api/rooms/:id/requests', auth.require('viewer'), async (req, res) => {
+  r.get('/api/rooms/:id/requests', auth.require('admin'), async (req, res) => {
     const list = await rooms.listRequests(String(req.params['id']))
     if (!list) {
       res.status(404).json({ error: 'not found' })
@@ -83,10 +84,15 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     res.json(list)
   })
 
-  // カード 1 枚の同期の状態(フォームの完了画面が、番号が付くのを待つのに読む)
+  // カード 1 枚の同期の状態(フォームの完了画面が、番号が付くのを待つのに読む)。
+  // 依頼者には、自分が作ったカード(by が自分)だけ返す。ほかのカード・無いカードは、存在も分からないよう同じ 403 で断る
   r.get('/api/rooms/:id/cards/:shapeId', auth.require('viewer'), async (req, res) => {
     const room = await rooms.get(String(req.params['id']))
     const card = room?.getCard(String(req.params['shapeId']))
+    if (!canOpenRooms(req.user!) && (!card || card.by !== req.user!.name)) {
+      res.status(403).json({ error: 'この操作の権限がありません' })
+      return
+    }
     if (!card) {
       res.status(404).json({ error: 'not found' })
       return
@@ -142,9 +148,10 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     res.status(201).json({ id: card.id, ...done })
   })
 
-  // 「gembase へ送る」: ボードで作って止めていたカードを送る(member 以上。Origin の検査は originGuard が全部の書込に掛ける)。
+  // 「gembase へ送る」: ボードで作って止めていたカードを送る(管理者だけ。依頼者のフォームのカードは止まらないので、依頼者には要らない。
+  // 依頼者に開けると、管理者が止めたカードを送れ、カードの有無まで分かる: 論点 B2)。Origin の検査は originGuard が全部の書込に掛ける。
   // サーバーでも中身を確かめ直す。受付に紐付いたカード・古い番号・ボードから外したカード・止めていないカードには使えない
-  r.post('/api/rooms/:id/cards/:shapeId/send', auth.require('member'), async (req: Request, res: Response) => {
+  r.post('/api/rooms/:id/cards/:shapeId/send', auth.require('admin'), async (req: Request, res: Response) => {
     const roomId = String(req.params['id'])
     const shapeId = String(req.params['shapeId'])
     const room = await rooms.get(roomId)
@@ -180,7 +187,7 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     res.json(cardView(room.getCard(shapeId) ?? card))
   })
 
-  r.get('/api/rooms/:id/history', auth.require('viewer'), async (req, res) => {
+  r.get('/api/rooms/:id/history', auth.require('admin'), async (req, res) => {
     const shapeId = typeof req.query['shapeId'] === 'string' ? req.query['shapeId'] : undefined
     const list = await rooms.history(String(req.params['id']), shapeId)
     if (!list) {

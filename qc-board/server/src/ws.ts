@@ -1,7 +1,7 @@
 import type { Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { canWrite, type Auth } from './auth'
+import { canOpenRooms, canWrite, type Auth } from './auth'
 import { checkHost, checkOrigin } from './origin'
 import type { RoomManager } from './rooms'
 import { WS_SESSION_ENDED } from '../../shared/vocab'
@@ -26,6 +26,13 @@ export function attachWebSocket(server: Server, auth: Auth, rooms: RoomManager, 
     sockets.delete(sid)
     for (const ws of open ?? []) ws.close(WS_SESSION_ENDED, 'SESSION_ENDED')
   })
+  // 役が下がって部屋を開けなくなったら(グループから管理者が外れた)、開いている接続を閉じる。新しい接続は upgrade の検査で断る(論点 B2)
+  auth.onRoleChange((sid, role) => {
+    if (canOpenRooms({ name: '', role, sid })) return
+    const open = sockets.get(sid)
+    sockets.delete(sid)
+    for (const ws of open ?? []) ws.close(WS_SESSION_ENDED, 'ROLE_CHANGED')
+  })
   server.on('upgrade', (req, socket, head) => {
     if (!checkHost(req, guard.port) || !checkOrigin(req, guard.publicUrl)) {
       rejectUpgrade(socket, 403, 'Forbidden')
@@ -48,6 +55,11 @@ export function attachWebSocket(server: Server, auth: Auth, rooms: RoomManager, 
     const user = auth.userFromRequest(req)
     if (!user) {
       socket.destroy()
+      return
+    }
+    // 依頼者は部屋の文書(Yjs)を受け取れない(論点 B2)。依頼はフォームの HTTP だけ
+    if (!canOpenRooms(user)) {
+      rejectUpgrade(socket, 403, 'Forbidden')
       return
     }
     wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {

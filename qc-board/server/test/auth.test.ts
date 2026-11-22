@@ -41,6 +41,8 @@ function setup(opts: { secureCookie?: boolean; timeoutMs?: number; endpoint?: st
   const cognito = createFakeCognito({ clock, ...(opts.endpoint ? { endpoint: opts.endpoint } : {}), ...(opts.jwksUri ? { jwksUri: opts.jwksUri } : {}) })
   cognito.users.set('alice', { password: PW, groups: ['inspection-admin'] })
   cognito.users.set('bob', { password: PW, groups: ['requester'] })
+  // 2 人目の管理者(WebSocket の試験で「ほかの人」に使う。依頼者の bob は部屋に繋げない: 論点 B2)
+  cognito.users.set('carol', { password: PW, groups: ['inspection-admin'] })
   const auth = Auth.init({
     secret: SECRET,
     cognito: {
@@ -1169,7 +1171,7 @@ test('WebSocket: ログアウトすると、そのセッションの接続だけ
   try {
     const a = await loginAs(s, 'alice')
     const a2 = await loginAs(s, 'alice')
-    const b = await loginAs(s, 'bob')
+    const b = await loginAs(s, 'carol')
     const s1 = await openSocket(f, a.cookie)
     const s2 = await openSocket(f, a.cookie, 'r2') // 同じセッションの 2 本目
     const s3 = await openSocket(f, a2.cookie)
@@ -1190,7 +1192,7 @@ test('WebSocket: セッションの期限が切れたら(掃除で)、取り直�
   const f = await wsSessionFixture(s.auth)
   try {
     const a = await loginAs(s, 'alice')
-    const b = await loginAs(s, 'bob')
+    const b = await loginAs(s, 'carol')
     const sa = await openSocket(f, a.cookie)
     const sb = await openSocket(f, b.cookie)
     // 取り直しを断られた(失効)
@@ -1255,4 +1257,27 @@ test('Auth.init: 秘密が短い・設定が欠けていれば作れない', () 
   }
   assert.ok(Auth.init({ secret: SECRET, cognito: ok }))
   assert.equal(ISSUER, `https://cognito-idp.${REGION}.amazonaws.com/${POOL_ID}`)
+})
+
+test('WebSocket: 役が管理者でなくなったら(取り直しでグループが変わった)、その人の接続だけが閉じる。役が変わらない人・昇格した人は閉じない(論点 B2)', async () => {
+  const s = setup()
+  const f = await wsSessionFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    const c = await loginAs(s, 'carol')
+    const sa1 = await openSocket(f, a.cookie)
+    const sa2 = await openSocket(f, a.cookie, 'r2')
+    const sc = await openSocket(f, c.cookie)
+    // alice のグループから管理者が外れ、依頼者だけになる。アクセストークンの更新の時に Cognito が新しいグループを返す
+    s.cognito.users.set('alice', { password: PW, groups: ['requester'] })
+    s.clock.t += 56 * MIN
+    assert.ok(await s.auth.credentialFor(a.user.sid), '取り直しは通る(セッションは残る)')
+    assert.equal(await sa1.closed, 4001)
+    assert.equal(await sa2.closed, 4001)
+    assert.equal(await stillOpen(sc.closed), true, '役が変わらない人まで切れた')
+    assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.role, 'member', '役は新しい値に変わっている')
+    sc.ws.close()
+  } finally {
+    await close(f.server)
+  }
 })

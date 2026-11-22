@@ -20,6 +20,8 @@ import { RoomManager, type Room } from '../src/rooms'
 import { adminRoutes } from '../src/routes/admin'
 import { intakeStateRoutes } from '../src/routes/intake-state'
 import { roomRoutes } from '../src/routes/rooms'
+import { templateRoutes } from '../src/routes/templates'
+import { versionRoutes } from '../src/routes/versions'
 import { defaultsFor } from '../../shared/shapes'
 import { CLIENT_ID, POOL_ID, REGION, createFakeCognito } from './cognito-fake'
 import { call, close, listen, type Reply } from './http-helper'
@@ -112,6 +114,8 @@ async function fixture(over: { auth?: (a: Auth) => Auth } = {}): Promise<Fixture
   app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock }))
   app.use(intakeStateRoutes(routeAuth, rooms, { gembase, sync }))
   app.use(adminRoutes(routeAuth, rooms, async () => null))
+  app.use(versionRoutes(routeAuth, rooms))
+  app.use(templateRoutes(routeAuth))
   server.on('request', app)
 
   const cookieFor = async (name: string): Promise<string> => (await auth.login(name, PW)).cookie.split(';')[0]!
@@ -346,9 +350,10 @@ test('GET カード: 番号・同期・状態・受付の状態だけを返す�
     assert.equal((await f.get(cardPath(f, id), f.admin)).status, 200)
 
     f.room.putShape({ ...defaultsFor('note'), id: 's_note', x: 0, y: 0, z: 1, by: 'x', updatedAt: 1 } as never, 'x')
-    assert.equal((await f.get(cardPath(f, 's_note'), f.member)).status, 404, '依頼カードでない図形')
-    assert.equal((await f.get(cardPath(f, 's_nothing'), f.member)).status, 404)
-    assert.equal((await f.get(`/api/rooms/b_nothing/cards/${id}`, f.member)).status, 404)
+    // 見つからない物の 404 は管理者に返す(依頼者には、自分の物でなければ存在も分からない 403。論点 B2 の試験を見る)
+    assert.equal((await f.get(cardPath(f, 's_note'), f.admin)).status, 404, '依頼カードでない図形')
+    assert.equal((await f.get(cardPath(f, 's_nothing'), f.admin)).status, 404)
+    assert.equal((await f.get(`/api/rooms/b_nothing/cards/${id}`, f.admin)).status, 404)
     assert.equal((await f.get(cardPath(f, id))).status, 401)
   })
 })
@@ -749,7 +754,7 @@ test('gembase へ送る: ボードで作ったカードは止まり、押すと(
     assert.equal(f.gembase.calls.length, 0)
 
     // 足りない欄があれば 400(errors)。止めたまま、gembase には送らない
-    const missing = await f.post(sendPath(f, 's_canvas1'), f.member, {})
+    const missing = await f.post(sendPath(f, 's_canvas1'), f.admin, {})
     assert.equal(missing.status, 400, missing.text)
     assert.ok((missing.json() as { errors: string[] }).errors.some((e) => /品番/.test(e)))
     assert.equal(f.room.getCard('s_canvas1')!.sendHeld, true)
@@ -757,12 +762,12 @@ test('gembase へ送る: ボードで作ったカードは止まり、押すと(
     // 未ログイン 401・Origin 違い 403(何も変えない)
     c.set('s_canvas1', VALID_CARD)
     assert.equal((await f.post(sendPath(f, 's_canvas1'), undefined, {})).status, 401)
-    assert.equal((await f.post(sendPath(f, 's_canvas1'), f.member, {}, { origin: 'http://evil.test' })).status, 403)
+    assert.equal((await f.post(sendPath(f, 's_canvas1'), f.admin, {}, { origin: 'http://evil.test' })).status, 403)
     await f.sync.kick(f.room.id)
     assert.equal(f.gembase.calls.length, 0)
     assert.equal(f.room.getCard('s_canvas1')!.sendHeld, true)
 
-    const ok = await f.post(sendPath(f, 's_canvas1'), f.member, {})
+    const ok = await f.post(sendPath(f, 's_canvas1'), f.admin, {})
     assert.equal(ok.status, 200, ok.text)
     await f.sync.kick(f.room.id)
     assert.equal(f.gembase.calls.length, 1)
@@ -773,7 +778,7 @@ test('gembase へ送る: ボードで作ったカードは止まり、押すと(
     assert.equal(card.syncState, '')
 
     // 紐付いたあとに押しても 409。もう一度は作らない(止めを外す道で何かを送り直さない)
-    const again = await f.post(sendPath(f, 's_canvas1'), f.member, {})
+    const again = await f.post(sendPath(f, 's_canvas1'), f.admin, {})
     assert.equal(again.status, 409)
     await f.sync.kick(f.room.id)
     assert.equal(f.gembase.calls.length, 1)
@@ -784,18 +789,18 @@ test('gembase へ送る: 受付に紐付いたカード・止めていないフ�
   await withFixture(async (f) => {
     const linked = await createLinked(f)
     const calls = f.gembase.calls.length
-    assert.equal((await f.post(sendPath(f, linked), f.member, {})).status, 409)
+    assert.equal((await f.post(sendPath(f, linked), f.admin, {})).status, 409)
     // 紐付いたカードの守る欄をクライアントが偽っても、止めは戻らず送れない
     const c = new Client(f.room, user('member1', f.sidOf(f.member)))
     c.set(linked, { sendHeld: true, gembaseId: '' })
     assert.equal(f.room.getCard(linked)!.gembaseId, '1')
     assert.equal(f.room.getCard(linked)!.sendHeld, false)
-    assert.equal((await f.post(sendPath(f, linked), f.member, {})).status, 409)
+    assert.equal((await f.post(sendPath(f, linked), f.admin, {})).status, 409)
     // 止めの印が残ったまま受付に紐付いたカード(サーバーの書込で紐付いた)も 409。止めを外さない(紐付いたカードには使えない)
     c.addCard('s_heldlinked', VALID_CARD)
     f.room.setServerFields('s_heldlinked', { gembaseId: '77', gembaseRevision: '1', syncState: '' })
     assert.equal(f.room.getCard('s_heldlinked')!.sendHeld, true)
-    const linkedHeld = await f.post(sendPath(f, 's_heldlinked'), f.member, {})
+    const linkedHeld = await f.post(sendPath(f, 's_heldlinked'), f.admin, {})
     assert.equal(linkedHeld.status, 409)
     assert.equal((linkedHeld.json() as { error: string }).error, 'このカードは gembase に送ってあります')
     assert.equal(f.room.getCard('s_heldlinked')!.sendHeld, true)
@@ -805,13 +810,13 @@ test('gembase へ送る: 受付に紐付いたカード・止めていないフ�
     const form = await f.post(formPath(f), f.member, FORM)
     const formId = (form.json() as { id: string }).id
     assert.equal(f.room.getCard(formId)!.sendHeld, false)
-    assert.equal((await f.post(sendPath(f, formId), f.member, {})).status, 409)
+    assert.equal((await f.post(sendPath(f, formId), f.admin, {})).status, 409)
     f.gembase.script = () => 'ok'
 
     c.addCard('s_arch', { ...VALID_CARD, archived: true })
-    assert.equal((await f.post(sendPath(f, 's_arch'), f.member, {})).status, 409)
+    assert.equal((await f.post(sendPath(f, 's_arch'), f.admin, {})).status, 409)
     assert.equal(f.room.getCard('s_arch')!.sendHeld, true)
-    assert.equal((await f.post(sendPath(f, 's_nothing'), f.member, {})).status, 404)
+    assert.equal((await f.post(sendPath(f, 's_nothing'), f.admin, {})).status, 404)
     await f.sync.kick(f.room.id)
     assert.equal(f.gembase.calls.length, calls + 1, 'フォームのカードの 1 回のほかに作った')
   })
@@ -828,5 +833,123 @@ test('取消の操作: 更新待ちで読み戻しが飛ばされるカードで
     assert.equal(r.status, 200, r.text)
     assert.equal(f.room.getCard(id)!.status, '取消')
     assert.ok(f.room.getCard(id)!.closedAt >= before)
+  })
+})
+
+// ---- 依頼者(requester)は部屋を開けない: 論点 B2 ----------------------------------------
+// 依頼者はフォーム(POST /api/rooms/:id/requests)だけを使う。部屋の一覧・カードの一覧・カード 1 枚(他人の物)・部屋の作成・履歴・版・雛形は 403、
+// WebSocket は origin.test.ts で 403。画面のルートで隠すだけでなく、サーバーの入口で断る。管理者は今までどおり。
+const roomPath = (f: Fixture, tail = ''): string => `/api/rooms/${f.room.id}${tail}`
+
+test('B2 入口 1: 部屋の一覧は依頼者に 403(管理者は 200・未ログインは 401)。部屋の名前も返さない', async () => {
+  await withFixture(async (f) => {
+    const denied = await f.get('/api/rooms', f.member)
+    assert.equal(denied.status, 403)
+    assert.equal(denied.text.includes('試験ボード'), false)
+    assert.equal(denied.text.includes(f.room.id), false)
+    const ok = await f.get('/api/rooms', f.admin)
+    assert.equal(ok.status, 200)
+    assert.ok((ok.json() as Array<{ name: string }>).some((r) => r.name === '試験ボード'))
+    assert.equal((await f.get('/api/rooms')).status, 401)
+  })
+})
+
+test('B2 入口 2: カードの一覧は依頼者に 403(部屋の id を知っていても)。管理者は今までどおり。カードの中身は出ない', async () => {
+  await withFixture(async (f) => {
+    await createLinked(f, { note: 'ひみつの備考-B2' })
+    const denied = await f.get(roomPath(f, '/requests'), f.member)
+    assert.equal(denied.status, 403)
+    assert.equal(denied.text.includes('ひみつの備考-B2'), false)
+    assert.equal(denied.text.includes('Z9-M0001'), false)
+    const ok = await f.get(roomPath(f, '/requests'), f.admin)
+    assert.equal(ok.status, 200)
+    assert.ok(ok.text.includes('Z9-M0001'))
+    assert.equal((await f.get(roomPath(f, '/requests'))).status, 401)
+    // ボードが無くても、依頼者には 403(ボードがあるかも分からない)・管理者は 404
+    assert.equal((await f.get('/api/rooms/b_nothing/requests', f.member)).status, 403)
+    assert.equal((await f.get('/api/rooms/b_nothing/requests', f.admin)).status, 404)
+  })
+})
+
+test('B2 入口 3: カード 1 枚は、依頼者には自分が作った物だけ。ほかの人の物・無い物は同じ 403(存在も分からない)。管理者は全部', async () => {
+  await withFixture(async (f) => {
+    const mine = await createLinked(f)
+    // 管理者がフォームで作ったカード(by は管理者)
+    const theirs = await f.post(formPath(f), f.admin, { ...FORM, partNo: 'Z9-OTHER' })
+    assert.equal(theirs.status, 201, theirs.text)
+    const theirId = (theirs.json() as { id: string }).id
+    const own = await f.get(cardPath(f, mine), f.member)
+    assert.equal(own.status, 200)
+    assert.deepEqual(own.json(), { no: 'R-0001', syncState: '', syncError: '', status: '受付', intakeState: '確定' })
+    const other = await f.get(cardPath(f, theirId), f.member)
+    assert.equal(other.status, 403)
+    assert.equal(other.text.includes('R-0002'), false)
+    // 無いカード・無いボード・依頼カードでない図形も、依頼者には同じ 403
+    f.room.putShape({ ...defaultsFor('note'), id: 's_note', x: 0, y: 0, z: 1, by: 'member1', updatedAt: 1 } as never, 'x')
+    for (const p of [cardPath(f, 's_nothing'), `/api/rooms/b_nothing/cards/${mine}`]) assert.equal((await f.get(p, f.member)).status, 403, p)
+    // 管理者は、他人の物も見られる。無い物は 404
+    assert.equal((await f.get(cardPath(f, theirId), f.admin)).status, 200)
+    assert.equal((await f.get(cardPath(f, 's_nothing'), f.admin)).status, 404)
+    assert.equal((await f.get(cardPath(f, mine))).status, 401)
+  })
+})
+
+test('B2: 部屋の作成・履歴・版・雛形も依頼者には 403(作らない・読まない・戻さない)。管理者は通る', async () => {
+  await withFixture(async (f) => {
+    const id = await createLinked(f)
+    const rooms = (await f.rm.list()).length
+    assert.equal((await f.post('/api/rooms', f.member, { name: '依頼者の部屋' })).status, 403)
+    assert.equal((await f.rm.list()).length, rooms, '依頼者が部屋を作れてしまった')
+    assert.equal((await f.post('/api/rooms', f.admin, { name: '統括の部屋' })).status, 201)
+
+    // 履歴(カードの中身を含む)・版の一覧・版の保存・雛形の一覧
+    for (const p of [roomPath(f, '/history'), roomPath(f, `/history?shapeId=${id}`), roomPath(f, '/versions'), '/api/templates']) {
+      const r = await f.get(p, f.member)
+      assert.equal(r.status, 403, p)
+      assert.equal(r.text.includes('Z9-M0001'), false, p)
+    }
+    assert.equal((await f.post(roomPath(f, '/versions'), f.member, { name: 'x' })).status, 403)
+    assert.equal((await f.post(roomPath(f, '/versions/v1/restore'), f.member, {})).status, 403)
+    assert.equal((await f.post('/api/templates', f.member, { name: 't', shapes: [{ id: 'a' }] })).status, 403)
+    for (const p of [roomPath(f, '/history'), roomPath(f, '/versions'), '/api/templates']) assert.equal((await f.get(p, f.admin)).status, 200, p)
+  })
+})
+
+test('B2: フォームは依頼者に今までどおり開く。送れて、自分のカードの番号を読める(フォームの完了の画面)', async () => {
+  await withFixture(async (f) => {
+    const r = await f.post(formPath(f), f.member, FORM)
+    assert.equal(r.status, 201, r.text)
+    const { id, no } = r.json() as { id: string; no: string }
+    assert.equal(no, 'R-0001')
+    const card = await f.get(cardPath(f, id), f.member)
+    assert.equal(card.status, 200)
+    assert.equal((card.json() as { no: string }).no, 'R-0001')
+    assert.equal((await f.get('/api/board-config', f.member)).status, 200)
+  })
+})
+
+test('B2: 「gembase へ送る」は管理者だけ。依頼者は 403(止めたカードも・紐付いたカードも・無いカードも・無いボードも同じ)で、gembase に何も送らず、止めも外れない', async () => {
+  await withFixture(async (f) => {
+    // 管理者がボードで作って止めたカード
+    const c = new Client(f.room, user('admin1', f.sidOf(f.admin)))
+    c.addCard('s_admin_draft', { project: '試験工事' })
+    await f.sync.kick(f.room.id)
+    c.set('s_admin_draft', VALID_CARD)
+    await f.sync.kick(f.room.id)
+    assert.equal(f.room.getCard('s_admin_draft')!.sendHeld, true)
+    const linked = await createLinked(f)
+    const calls = f.gembase.calls.length
+    for (const id of ['s_admin_draft', linked, 's_nothing']) {
+      const r = await f.post(sendPath(f, id), f.member, {})
+      assert.equal(r.status, 403, id)
+      assert.equal(r.text.includes('R-0001'), false, id)
+    }
+    assert.equal((await f.post(`/api/rooms/b_nothing/cards/s_admin_draft/send`, f.member, {})).status, 403)
+    await f.sync.kick(f.room.id)
+    assert.equal(f.gembase.calls.length, calls, '依頼者の send で gembase に送られた')
+    assert.equal(f.room.getCard('s_admin_draft')!.sendHeld, true, '依頼者が止めを外した')
+    // 管理者は押せる
+    assert.equal((await f.post(sendPath(f, 's_admin_draft'), f.admin, {})).status, 200)
+    assert.equal((await f.post(sendPath(f, 's_nothing'), f.admin, {})).status, 404)
   })
 })

@@ -5,7 +5,8 @@ import type { RoomManager } from '../rooms'
 /** 版(スナップショット)の一覧・保存・復元・削除 */
 export function versionRoutes(auth: Auth, rooms: RoomManager): Router {
   const r = Router()
-  r.get('/api/rooms/:id/versions', auth.require('viewer'), async (req, res) => {
+  // 部屋の中身に触れる道は、依頼者には断る(論点 B2)。管理者だけ
+  r.get('/api/rooms/:id/versions', auth.require('admin'), async (req, res) => {
     const room = await rooms.get(String(req.params['id']))
     if (!room) {
       res.status(404).json({ error: 'not found' })
@@ -13,7 +14,7 @@ export function versionRoutes(auth: Auth, rooms: RoomManager): Router {
     }
     res.json(await room.listVersions())
   })
-  r.post('/api/rooms/:id/versions', auth.require('member'), express.json(), async (req, res) => {
+  r.post('/api/rooms/:id/versions', auth.require('admin'), express.json(), async (req, res) => {
     const room = await rooms.get(String(req.params['id']))
     if (!room) {
       res.status(404).json({ error: 'not found' })
@@ -23,7 +24,7 @@ export function versionRoutes(auth: Auth, rooms: RoomManager): Router {
     console.log(`[version] saved ${info.id} on ${req.params['id']} by ${req.user!.name}`)
     res.status(201).json(info)
   })
-  r.post('/api/rooms/:id/versions/:vid/restore', auth.require('member'), async (req, res) => {
+  r.post('/api/rooms/:id/versions/:vid/restore', auth.require('admin'), async (req, res) => {
     const room = await rooms.get(String(req.params['id']))
     if (!room) {
       res.status(404).json({ error: 'not found' })
