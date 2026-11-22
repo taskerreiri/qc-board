@@ -333,16 +333,19 @@ async function wsFixture() {
   return { server, port, publicUrl, connects, cookieFor }
 }
 
-test('WS upgrade: Host と Origin が合い、ログイン済みなら繋がる(admin・member とも書き込み可)', async () => {
+test('WS upgrade: Host と Origin が合い、ログイン済みの管理者なら繋がる。依頼者(member)は 403 で部屋に繋がらない(論点 B2)', async () => {
   const f = await wsFixture()
   try {
     const admin = await f.cookieFor('admin1', 'pw-admin')
     const member = await f.cookieFor('member1', 'pw-member')
     assert.deepEqual(await wsAttempt(f.port, { origin: f.publicUrl, cookie: admin }), { kind: 'open' })
-    assert.deepEqual(await wsAttempt(f.port, { origin: f.publicUrl, cookie: member, host: `localhost:${f.port}`, roomId: 'r2' }), { kind: 'open' })
+    assert.deepEqual(await wsAttempt(f.port, { origin: f.publicUrl, cookie: admin, host: `localhost:${f.port}`, roomId: 'r2' }), { kind: 'open' })
+    // 依頼者は、Host・Origin が合っていても 403(部屋の文書を受け取らない)
+    assert.deepEqual(await wsAttempt(f.port, { origin: f.publicUrl, cookie: member }), { kind: 'rejected', status: 403 })
+    assert.deepEqual(await wsAttempt(f.port, { origin: f.publicUrl, cookie: member, host: `localhost:${f.port}`, roomId: 'r2' }), { kind: 'rejected', status: 403 })
     assert.deepEqual(f.connects, [
       { roomId: 'r1', name: 'admin1', readonly: false },
-      { roomId: 'r2', name: 'member1', readonly: false }
+      { roomId: 'r2', name: 'admin1', readonly: false }
     ])
   } finally {
     await close(f.server)

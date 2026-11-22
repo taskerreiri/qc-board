@@ -1,7 +1,7 @@
 import type { Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { canWrite, type Auth } from './auth'
+import { canOpenRooms, canWrite, type Auth } from './auth'
 import { checkHost, checkOrigin } from './origin'
 import type { RoomManager } from './rooms'
 import { WS_SESSION_ENDED } from '../../shared/vocab'
@@ -48,6 +48,11 @@ export function attachWebSocket(server: Server, auth: Auth, rooms: RoomManager, 
     const user = auth.userFromRequest(req)
     if (!user) {
       socket.destroy()
+      return
+    }
+    // 依頼者は部屋の文書(Yjs)を受け取れない(論点 B2)。依頼はフォームの HTTP だけ
+    if (!canOpenRooms(user)) {
+      rejectUpgrade(socket, 403, 'Forbidden')
       return
     }
     wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {

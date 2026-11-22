@@ -514,6 +514,14 @@ function makeVerifier(opts: { issuer: string; jwksUri: string; clientId: string 
   )
 }
 
+/**
+ * 部屋(キャンバス)を開ける人。管理者(統括)だけ。依頼者(requester = member)は依頼フォームだけを使う(論点 B2)。
+ * カードは Yjs で部屋の全員に配られ、gembase の行の絞りを通らないので、入口(一覧・カード・履歴・版・雛形・WebSocket)で断る。
+ */
+export function canOpenRooms(user: SessionUser): boolean {
+  return user.role === 'admin'
+}
+
 export function canWrite(user: SessionUser): boolean {
   return ROLE_RANK[user.role] >= ROLE_RANK.member
 }

@@ -41,6 +41,8 @@ function setup(opts: { secureCookie?: boolean; timeoutMs?: number; endpoint?: st
   const cognito = createFakeCognito({ clock, ...(opts.endpoint ? { endpoint: opts.endpoint } : {}), ...(opts.jwksUri ? { jwksUri: opts.jwksUri } : {}) })
   cognito.users.set('alice', { password: PW, groups: ['inspection-admin'] })
   cognito.users.set('bob', { password: PW, groups: ['requester'] })
+  // 2 人目の管理者(WebSocket の試験で「ほかの人」に使う。依頼者の bob は部屋に繋げない: 論点 B2)
+  cognito.users.set('carol', { password: PW, groups: ['inspection-admin'] })
   const auth = Auth.init({
     secret: SECRET,
     cognito: {
@@ -1169,7 +1171,7 @@ test('WebSocket: ログアウトすると、そのセッションの接続だけ
   try {
     const a = await loginAs(s, 'alice')
     const a2 = await loginAs(s, 'alice')
-    const b = await loginAs(s, 'bob')
+    const b = await loginAs(s, 'carol')
     const s1 = await openSocket(f, a.cookie)
     const s2 = await openSocket(f, a.cookie, 'r2') // 同じセッションの 2 本目
     const s3 = await openSocket(f, a2.cookie)
@@ -1190,7 +1192,7 @@ test('WebSocket: セッションの期限が切れたら(掃除で)、取り直�
   const f = await wsSessionFixture(s.auth)
   try {
     const a = await loginAs(s, 'alice')
-    const b = await loginAs(s, 'bob')
+    const b = await loginAs(s, 'carol')
     const sa = await openSocket(f, a.cookie)
     const sb = await openSocket(f, b.cookie)
     // 取り直しを断られた(失効)
