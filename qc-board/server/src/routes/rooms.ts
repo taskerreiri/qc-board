@@ -148,9 +148,10 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     res.status(201).json({ id: card.id, ...done })
   })
 
-  // 「gembase へ送る」: ボードで作って止めていたカードを送る(member 以上。Origin の検査は originGuard が全部の書込に掛ける)。
+  // 「gembase へ送る」: ボードで作って止めていたカードを送る(管理者だけ。依頼者のフォームのカードは止まらないので、依頼者には要らない。
+  // 依頼者に開けると、管理者が止めたカードを送れ、カードの有無まで分かる: 論点 B2)。Origin の検査は originGuard が全部の書込に掛ける。
   // サーバーでも中身を確かめ直す。受付に紐付いたカード・古い番号・ボードから外したカード・止めていないカードには使えない
-  r.post('/api/rooms/:id/cards/:shapeId/send', auth.require('member'), async (req: Request, res: Response) => {
+  r.post('/api/rooms/:id/cards/:shapeId/send', auth.require('admin'), async (req: Request, res: Response) => {
     const roomId = String(req.params['id'])
     const shapeId = String(req.params['shapeId'])
     const room = await rooms.get(roomId)

@@ -52,12 +52,15 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
           setUser(u)
           // 依頼者の既定はログイン名(入れ替わっていれば触らない)
           setForm((f) => (f.requester === '' ? { ...f, requester: u.name } : f))
+          // ボードの名前は管理者にだけ出す。依頼者は部屋の一覧を読めず(論点 B2)、部屋の id も題に出さない
+          if (u.role === 'admin') {
+            listRooms()
+              .then((rooms) => setBoardName(rooms.find((r) => r.id === roomId)?.name ?? ''))
+              .catch(() => undefined)
+          }
         }
       })
       .catch(() => navigate('/'))
-    listRooms()
-      .then((rooms) => setBoardName(rooms.find((r) => r.id === roomId)?.name ?? roomId))
-      .catch(() => undefined)
   }, [roomId])
 
   const set = <K extends keyof FormValues>(k: K, v: FormValues[K]) => setForm((f) => ({ ...f, [k]: v }))
@@ -235,7 +238,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
       >
         <div className="who">
           <span>
-            <b>検査依頼</b> → {boardName}
+            <b>検査依頼</b>{boardName ? ` → ${boardName}` : ''}
           </span>
           <span className="muted">{user.name}</span>
         </div>
