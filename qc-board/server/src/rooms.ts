@@ -4,10 +4,11 @@ import * as awarenessProtocol from 'y-protocols/awareness'
 import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { WebSocket } from 'ws'
 import { appendFile } from 'node:fs/promises'
+import { atomicCopy, atomicWrite } from './atomic-write'
 import type { SessionUser } from './auth'
 import { rotateLog, rotatedName } from './maintenance'
 import {
@@ -34,6 +35,47 @@ export interface RoomMeta {
 
 const DEFAULT_ROOMS = ['ボード1']
 const PERSIST_DELAY_MS = 1000
+/** 読めた .yjs の控え(.yjs.bak)を作り直す間隔。.yjs が壊れていたら、ここまでの控えから開く */
+const BACKUP_INTERVAL_MS = 5 * 60_000
+
+/** 保存の読込で起きたこと(/api/health に出す)。写し = 壊れていたファイルの退避先(ファイル名だけ) */
+export interface RoomIssue {
+  id: string
+  at: string
+  reason: string
+  quarantine: string
+}
+
+/** 読込に失敗し、控えからも戻せなかった(部屋を開いてはいけない) */
+export class RoomLoadError extends Error {
+  constructor(
+    message: string,
+    readonly quarantine: string
+  ) {
+    super(message)
+  }
+}
+
+/** /api/health(認証不要)に出す理由。エラーの種類(と errno)だけで、メッセージ(端末のパスが入りうる)は出さない。詳細はログへ */
+const errKind = (e: unknown): string => {
+  if (!(e instanceof Error)) return 'Error'
+  const code = (e as NodeJS.ErrnoException).code
+  return code ? `${e.name} (${code})` : e.name
+}
+
+/**
+ * 保存データが読めて、欠けが無いことを、本物の Doc に入れる前に確かめる。切れた更新は例外になるか、依存先の無い断片(pending)になる。
+ * どちらも壊れとして扱う。本物の Doc は、一部だけ入ってしまうことがない
+ */
+function checkUpdate(bytes: Uint8Array): void {
+  const probe = new Y.Doc()
+  try {
+    Y.applyUpdate(probe, bytes)
+    if (probe.store.pendingStructs || probe.store.pendingDs) throw new Error('更新が途中で切れています')
+  } finally {
+    probe.destroy()
+  }
+}
 const ROOM_ID = /^[A-Za-z0-9_-]{1,40}$/
 
 // y-websocket 互換のメッセージ種別
@@ -186,12 +228,56 @@ export class Room {
     )
   }
 
-  async load(): Promise<void> {
-    if (!existsSync(this.file)) return
+  /**
+   * 保存データを読む。読めなければ壊れた物を .corrupt-<時刻> に写し(元のファイルは書き換えない)、直前の良い控え(.yjs.bak)から開く。
+   * 控えも無い・読めないときは RoomLoadError を投げる(空の部屋として開くと、最初の編集で空の状態が上書き保存されるため)。
+   * 返り値は、控えから戻したときだけその印
+   */
+  async load(): Promise<{ reason: string; quarantine: string } | null> {
+    if (!existsSync(this.file)) return null
+    let reason: string
     try {
-      Y.applyUpdate(this.doc, new Uint8Array(await readFile(this.file)), 'load')
+      const bytes = new Uint8Array(await readFile(this.file))
+      checkUpdate(bytes)
+      Y.applyUpdate(this.doc, bytes, 'load')
+      await this.refreshBackup()
+      return null
     } catch (err) {
+      reason = errKind(err)
       console.error(`[room] load failed ${this.id}`, err)
+    }
+    let quarantine = ''
+    try {
+      quarantine = `${this.id}.yjs.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
+      await copyFile(this.file, join(dirname(this.file), quarantine))
+    } catch (err) {
+      quarantine = ''
+      console.error(`[room] quarantine failed ${this.id}`, err)
+    }
+    const bak = `${this.file}.bak`
+    if (existsSync(bak)) {
+      try {
+        const bytes = new Uint8Array(await readFile(bak))
+        checkUpdate(bytes)
+        Y.applyUpdate(this.doc, bytes, 'load')
+        console.error(`[room] recovered ${this.id} from backup`)
+        return { reason, quarantine }
+      } catch (err) {
+        reason += ` / 控えも読めません: ${errKind(err)}`
+        console.error(`[room] backup unreadable ${this.id}`, err)
+      }
+    }
+    throw new RoomLoadError(reason, quarantine)
+  }
+
+  private lastBackupAt = 0
+  /** いま読めた(または書き終えた)`.yjs` を控えにする。控えの更新に失敗しても保存は続ける */
+  private async refreshBackup(): Promise<void> {
+    try {
+      await atomicCopy(this.file, `${this.file}.bak`)
+      this.lastBackupAt = Date.now()
+    } catch (err) {
+      console.error(`[room] backup failed ${this.id}`, err)
     }
   }
 
@@ -450,8 +536,8 @@ export class Room {
     await mkdir(this.snapDir, { recursive: true })
     const id = `v_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     const info: VersionInfo = { id, name: name || new Date().toLocaleString('ja-JP'), by, ts: Date.now(), shapes: this.shapes.size }
-    await writeFile(join(this.snapDir, `${id}.yjs`), Y.encodeStateAsUpdate(this.doc))
-    await writeFile(join(this.snapDir, `${id}.json`), JSON.stringify(info))
+    await atomicWrite(join(this.snapDir, `${id}.yjs`), Y.encodeStateAsUpdate(this.doc))
+    await atomicWrite(join(this.snapDir, `${id}.json`), JSON.stringify(info))
     return info
   }
   /** 版の内容で図形・ページ・コメントを置き換える(全接続者に同期される) */
@@ -594,13 +680,18 @@ export class Room {
       this.timer = null
     }
     try {
-      await writeFile(this.file, Y.encodeStateAsUpdate(this.doc))
+      await atomicWrite(this.file, Y.encodeStateAsUpdate(this.doc))
+      if (Date.now() - this.lastBackupAt >= BACKUP_INTERVAL_MS) await this.refreshBackup()
     } catch (err) {
       console.error(`[room] persist failed ${this.id}`, err)
     }
   }
 
   destroy(): void {
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
     this.awareness.destroy()
     this.doc.destroy()
   }
@@ -611,6 +702,9 @@ export class RoomManager {
   private readonly live = new Map<string, Room>()
   /** 読込中のルーム。同じ id を同時に 2 回開いて別々の Room ができるのを防ぐ */
   private readonly opening = new Map<string, Promise<Room | null>>()
+  /** 読み込めず、開かなかった部屋(再起動までそのまま。壊れた物の写しを増やさない)と、控えから戻した部屋 */
+  private readonly failed = new Map<string, RoomIssue>()
+  private readonly recovered = new Map<string, RoomIssue>()
   /** クライアントの更新・依頼フォームの投入で依頼カードが変わったときに呼ばれる(gembase への送信用)。shapeIds は依頼カードだけ */
   onClientUpdate: ((roomId: string, shapeIds: string[], user: SessionUser, room: Room) => void) | null = null
   /** 版の復元が終わったときに呼ばれる(復元で古くなった値を gembase から読み直す) */
@@ -640,7 +734,7 @@ export class RoomManager {
   async create(name: string): Promise<RoomMeta> {
     const id = `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     const meta: RoomMeta = { id, name, createdAt: new Date().toISOString() }
-    await writeFile(join(this.dir, `${id}.meta.json`), JSON.stringify(meta, null, 2))
+    await atomicWrite(join(this.dir, `${id}.meta.json`), JSON.stringify(meta, null, 2))
     return meta
   }
 
@@ -657,6 +751,7 @@ export class RoomManager {
   async get(id: string): Promise<Room | null> {
     const existing = this.live.get(id)
     if (existing) return existing
+    if (this.failed.has(id)) return null
     const pending = this.opening.get(id)
     if (pending) return pending
     const opened = this.open(id).finally(() => this.opening.delete(id))
@@ -670,7 +765,16 @@ export class RoomManager {
     room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
     room.onRestored = () => this.onRestored?.(id)
     room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)
-    await room.load()
+    try {
+      const recovered = await room.load()
+      if (recovered) this.recovered.set(id, { id, at: new Date().toISOString(), ...recovered })
+    } catch (err) {
+      // 空の部屋として開かない(最初の編集で、壊れた物が空の状態に置き換わってしまう)。ファイルはそのまま残す
+      room.destroy()
+      const quarantine = err instanceof RoomLoadError ? err.quarantine : ''
+      this.failed.set(id, { id, at: new Date().toISOString(), reason: err instanceof RoomLoadError ? err.message : errKind(err), quarantine })
+      return null
+    }
     this.live.set(id, room)
     try {
       this.onOpen?.(room)
@@ -770,6 +874,11 @@ export class RoomManager {
       if (room) n += room.autoArchive(days)
     }
     return n
+  }
+
+  /** 保存の読込の状態(/api/health 用)。ok = 読めずに開かなかった部屋が無い。recovered = 控えから戻した部屋 */
+  health(): { ok: boolean; failed: RoomIssue[]; recovered: RoomIssue[] } {
+    return { ok: this.failed.size === 0, failed: [...this.failed.values()], recovered: [...this.recovered.values()] }
   }
 
   /** 開いているルーム数(死活監視の表示用) */

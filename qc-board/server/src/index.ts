@@ -98,7 +98,9 @@ app.use(originGuard(publicUrl, PORT))
 app.use(securityHeaders(BEHIND_HTTPS_PROXY))
 // 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要、内容は最小限)
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: VERSION, rooms: rooms.openCount() })
+  // 読めずに開かなかった部屋(roomStore.failed)があれば ok:false。壊れた物は書き換えず、.corrupt-<時刻> に写してある
+  const store = rooms.health()
+  res.json({ ok: store.ok, version: VERSION, rooms: rooms.openCount(), roomStore: { failed: store.failed, recovered: store.recovered } })
 })
 app.use(authRoutes(auth))
 app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl }))
