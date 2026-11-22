@@ -11,6 +11,7 @@ import {
   pollCardNumber,
   recordHref,
   syncBadge,
+  syncBannerText,
   syncNote,
   type PollClock
 } from '../../client/src/cardView'
@@ -384,4 +385,32 @@ test('Landing: いつもログインの欄。文は「gembase と同じアカウ
   assert.ok(src.includes('gembase と同じアカウントでログインします'))
   assert.ok(!src.includes('オープンモード'))
   assert.ok(!src.includes('users.json'))
+})
+
+// ---- syncBannerText(読み戻しが止まっているときの知らせ。③-A10) ----------------------
+const healthy = { lastPullOkAt: null, pullFailing: false, pullFailKind: null, requestFailing: false, requestFailKind: null }
+const hhmm = (iso: string): string => {
+  const d = new Date(iso)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+test('syncBannerText: 読めている・health を読めていないときは null(知らせない)', () => {
+  assert.equal(syncBannerText(null), null)
+  assert.equal(syncBannerText(undefined), null)
+  assert.equal(syncBannerText({ ...healthy, lastPullOkAt: '2026-11-20T01:02:03.000Z' }), null)
+})
+
+test('syncBannerText: 受付を読み戻せないときは最後の成功の時刻(HH:MM)つき。まだ一度も読めていなければ「まだ読めていません」', () => {
+  const at = '2026-11-20T01:02:03.000Z'
+  const text = syncBannerText({ ...healthy, pullFailing: true, pullFailKind: 'token', lastPullOkAt: at })!
+  assert.ok(text.includes('gembase と読み戻せていません'))
+  assert.ok(text.includes(`最後の成功 ${hhmm(at)}`), text)
+  assert.ok(syncBannerText({ ...healthy, pullFailing: true, pullFailKind: 'unavailable' })!.includes('まだ読めていません'))
+})
+
+test('syncBannerText: 依頼の状態だけ読めないときは別の文。受付も読めないときは受付の文が先', () => {
+  const only = syncBannerText({ ...healthy, requestFailing: true, requestFailKind: 'token' })!
+  assert.ok(only.includes('依頼の状態を読めていません'))
+  const both = syncBannerText({ ...healthy, pullFailing: true, requestFailing: true })!
+  assert.ok(both.includes('gembase と読み戻せていません'))
 })

@@ -100,7 +100,9 @@ app.use(securityHeaders(BEHIND_HTTPS_PROXY))
 app.get('/api/health', (_req, res) => {
   // 読めずに開かなかった部屋(roomStore.failed)があれば ok:false。壊れた物は書き換えず、.corrupt-<時刻> に写してある
   const store = rooms.health()
-  res.json({ ok: store.ok, version: VERSION, rooms: rooms.openCount(), roomStore: { failed: store.failed, recovered: store.recovered } })
+  // gembase からの読み戻し(sync)が数分失敗し続けても ok:false。ok のほかに、最後に読めた時刻と失敗の種類・始まりを出す(トークン・URL は出さない)
+  const syncHealth = sync.health()
+  res.json({ ok: store.ok && syncHealth.ok, version: VERSION, rooms: rooms.openCount(), roomStore: { failed: store.failed, recovered: store.recovered }, sync: syncHealth })
 })
 app.use(authRoutes(auth))
 app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl }))

@@ -6,6 +6,35 @@ import type { RequestCardShape } from '../../shared/shapes'
 import { webHref } from '../../shared/links'
 import { INTAKE_ACTIONS, type IntakeAction, type IntakeState } from '../../shared/vocab'
 
+// ---- gembase との読み戻しが止まっているときの知らせ ---------------------------------------
+/** /api/health の sync の、画面が使う部分(サーバーの SyncHealth の一部) */
+export interface SyncHealthView {
+  lastPullOkAt: string | null
+  pullFailing: boolean
+  pullFailKind: string | null
+  requestFailing: boolean
+  requestFailKind: string | null
+}
+
+const clock = (iso: string): string => {
+  const d = new Date(iso)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+/**
+ * 読み戻しが止まっているときに、部屋の上に出す文。読めていれば null。
+ * 受付を読めないとき(ボード用トークンの失効・gembase の停止)は最後に読めた時刻つき。依頼の状態だけ読めないときは別の文
+ */
+export function syncBannerText(h: SyncHealthView | null | undefined): string | null {
+  if (!h) return null
+  if (h.pullFailing) {
+    const last = h.lastPullOkAt ? `最後の成功 ${clock(h.lastPullOkAt)}` : 'まだ読めていません'
+    return `gembase と読み戻せていません(${last})。カードの状態が古い可能性があります`
+  }
+  if (h.requestFailing) return '依頼の状態を読めていません。カードの状態が古い可能性があります'
+  return null
+}
+
 // ---- 同期の札 ------------------------------------------------------------------
 export type BadgeTone = 'info' | 'warn' | 'error'
 export interface SyncBadge {

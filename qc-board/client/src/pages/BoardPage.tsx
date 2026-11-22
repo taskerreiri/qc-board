@@ -4,8 +4,8 @@ import type { RequestCardShape } from '@shared/shapes'
 import { WS_SESSION_ENDED } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { navigate } from '../App'
-import { fetchBoardConfig, listRooms, loginPath, me, type Me } from '../api'
-import { cardParamRequested, parseCardParam } from '../cardView'
+import { fetchBoardConfig, fetchSyncHealth, listRooms, loginPath, me, type Me } from '../api'
+import { cardParamRequested, parseCardParam, syncBannerText } from '../cardView'
 import { Board, type BoardStatus } from '../canvas/Board'
 import { Sidebar } from '../panel/Sidebar'
 import { RequestSheet } from '../panel/RequestSheet'
@@ -78,6 +78,24 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
     fetchBoardConfig()
       .then((c) => setRecordUrl(c.recordUrl))
       .catch(() => setRecordUrl(null))
+  }, [user])
+
+  // gembase との読み戻しが止まっていたら、部屋の上に知らせる(1 分ごとに /api/health を読む)
+  const [syncNote, setSyncNote] = useState<string | null>(null)
+  useEffect(() => {
+    if (!user) return
+    let alive = true
+    const poll = () => {
+      void fetchSyncHealth().then((h) => {
+        if (alive) setSyncNote(syncBannerText(h))
+      })
+    }
+    poll()
+    const t = window.setInterval(poll, 60_000)
+    return () => {
+      alive = false
+      window.clearInterval(t)
+    }
   }, [user])
 
   // ログインの期限が切れるとサーバーが接続を WS_SESSION_ENDED で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す
@@ -153,6 +171,11 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
           onPeers={setPeers}
           onEditor={setEditor}
         />
+        {syncNote && (
+          <div className="sync-banner" role="status" data-testid="sync-banner">
+            {syncNote}
+          </div>
+        )}
         {editor && <DeepLink editor={editor} />}
       </main>
       {drawerOpen && (

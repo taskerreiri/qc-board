@@ -45,6 +45,7 @@ export interface Pulled {
 const requestsFor = (got: Pulled, gembaseId: string): GembaseRecord[] | null => (got.requests === null ? null : (got.requests.get(gembaseId) ?? []))
 
 export function logPullFailure(ctx: SyncContext, e: unknown): void {
+  ctx.noteIntakeRead(e)
   if (e instanceof GembaseError) {
     if (e.status === 401 || e.status === 403) {
       ctx.logOnce('pull-token', `[sync] ボード用トークンで受付を読めません(HTTP ${e.status})。.env の QC_GEMBASE_INTAKE_TOKEN を確かめてください`)
@@ -65,6 +66,7 @@ export async function fetchIntakes(ctx: SyncContext, gembaseIds: string[]): Prom
   }
   ctx.clearLog('pull-token')
   ctx.clearLog('pull-failed')
+  ctx.noteIntakeRead()
   return out
 }
 
@@ -81,8 +83,10 @@ async function fetchRequests(ctx: SyncContext, gembaseIds: string[]): Promise<Ma
       out.set(id, list)
     }
     ctx.clearLog('request-failed')
+    ctx.noteRequestRead()
     return out
   } catch (e) {
+    ctx.noteRequestRead(e)
     const status = e instanceof GembaseError ? ` HTTP ${e.status}` : ''
     ctx.logOnce('request-failed', `[sync] 依頼の状態を読めません(${e instanceof GembaseError ? e.kind : errName(e)}${status})。.env の QC_GEMBASE_REQUEST_TOKEN を確かめてください`)
     return null

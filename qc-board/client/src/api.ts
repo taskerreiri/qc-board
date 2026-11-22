@@ -1,3 +1,5 @@
+import type { SyncHealthView } from './cardView'
+
 export interface RoomMeta {
   id: string
   name: string
@@ -134,6 +136,18 @@ export async function setIntakeState(roomId: string, shapeId: string, to: '確�
 /** 「gembase へ送る」: ボードで作って止めていたカードを送る(member 以上)。足りない欄は 400 の errors で返る */
 export async function sendCard(roomId: string, shapeId: string): Promise<CardState> {
   return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/cards/${encodeURIComponent(shapeId)}/send`, { method: 'POST' }))
+}
+
+/** 死活監視(/api/health)の、読み戻しの状態。読めなければ null(知らせを出さない) */
+export async function fetchSyncHealth(): Promise<SyncHealthView | null> {
+  try {
+    const r = await fetch('/api/health')
+    if (!r.ok) return null
+    const body = (await r.json()) as { sync?: SyncHealthView }
+    return body.sync ?? null
+  } catch {
+    return null
+  }
 }
 
 /** 画面に渡す設定(秘密は入っていない)。recordUrl は gembase の画面の URL の型({id} を受付の $id に置き換える) */
