@@ -66,6 +66,35 @@ const waitFor = async (fn, ms = 20000, what = '') => {
     await sleep(150)
   }
 }
+
+/**
+ * 「起きないこと」を確かめる。ok() が window ms の間ずっと成り立つ(途中で一度でも崩れたら false)。
+ * 固定の待ちのあとに 1 回だけ数えると、途中で起きて戻った物を見落とす。window は、見張る相手の固定の待ち(送信の 2 秒のまとめ)より長く取る
+ */
+const holds = async (ok, ms) => {
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    if (!(await ok())) return false
+    await sleep(100)
+  }
+  return ok()
+}
+
+/**
+ * 「起きないこと」を確かめる。gembase からの読み戻し(GET)が n 回届く間(= 巡回が回ってサーバーが動いた間)、ok() が成り立ち続ける。
+ * 固定の待ちではなく、サーバーの動きを条件にする。途中で崩れたら false、n 回届かなければ落ちる
+ */
+const holdsAcrossPulls = async (g, ok, n = 4) => {
+  const gets = () => g.calls.filter((x) => x.method === 'GET').length
+  const base = gets()
+  const t0 = Date.now()
+  while (gets() < base + n) {
+    if (!(await ok())) return false
+    if (Date.now() - t0 > 20000) throw new Error(`timeout: 読み戻しが ${n} 回届かない`)
+    await sleep(100)
+  }
+  return ok()
+}
 // Konva の当たり判定用キャンバスは次の描画フレームで更新されるので、evaluate で図形を変えた直後のマウス操作の前に待つ
 const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
 const checks = []
@@ -271,8 +300,8 @@ try {
   await a.selectOption(field('inspMethod'), '外観') // 最後の必須項目
   // ボードで作ったカードは、そろっても送らずに止まる(「gembase へ送る」を押すまで)
   ok('そろってもボードで作ったカードは 下書き のまま止まり、「gembase へ送る」の案内が出る', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.syncState === '下書き' && k.sendHeld === true && /gembase へ送る/.test(k.syncError) }, c1)))
-  await a.waitForTimeout(2600)
-  ok('押すまでは gembase に受付ができない(送信の POST も出ない)', g.intakes().length === 0 && !g.calls.some((x) => x.method === 'POST'))
+  // 受付に紐付いたカードがまだ無く、読み戻しも動かないので、サーバーの動きでは測れない。送信のまとめ待ち(2 秒)を越えて、途中も見張る
+  ok('押すまでは gembase に受付ができない(送信の POST も出ない)', await holds(() => g.intakes().length === 0 && !g.calls.some((x) => x.method === 'POST'), 2600))
   await b.evaluate((id) => window.__qcEditor.select(id), c1)
   ok('B(管理者)の画面にも「gembase へ送る」が出る(選んだとき)', await waitFor(async () => (await b.locator('[data-testid="send-gembase"]').count()) === 1))
   await b.evaluate(() => window.__qcEditor.selectNone())
@@ -311,8 +340,8 @@ try {
   ok('机の URL が机の形でなければ(http(s) でも)リンクにせず、その旨を出す', await waitFor(async () => (await a.locator('[data-testid="desk-url-invalid"]').count()) === 1 && (await a.locator('[data-testid="open-desk"]').count()) === 0))
   await a.fill(field('deskUrl'), deskGood)
   ok('机の形の URL なら「机で開く」のリンクになる(href はそのまま、新しい頁は開かない)', await waitFor(async () => (await a.locator('[data-testid="open-desk"]').getAttribute('href')) === deskGood && (await a.locator('[data-testid="open-desk"]').getAttribute('target')) === null && (await a.locator('[data-testid="desk-url-invalid"]').count()) === 0))
-  await a.waitForTimeout(2600) // 送る前の 2 秒まとめを越えて、ボードだけの欄は gembase に送られないことを見る
-  ok('机の URL(ボードだけの欄)を直しても、カードは 更新待ち にならず、gembase の受付の版も進まない', (await a.evaluate((id) => window.__qcEditor.getShape(id).syncState, c1)) === '' && intakeOf(in1.id).revision === '1')
+  // 送る前の 2 秒まとめと巡回が過ぎる間、ボードだけの欄は gembase に送られず、更新待ち にもならないことを見張る
+  ok('机の URL(ボードだけの欄)を直しても、カードは 更新待ち にならず、gembase の受付の版も進まない', await holdsAcrossPulls(g, async () => (await a.evaluate((id) => window.__qcEditor.getShape(id).syncState, c1)) === '' && intakeOf(in1.id).revision === '1'))
 
   // 直した欄が gembase の受付に届く(2 秒まとめて、本人のトークンで)
   await a.waitForTimeout(400) // 取り消し単位(300ms)を分けるため
@@ -427,9 +456,13 @@ try {
     await a.click('[data-testid="lock"]')
     ok('ロックが相手に同期', await waitFor(() => b.evaluate(() => window.__qcEditor.getShape('s_rectC').locked === true)))
     await a.evaluate(() => { const ed = window.__qcEditor; ed.updateShape('s_rectC', { x: 999 }); ed.deleteShapes(['s_rectC']) })
-    await a.waitForTimeout(300)
+    // 目印の図形が B に届けば、その前に出した移動・削除の更新も(出ていれば)B に届いている
+    await a.evaluate(() => window.__qcEditor.createShape({ id: 's_barrierC', type: 'rect', x: 1400, y: 1400, w: 20, h: 20 }))
+    await waitFor(() => b.evaluate(() => !!window.__qcEditor.getShape('s_barrierC')), 20000, '目印の図形が B に届く')
     const lockedC = await a.evaluate(() => window.__qcEditor.getShape('s_rectC'))
-    ok('ロック中は移動も削除もされない', lockedC && lockedC.x === 400)
+    const lockedCB = await b.evaluate(() => window.__qcEditor.getShape('s_rectC'))
+    await a.evaluate(() => window.__qcEditor.deleteShapes(['s_barrierC']))
+    ok('ロック中は移動も削除もされない', lockedC && lockedC.x === 400 && lockedCB && lockedCB.x === 400)
     await a.evaluate(() => window.__qcEditor.select('s_rectC'))
     await a.keyboard.press('Control+l')
     ok('Ctrl+L でロック解除', await waitFor(() => a.evaluate(() => window.__qcEditor.getShape('s_rectC').locked === false)))
@@ -945,7 +978,8 @@ try {
   {
     await signIn(rq, 'requester2')
     await rq.waitForSelector('.who')
-    await rq.waitForTimeout(800) // 部屋の一覧を(誤って)読みに行くなら、ここまでに読む
+    await rq.waitForSelector('.landing__lead') // 依頼者の入り口が描かれ、通信が静まるまで待つ。部屋の一覧を(誤って)読みに行くなら、ここまでに読む
+    await rq.waitForLoadState('networkidle')
     ok('依頼者がログインすると、部屋の一覧も「依頼を出す」も、ボードを作る欄も出ない', (await rq.locator('.rooms li').count()) === 0 && (await rq.locator('[data-testid^="form-link-"]').count()) === 0 && (await rq.locator('input[placeholder="新しいボード名"]').count()) === 0)
     ok('依頼者の画面には「統括から受け取った依頼フォームのリンクから出します」と出る', /依頼フォームのリンク/.test(await rq.textContent('.landing__lead')))
     ok('依頼者の画面は部屋の一覧(/api/rooms)を読みに行かない', roomListReads.length === 0)
@@ -1112,7 +1146,8 @@ try {
     // 画面: 依頼者が /b/<ボード> を開いても、ボードにならない(オンライン表示も図形も来ない)
     const bp = await rqCtx.newPage()
     await bp.goto(`${BASE}/b/${roomId}`)
-    await bp.waitForTimeout(3000)
+    await bp.getByText('依頼フォームから出してください').waitFor() // 依頼者向けの案内が出て、通信が静まるまで待つ。接続を始めるなら、ここまでに始まる
+    await bp.waitForLoadState('networkidle')
     ok('依頼者が /b/<ボード> を開いても、オンラインにならず、ボードの図形も来ない', (await bp.locator('.dot--online').count()) === 0 && (await bp.evaluate(() => window.__qcEditor?.getShapes?.().length ?? 0)) === 0)
     await bp.close()
 
@@ -1359,8 +1394,7 @@ try {
     const intakesBefore = g.intakes().length
     const dupId = await a.evaluate((id) => window.__qcEditor.duplicate([id])[0], c1)
     ok('複製したカードは番号・受付・仕分けの印を持たず、下書き で止まる', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return !!k && k.no === '' && k.gembaseId === '' && k.sortedAt === '' && k.sendHeld === true && k.syncState === '下書き' }, dupId)))
-    await a.waitForTimeout(2600)
-    ok('複製しただけでは gembase に受付は増えない', g.intakes().length === intakesBefore)
+    ok('複製しただけでは gembase に受付は増えない', await holdsAcrossPulls(g, () => g.intakes().length === intakesBefore))
     await a.evaluate((id) => window.__qcEditor.deleteShapes([id]), dupId) // 依頼カードは消さずにボードから外す
     ok('複製したカードを外しても、受付は増えない', await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id)?.archived === true, dupId)) && g.intakes().length === intakesBefore)
 
