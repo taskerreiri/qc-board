@@ -632,7 +632,8 @@ export class Room {
     )
     return read.filter((v): v is VersionInfo => v !== null).sort((a, b) => b.ts - a.ts)
   }
-  async saveVersion(name: string, by: string): Promise<VersionInfo> {
+  /** 版を保存する。keepId の版は、上限を超えたときの掃除で消さない(いま復元しようとしている版) */
+  async saveVersion(name: string, by: string, keepId?: string): Promise<VersionInfo> {
     await mkdir(this.snapDir, { recursive: true })
     const id = `v_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     const info: VersionInfo = { id, name: name || new Date().toLocaleString('ja-JP'), by, ts: Date.now(), shapes: this.shapes.size }
@@ -640,7 +641,10 @@ export class Room {
     await atomicWrite(join(this.snapDir, `${id}.json`), JSON.stringify(info))
     // 上限を超えた古い版は消す(保存のたびに全状態を 2 ファイル書くので、放っておくと増え続ける)
     try {
-      for (const old of (await this.listVersions()).slice(MAX_VERSIONS)) await this.deleteVersion(old.id)
+      const all = await this.listVersions()
+      const kept = all.find((v) => v.id === keepId)
+      const others = all.filter((v) => v !== kept)
+      for (const old of others.slice(MAX_VERSIONS - (kept ? 1 : 0))) await this.deleteVersion(old.id)
     } catch (err) {
       console.error(`[room] 古い版の削除に失敗 ${this.id}`, err)
     }

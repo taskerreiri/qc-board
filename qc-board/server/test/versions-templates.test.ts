@@ -66,3 +66,20 @@ test(`版: ${MAX_VERSIONS} 世代を超えたら、古い物から消す(復元�
     assert.equal((await readdir(snapDirOf(dir, room))).length, MAX_VERSIONS * 2)
   })
 })
+
+test('版: 上限いっぱいのときの「復元前の自動保存」は、いま復元しようとしている版を消さない(一番古い版も復元できる)', async () => {
+  await withRoom(async (room) => {
+    const ids: string[] = []
+    for (let i = 0; i < MAX_VERSIONS; i++) {
+      ids.push((await room.saveVersion(`版${i}`, 'x')).id)
+      await new Promise((r) => setTimeout(r, 2))
+    }
+    const oldest = ids[0]!
+    await room.saveVersion('復元前の自動保存', 'x', oldest)
+    assert.equal(await room.restoreVersion(oldest, 'x'), true, '復元しようとした版が消えた')
+    const list = await room.listVersions()
+    assert.equal(list.length, MAX_VERSIONS)
+    assert.ok(list.some((v) => v.id === oldest))
+    assert.equal(list.some((v) => v.id === ids[1]), false, '代わりに 2 番目に古い版が消える')
+  })
+})
