@@ -2,11 +2,11 @@ import type { JSX } from 'react'
 import type { RequestCardShape } from '@shared/shapes'
 import { DISPLAY_STATES } from '@shared/vocab'
 import { DAY } from './sheetColumns'
-import { summaryStats } from './summaryStats'
+import { leadTimeNote, summaryStats } from './summaryStats'
 
 /** 集計ビュー: 状態別(7 表示)・部門別の件数、リードタイム、納期、担当別の持ち件数 */
 export function Summary({ cards, today }: { cards: RequestCardShape[]; today: string }): JSX.Element {
-  const { open, overdue, soon, urgent, leadDays, avgLead, byStatus } = summaryStats(cards, today)
+  const { open, overdue, soon, urgent, leadDays, avgLead, unknownLead, byStatus } = summaryStats(cards, today)
   const byDept = groupCount(cards, (c) => c.dept || '(部門未設定)')
   const byAssignee = groupCount(open, (c) => c.assignee || '(未割当)')
 
@@ -16,7 +16,7 @@ export function Summary({ cards, today }: { cards: RequestCardShape[]; today: st
         <Tile label="対応中" value={open.length} sub={`全 ${cards.length} 件中`} />
         <Tile label="納期超過" value={overdue.length} tone={overdue.length ? 'bad' : 'ok'} sub={soon.length ? `2 日以内 ${soon.length} 件` : ''} />
         <Tile label="至急(対応中)" value={urgent.length} tone={urgent.length ? 'warn' : 'ok'} />
-        <Tile label="平均リードタイム" value={avgLead === null ? '-' : `${avgLead.toFixed(1)} 日`} sub={`完了 ${leadDays.length} 件から`} />
+        <Tile label="平均リードタイム" value={avgLead === null ? '-' : `${avgLead.toFixed(1)} 日`} sub={leadTimeNote(leadDays.length, unknownLead)} />
       </div>
       <div className="summary__tables">
         <div className="breakdown" data-testid="by-status">

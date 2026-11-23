@@ -236,3 +236,24 @@ test('pastePatches: 仕分け済みの受付のカードには、両方向の欄
   ])
   assert.equal(r.skipped, 2)
 })
+
+test('summaryStats: 完了なのに完了の時刻(closedAt)が無いカードの数を unknownLead で返す(平均には入れない)(③-A62 follow-up)', () => {
+  const at = (d: number): number => new Date(2026, 0, d, 12).getTime()
+  const s = summaryStats(
+    [
+      card('s1', { status: '完了', requestedAt: '2026-01-01', closedAt: at(5) }),
+      card('s2', { status: '完了', requestedAt: '2026-01-01', closedAt: 0 }),
+      card('s3', { status: '完了', requestedAt: '', closedAt: 0 }),
+      card('s4', { status: '実施中', closedAt: 0 })
+    ],
+    '2026-02-01'
+  )
+  assert.equal(s.unknownLead, 2)
+  assert.deepEqual(s.leadDays, [4])
+})
+
+test('leadTimeNote: 測れなかった完了があれば「ほか M 件は時刻不明」を添える(③-A62 follow-up)', async () => {
+  const { leadTimeNote } = await import('../../client/src/panel/summaryStats')
+  assert.equal(leadTimeNote(3, 0), '完了 3 件から')
+  assert.equal(leadTimeNote(3, 2), '完了 3 件から · ほか 2 件は時刻不明')
+})
