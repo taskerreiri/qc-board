@@ -144,7 +144,7 @@ Content-Security-Policy:
   default-src 'self'; base-uri 'self'; object-src 'none';
   script-src 'self'; worker-src 'self' blob:; style-src 'self';
   img-src 'self' data: blob:; font-src 'self';
-  connect-src 'self' ws: wss:; form-action 'self';
+  connect-src 'self'; form-action 'self';
   frame-ancestors 'self'
 X-Content-Type-Options: nosniff
 Referrer-Policy: same-origin
@@ -155,6 +155,7 @@ Strict-Transport-Security: max-age=31536000   ← HTTPS 配信時のみ
 
 - **`unsafe-inline` も `unsafe-eval` も使っていない。** ビルド済みクライアントにインラインの `<script>` / `<style>` が無いことを前提にできるため。
 - この制約を守るために、PNG 書き出しの `fetch(dataURL)` を廃止し、その場で復号する実装へ変更した(`client/src/canvas/exportPng.ts`)。**CSP を緩めるのではなく、緩めなくて済むようにコードを直した。**
+- `connect-src` は `'self'` だけ。同期の WebSocket は同じ出所の `ws:`/`wss:` で、CSP3 では `'self'` に含まれる(Chromium で繋がることは E2E で確かめている)。`ws:` `wss:` を単独で許すと、差し込まれたスクリプトが任意のサーバーへデータを持ち出せる。
 - `frame-ancestors` は既定で自分自身のみ。別のサイトの iframe に載せる場合だけ `QC_FRAME_ANCESTORS` でそのオリジンを明示する。
 - HSTS は HTTPS 配信時のみ(前段を置いて `QC_BEHIND_HTTPS_PROXY=1` にしたとき)。平文 HTTP で付けると到達不能になるため。
 - `X-Powered-By` は無効化(`app.disable`)。

@@ -191,6 +191,10 @@ try {
     const ctx = await browser.newContext({ viewport, hasTouch })
     const page = await ctx.newPage()
     page.on('pageerror', (e) => console.log(`[${username}] pageerror`, e.message))
+    // CSP で止められた接続・読み込みは、ブラウザが「Content Security Policy」を含む文をコンソールに出す(connect-src が WebSocket を止めていないことの証拠)
+    page.on('console', (m) => {
+      if (/Content Security Policy/i.test(m.text())) cspViolations.push(m.text())
+    })
     livePages.push(page)
     await signIn(page, username)
     await page.waitForSelector('.rooms button')
@@ -230,6 +234,7 @@ try {
     ok(`グループから役割が決まる(requester=member で管理者ではない / inspection-admin・gembase-admin=admin): ${roles}`, roles.join() === 'member,admin,admin,admin' && roles[0] !== 'admin')
   }
 
+  const cspViolations = []
   const a = await open('admin1')
   const b = await open('admin2')
   const roomId = (await (await api('/api/rooms', { cookie: await cookieOf(a) })).json())[0].id
@@ -241,6 +246,7 @@ try {
     window.__qcEditor.createShape({ type: 'request-card', x: 100, y: 100, partNo: 'Z9-M0001', lot: 'L1', qty: '3' })
   })
   ok('A→B カード同期', await waitFor(() => b.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.partNo === 'Z9-M0001'))))
+  ok("CSP の connect-src は 'self' だけ(ws: wss: を単独で許さない)でも、Chromium で WebSocket が繋がり同期する(CSP 違反の表示も無い)", /connect-src 'self'(;|$)/.test((await api('/')).headers.get('content-security-policy') ?? '') && cspViolations.length === 0)
   const c1 = await a.evaluate(() => window.__qcEditor.getShapes().find((s) => s.type === 'request-card').id)
   ok('項目が足りないカードは 下書き になり、番号は付かず gembase にも送られない', await waitFor(() => b.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.syncState === '下書き' && k.no === '' && /工事名/.test(k.syncError) }, c1)) && g.intakes().length === 0)
 
