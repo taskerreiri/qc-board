@@ -533,6 +533,17 @@ test('adminBannerLines: gembase の読み戻しは猶予(sync.ok:false)を過ぎ
   assert.deepEqual(adminBannerLines({ ...calm, sync: { ...sync, ok: true } }), [])
 })
 
+test('adminBannerLines: 定期バックアップが長く成功していなければ 1 文(直近が失敗ならその種類)。degraded でなければ出さない(③-A56)', () => {
+  const okAt = '2026-11-20T03:00:00.000Z'
+  const failed = { at: '2026-11-23T03:00:00.000Z', ok: false, errorName: 'ENOSPC' }
+  const lines = adminBannerLines({ ...calm, degraded: true, backup: { degraded: true, lastBackup: failed, lastOkAt: okAt } })
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0]!.includes('バックアップ') && lines[0]!.includes('最後の成功') && lines[0]!.includes('ENOSPC'), lines[0])
+  const never = adminBannerLines({ ...calm, degraded: true, backup: { degraded: true, lastBackup: null, lastOkAt: null } })
+  assert.ok(never[0]!.includes('まだ成功していません'), never[0])
+  assert.deepEqual(adminBannerLines({ ...calm, backup: { degraded: false, lastBackup: failed, lastOkAt: okAt } }), [])
+})
+
 test('docs/deploy.md: 壊れたボードが再起動まで閉じたままであることと、戻し方(控え・写し・バックアップ)を書いてある', () => {
   const doc = readFileSync(fileURLToPath(new URL('../../docs/deploy.md', import.meta.url)), 'utf8')
   assert.ok(doc.includes('壊れたボード'))

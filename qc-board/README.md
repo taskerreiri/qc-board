@@ -89,7 +89,7 @@ server/src/
 - アーカイブ: 完了・取消のカードを一覧の「アーカイブ」でボードから外す。一覧(チェックで表示)には残る
 - 変更履歴: 誰がいつ何を変えたかをサーバーが `data/rooms/<id>.log.jsonl` に追記(5MB で 5 世代ローテーション)。カード編集画面の「変更履歴」と `GET /api/rooms/:id/history` で参照
 - 状態の丸め: gembase の受付と依頼の状態から 7 つの表示に丸める。規則は `server/src/gembase/mapping.ts` の `displayState` 1 箇所
-- バックアップ: `QC_BACKUP_DIR`(この PC のローカルのフォルダ)を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持、既定 14)。`data/secret` は入れず、`data/client-key` は入れる。手動は `npm run backup`(保存先は 引数 > `QC_BACKUP_DIR` > `backups`)、管理者 API `POST /api/admin/backup`
+- バックアップ: `QC_BACKUP_DIR`(この PC のローカルのフォルダ)を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持、既定 14、1 以上の整数)。コピーは `<日時>.partial` へ行い、全部できたときだけ `<日時>` に改名する(途中で失敗した半端な世代は残らず、世代数にも数えない)。失敗・成功が 24 時間(間隔が長ければ 間隔 + 1 時間)無いことは、管理者の `/api/health/detail` の `backup`(最後の試行・最後の成功)と管理者の画面の知らせに出て、認証なしの `/api/health` は `degraded` になる。`data/secret` は入れず、`data/client-key` は入れる。手動は `npm run backup`(保存先は 引数 > `QC_BACKUP_DIR` > `backups`)、管理者 API `POST /api/admin/backup`
 - 自動アーカイブ: `QC_AUTO_ARCHIVE_DAYS=N` で、完了・取消になってから(読み戻しがそれを見た時刻 `closedAt` から)N 日経ったカードを毎時アーカイブ。既定は 0(しない)。手動は `POST /api/admin/archive {days}`
 - PDF 図面: ドロップ・貼り付け・依頼フォーム添付で PDF をページごとに画像化して取り込む(ブラウザ側で変換、最大 10 ページ)
 - タブレット: 900px 以下でサイドバーを折りたたみ(☰)、2 本指でピンチズーム
@@ -131,7 +131,7 @@ npm run backup       # data/ を <QC_BACKUP_DIR か backups>/<日時>/ にコピ
 | `QC_GEMBASE_RETRY_SEC` / `QC_GEMBASE_PULL_SEC` | 30 / 60 | gembase への送り直しの間隔 / 状態を読み戻す間隔(秒) |
 | `QC_COGNITO_ENDPOINT` / `QC_COGNITO_JWKS_URI` | | **試験専用**(Cognito を作り物に差し替える)。本番の `.env` に書かない |
 | `QC_DATA_DIR` | data | ボード・画像・履歴の保存先 |
-| `QC_BACKUP_DIR` / `QC_BACKUP_KEEP` / `QC_BACKUP_INTERVAL_HOURS` | 無効 / 14 / 24 | 定期バックアップ |
+| `QC_BACKUP_DIR` / `QC_BACKUP_KEEP` / `QC_BACKUP_INTERVAL_HOURS` | 無効 / 14 / 24 | 定期バックアップ。KEEP は 1 以上の整数、INTERVAL・`QC_AUTO_ARCHIVE_DAYS` は 0 以上の数(数として読めなければ起動を止める) |
 | `QC_AUTO_ARCHIVE_DAYS` | 0(無効) | 完了・取消カードの自動アーカイブまでの日数 |
 | `QC_BEHIND_HTTPS_PROXY` | | HTTPS の前段を置くときだけ `1`(Cookie に Secure、`X-Forwarded-*` を信用) |
 | `QC_FRAME_ANCESTORS` | 自分自身のみ | 別のサイトの iframe に載せるときだけ、そのオリジン |

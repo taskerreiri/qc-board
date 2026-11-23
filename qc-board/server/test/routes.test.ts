@@ -852,6 +852,17 @@ test('外した道: kintone 送信・通知は 404(ログイン済みでも)。�
   })
 })
 
+test('自動アーカイブの days は数だけ受ける。空の文字列・false・文字・負の数は 400 で、完了済みをアーカイブしない(③-A127)', async () => {
+  await withFixture(async (f) => {
+    for (const bad of ['', false, 'abc', -1, '7', [], {}]) {
+      const r = await f.post('/api/admin/archive', f.admin, { days: bad })
+      assert.equal(r.status, 400, JSON.stringify(bad))
+    }
+    assert.equal((await f.post('/api/admin/archive', f.admin, { days: 0 })).status, 200)
+    assert.equal((await f.post('/api/admin/archive', f.admin, {})).status, 200)
+  })
+})
+
 // ---- 「gembase へ送る」(ボードで作ったカード) -----------------------------------------
 const sendPath = (f: Fixture, shapeId: string): string => `${cardPath(f, shapeId)}/send`
 const VALID_CARD = { project: '試験工事', requester: '試験者', dueDate: '2026-12-01', partNo: 'Z9-M0001', inspMethod: '外観' }

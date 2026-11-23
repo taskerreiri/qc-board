@@ -344,3 +344,79 @@ test('起動: 作業フォルダの絶対パスに「.」で始まるフォル�
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
+
+test('起動: 数の環境変数(QC_BACKUP_KEEP・QC_BACKUP_INTERVAL_HOURS・QC_AUTO_ARCHIVE_DAYS)が数として読めなければ終了コード 2(③-A127)', () => {
+  const dir = workDir()
+  try {
+    const config = writeConfig(dir, GOOD_JSON)
+    const base = { PORT: '5999', QC_DATA_DIR: join(dir, 'data'), QC_GEMBASE_CONFIG: config, QC_GEMBASE_INTAKE_TOKEN: 'a', QC_GEMBASE_REQUEST_TOKEN: 'b' }
+    for (const [name, bad] of [
+      ['QC_BACKUP_KEEP', '0'],
+      ['QC_BACKUP_KEEP', '-3'],
+      ['QC_BACKUP_KEEP', 'many'],
+      ['QC_BACKUP_INTERVAL_HOURS', 'daily'],
+      ['QC_AUTO_ARCHIVE_DAYS', 'x14']
+    ] as const) {
+      const r = runToExit(cleanEnv({ ...base, [name]: bad }))
+      assert.equal(r.status, 2, `${name}=${bad}: ${r.stderr}`)
+      assert.ok(r.stderr.includes(name), r.stderr)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('起動: バックアップ先に書けないと、失敗が管理者の /api/health/detail に出る(認証なしの /api/health は件数・degraded だけ)(③-A56)', async () => {
+  const dir = workDir()
+  const fake = await fakeCognitoOverHttp()
+  const port = await freePort()
+  const config = writeConfig(dir, GOOD_JSON)
+  mkdirSync(join(dir, 'data'), { recursive: true })
+  // バックアップ先を「ファイルの下」にして、フォルダを作れないようにする
+  writeFileSync(join(dir, 'a-file'), 'x')
+  const logs: string[] = []
+  const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], {
+    cwd: ROOT,
+    env: cleanEnv({
+      PORT: String(port),
+      QC_DATA_DIR: join(dir, 'data'),
+      QC_BACKUP_DIR: join(dir, 'a-file', 'bk'),
+      QC_GEMBASE_CONFIG: config,
+      QC_GEMBASE_INTAKE_TOKEN: 'a',
+      QC_GEMBASE_REQUEST_TOKEN: 'b',
+      QC_COGNITO_ENDPOINT: `${fake.base}/`,
+      QC_COGNITO_JWKS_URI: `${fake.base}/jwks.json`
+    }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  child.stdout!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+  child.stderr!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+  try {
+    await waitFor(child, logs, 'auth=cognito')
+    const publicUrl = `http://127.0.0.1:${port}`
+    const login = await call(port, { method: 'POST', path: '/api/auth/login', body: { username: 'alice', password: PW }, headers: { origin: publicUrl } })
+    const cookie = String(login.headers['set-cookie']?.[0]).split(';')[0]!
+    // 起動の 5 秒後に 1 回目のバックアップが走って失敗する
+    await waitFor(child, logs, '[backup] failed')
+    const detail = (await call(port, { path: '/api/health/detail', headers: { cookie } })).json() as { backup: { enabled: boolean; degraded: boolean; lastBackup: { ok: boolean; errorName: string } | null; lastOkAt: string | null } }
+    assert.equal(detail.backup.enabled, true)
+    assert.equal(detail.backup.lastBackup?.ok, false)
+    assert.match(detail.backup.lastBackup?.errorName ?? '', /^[A-Z_]+$|Error$/)
+    assert.equal(detail.backup.lastOkAt, null)
+    assert.equal(detail.backup.degraded, false, '失敗してすぐは degraded にしない(24 時間成功が無いとき)')
+    const pub = await call(port, { path: '/api/health' })
+    assert.ok(!pub.text.includes('backup') && !pub.text.includes('a-file'), pub.text)
+    // 失敗の文(絶対パス入り)はログに出ない
+    const failedLine = logs.join('').split(/\r?\n/).find((l) => l.includes('[backup] failed')) ?? ''
+    assert.ok(failedLine !== '' && !failedLine.includes('a-file') && !failedLine.includes('bk'), failedLine)
+    // 手動のバックアップの失敗の応答も、固定の文
+    const manual = await call(port, { method: 'POST', path: '/api/admin/backup', body: {}, headers: { cookie, origin: publicUrl } })
+    assert.equal(manual.status, 500)
+    assert.ok(!manual.text.includes('a-file'), manual.text)
+  } finally {
+    child.kill()
+    await new Promise((r) => setTimeout(r, 200))
+    await close(fake.server)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})

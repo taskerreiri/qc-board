@@ -80,11 +80,17 @@ export interface AdminHealthView {
     persistFailing: boolean
   }
   sync: SyncHealthView
+  /** 定期バックアップ(古いサーバーの応答には無い) */
+  backup?: {
+    degraded: boolean
+    lastBackup: { at: string; ok: boolean; errorName: string | null } | null
+    lastOkAt: string | null
+  }
 }
 
 /**
  * 管理者の画面の上に出す知らせ(1 件 1 文)。壊れて開けない部屋(再起動まで閉じたまま)・読めないだけの部屋・保存の失敗・
- * gembase の読み戻し(猶予を過ぎたとき)。何も無ければ空
+ * gembase の読み戻し(猶予を過ぎたとき)・定期バックアップが長く成功していないこと。何も無ければ空
  */
 export function adminBannerLines(h: AdminHealthView | null | undefined): string[] {
   if (!h) return []
@@ -101,6 +107,12 @@ export function adminBannerLines(h: AdminHealthView | null | undefined): string[
   }
   const sync = syncBannerText(h.sync)
   if (sync) lines.push(sync)
+  if (h.backup?.degraded) {
+    const ok = h.backup.lastOkAt ? `最後の成功 ${new Date(h.backup.lastOkAt).getMonth() + 1}/${new Date(h.backup.lastOkAt).getDate()} ${clock(h.backup.lastOkAt)}` : 'まだ成功していません'
+    const last = h.backup.lastBackup
+    const why = last && !last.ok ? `。直近の試行は失敗(${last.errorName ?? '原因不明'})` : ''
+    lines.push(`定期バックアップが長く成功していません(${ok}${why})。バックアップ先の空き・書込の権限を確かめてください`)
+  }
   return lines
 }
 

@@ -22,8 +22,9 @@ export function adminRoutes(auth: Auth, rooms: RoomManager, runBackup: () => Pro
     }
   })
   r.post('/api/admin/archive', auth.require('admin'), express.json(), badBody, async (req: Request, res: Response) => {
-    const days = Number(req.body?.days ?? AUTO_ARCHIVE_DAYS)
-    if (!(days >= 0)) {
+    // 数でない値(空の文字列・false など)を Number() に通すと 0 になり、完了済みを全部すぐアーカイブしてしまう
+    const days: unknown = req.body?.days ?? AUTO_ARCHIVE_DAYS
+    if (typeof days !== 'number' || !Number.isFinite(days) || days < 0) {
       res.status(400).json({ error: 'days が不正です' })
       return
     }

@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import type { Auth } from './auth'
+import type { BackupHealth } from './backup-status'
 import type { SyncHealth } from './gembase/sync-context'
 import type { RoomManager } from './rooms'
 
@@ -19,27 +20,33 @@ export interface PublicHealth {
 export interface DetailHealth extends PublicHealth {
   roomStore: ReturnType<RoomManager['health']>
   sync: SyncHealth
+  /** 定期バックアップの最後の試行と最後の成功(管理者だけ。公開の応答には degraded に畳んで入る) */
+  backup: BackupHealth
 }
 
 export interface HealthSource {
   rooms: Pick<RoomManager, 'health' | 'openCount'>
   sync: { health(): SyncHealth }
+  /** 定期バックアップの状態。無ければ(試験など)バックアップは無効とみなす */
+  backup?: { health(): BackupHealth }
   version: string
 }
 
 export function detailHealth(src: HealthSource): DetailHealth {
   const store = src.rooms.health()
   const sync = src.sync.health()
+  const backup = src.backup?.health() ?? { enabled: false, lastBackup: null, lastOkAt: null, degraded: false }
   return {
     ok: true,
     version: src.version,
-    degraded: store.failed.length > 0 || store.persistFailing || !sync.ok,
+    degraded: store.failed.length > 0 || store.persistFailing || !sync.ok || backup.degraded,
     rooms: src.rooms.openCount(),
     roomFailures: store.failed.length,
     roomRecovered: store.recovered.length,
     persistFailures: store.persistFailures,
     roomStore: store,
-    sync
+    sync,
+    backup
   }
 }
 

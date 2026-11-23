@@ -4,8 +4,9 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, resolveHost, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, checkNumericEnv, resolveHost, resolvePublicUrl } from './config'
 import { sweepTemp } from './atomic-write'
+import { BackupStatus, errorName } from './backup-status'
 import { createGembaseClient } from './gembase/client'
 import { loadClientKey } from './gembase/client-key'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
@@ -32,6 +33,8 @@ function refuseToStart(why: string): never {
   process.exit(2)
 }
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) refuseToStart('環境変数 PORT が 1〜65535 の整数ではありません')
+const numericProblem = checkNumericEnv(process.env)
+if (numericProblem) refuseToStart(numericProblem)
 let gembase: GembaseConfig
 let publicUrl: string
 let host: string
@@ -74,15 +77,25 @@ const sync = createBoardSync({
 })
 
 // ---- 定期保守: バックアップ・自動アーカイブ ----------------------------------
+// 最後の試行・最後の成功を覚える(定期も手動も)。成功が長く無ければ /api/health が degraded になり、詳細は管理者の /api/health/detail に出る
+const backupStatus = new BackupStatus({ enabled: Boolean(BACKUP_DIR) && BACKUP_INTERVAL_H > 0, intervalHours: BACKUP_INTERVAL_H })
 async function runBackup(): Promise<string | null> {
   if (!BACKUP_DIR) return null
-  const dest = await backup(DATA_DIR, BACKUP_DIR, BACKUP_KEEP)
-  console.log(`[backup] ${dest}`)
-  return dest
+  try {
+    const dest = await backup(DATA_DIR, BACKUP_DIR, BACKUP_KEEP)
+    backupStatus.recordSuccess()
+    console.log(`[backup] ${dest}`)
+    return dest
+  } catch (err) {
+    backupStatus.recordFailure(err)
+    throw err
+  }
 }
+// 失敗の文(絶対パス入り)はログにも出さず、種類の名前だけ(状態は health に出る)
+const onBackupFailed = (err: unknown): void => console.error('[backup] failed', errorName(err))
 if (BACKUP_DIR && BACKUP_INTERVAL_H > 0) {
-  setInterval(() => runBackup().catch((err) => console.error('[backup] failed', err)), BACKUP_INTERVAL_H * 3600_000).unref()
-  setTimeout(() => runBackup().catch((err) => console.error('[backup] failed', err)), 5000).unref()
+  setInterval(() => runBackup().catch(onBackupFailed), BACKUP_INTERVAL_H * 3600_000).unref()
+  setTimeout(() => runBackup().catch(onBackupFailed), 5000).unref()
 }
 if (AUTO_ARCHIVE_DAYS > 0) {
   const tick = () =>
@@ -105,7 +118,7 @@ app.use(originGuard(publicUrl, PORT))
 app.use(securityHeaders(BEHIND_HTTPS_PROXY))
 // 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要で、ok は「プロセスが生きている」。
 // 壊れた部屋・gembase の不調は degraded と件数で知らせ、ok は落とさない。詳細は管理者だけの /api/health/detail)
-app.use(healthRoutes(auth, { rooms, sync, version: VERSION }))
+app.use(healthRoutes(auth, { rooms, sync, backup: backupStatus, version: VERSION }))
 app.use(authRoutes(auth))
 app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl }))
 app.use(intakeStateRoutes(auth, rooms, { gembase: gembaseClient, sync }))
