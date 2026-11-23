@@ -46,7 +46,14 @@ export async function sweepOrphanUploads(dirs: SweepDirs, minAgeMs: number, now:
   }
   const candidates: string[] = []
   for (const name of names) {
-    const st = await stat(join(dirs.uploadDir, name))
+    let st
+    try {
+      st = await stat(join(dirs.uploadDir, name))
+    } catch (err) {
+      // readdir のあとに rename で消えた(書込中の一時ファイルが置き換わった)物は飛ばす。1 つで 1 時間ごとの掃除全体を止めない
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw err
+    }
     if (st.isFile() && now - st.mtimeMs >= minAgeMs) candidates.push(name)
   }
   if (candidates.length === 0) return 0

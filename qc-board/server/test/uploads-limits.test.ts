@@ -254,3 +254,34 @@ test('HourlyQuota: 窓(1 時間)から出た分は数え直され、人ごとに
   // 容量: 宣言の合計が上限を超える物は確保しない
   assert.equal(new HourlyQuota(10, 1000, 3600_000, () => 0).reserve('c', 1001).ok, false)
 })
+
+test('孤児の掃除: readdir のあとに rename で消えた一時ファイル(stat が ENOENT)は飛ばし、残りは掃除する(③-A167 follow-up)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qc-sweep-'))
+  const roomsDir = join(dir, 'rooms')
+  const uploadDir = join(dir, 'uploads')
+  await mkdir(roomsDir, { recursive: true })
+  await mkdir(uploadDir, { recursive: true })
+  const old = new Date(Date.now() - 3 * 24 * 3600_000)
+  for (const n of ['u_gone.tmp-1-1', 'u_orphan']) {
+    await writeFile(join(uploadDir, n), 'x')
+    await utimes(join(uploadDir, n), old, old)
+  }
+  const realStat = fsp.stat
+  const m = mock.method(fsp, 'stat', async (p: string, ...rest: unknown[]) => {
+    if (String(p).endsWith('u_gone.tmp-1-1')) {
+      await rm(p, { force: true }) // readdir のあと stat の前に rename で消えた
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    }
+    return (realStat as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
+  })
+  syncBuiltinESMExports()
+  try {
+    const removed = await sweepOrphanUploads({ uploadDir, ownerDir: join(dir, 'owners'), roomsDir, templatesFile: join(dir, 't.json') }, 24 * 3600_000)
+    assert.equal(removed, 1)
+    assert.equal(existsSync(join(uploadDir, 'u_orphan')), false)
+  } finally {
+    m.mock.restore()
+    syncBuiltinESMExports()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
