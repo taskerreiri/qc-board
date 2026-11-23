@@ -290,6 +290,10 @@ button { font: inherit; }
 .grid tbody tr[data-priority='至急'] td:first-child { box-shadow: inset 3px 0 0 var(--qc-red); }
 .grid td[data-due='overdue'] input { color: var(--qc-red); font-weight: 600; background: var(--qc-red-soft); }
 .grid td[data-due='soon'] input { color: var(--qc-accent-strong); background: var(--qc-yellow-soft); }
+.grid td[data-due='overdue'] .grid__ro { color: var(--qc-red); font-weight: 600; background: var(--qc-red-soft); }
+.grid td[data-due='soon'] .grid__ro { color: var(--qc-accent-strong); background: var(--qc-yellow-soft); }
+.grid tbody tr[data-due='overdue'] td:first-child { box-shadow: inset 6px 0 0 var(--qc-red); }
+.grid tbody tr[data-due='soon'] td:first-child { box-shadow: inset 4px 0 0 #d9a21b; }
 
 /* ---- 集計ビュー ---- */
 .summary { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }

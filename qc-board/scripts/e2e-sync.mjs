@@ -1307,6 +1307,18 @@ try {
       return row ? [...row.querySelectorAll('input[data-col], select[data-col]')].map((i) => i.dataset.col) : null
     }, no)
     ok('一覧でも仕分け済みのカードの工事名・品番は入力欄でなく、件名は入力欄', await waitFor(async () => { const cols = await sheetInputsOf(no1); return !!cols && !cols.includes('project') && !cols.includes('partNo') && cols.includes('title') }))
+    // 納期超過の赤は、読むだけのセル(仕分け済み)にも付き、行頭に帯が出る(③-A63)
+    g.changeIntake(in1.id, { desired_at: `${isoDay(-3)}T00:00:00+09:00` })
+    const dueCell = (no) => a.evaluate((n) => {
+      const row = [...document.querySelectorAll('[data-testid="sheet-row"]')].find((r) => r.querySelector('td[data-col="no"]')?.textContent?.trim() === n)
+      const td = row?.querySelector('td[data-col="dueDate"]')
+      const ro = td?.querySelector('.grid__ro')
+      const first = row?.querySelector('td:first-child')
+      return td ? { due: td.dataset.due, ro: !!ro, color: ro ? getComputedStyle(ro).color : '', band: first ? getComputedStyle(first).boxShadow : '' } : null
+    }, no)
+    const overdueCell = await waitFor(async () => { const v = await dueCell(no1); return v?.due === 'overdue' && v.ro ? v : null }, 20000, '仕分け済みカードの納期超過のセル')
+    ok(`仕分け済み(読むだけ)の納期セルも納期超過で赤い(${overdueCell.color})`, overdueCell.color === 'rgb(181, 70, 43)')
+    ok('納期超過の行は行頭に赤い帯が付く', /rgb\(181, 70, 43\)/.test(overdueCell.band) && /6px/.test(overdueCell.band))
     const putsBefore = g.calls.filter((x) => x.method === 'PUT' && x.id === in1.id).length
     const lotBefore = await cardField(a, c1, 'lot')
     await a.evaluate((id) => window.__qcEditor.updateShape(id, { lot: 'L-SORTED' }), c1) // 画面を通らない直し(古い画面など)
