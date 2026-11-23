@@ -1243,6 +1243,7 @@ try {
     await a.evaluate((id) => window.__qcEditor.select(id), c3)
     await a.click('.board', { position: { x: 5, y: 5 } })
     await a.evaluate((id) => window.__qcEditor.select(id), c3)
+    a.once('dialog', (d) => void d.accept()) // 依頼カードを外すときの確認(③-A60)
     await a.keyboard.press('Delete')
     ok('Delete キーでカードは消えず、ボードから外れる(archived)。状態は保留のまま', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return !!k && k.archived === true && k.status === '保留' && k.intakeState === '確定' }, c3)))
     ok('ボードから外したことは B にも届く', await waitFor(() => b.evaluate((id) => window.__qcEditor.getShape(id)?.archived === true, c3)))
@@ -1381,6 +1382,53 @@ trailer << /Root 1 0 R >>
   await a.waitForTimeout(500)
   await a.screenshot({ path: join(shotDir, 'e2e-a.png') })
   await b.screenshot({ path: join(shotDir, 'e2e-b.png') })
+
+  // ---- 依頼カードは確認なしにボードから外れない(③-A60) ------------------------------------
+  {
+    const id = await a.evaluate(() => {
+      const ed = window.__qcEditor
+      const s = ed.createShape({ type: 'request-card', x: 3000, y: 3000, partNo: 'Z9-KEEP' })
+      return s.id
+    })
+    const centre = async () => {
+      await a.evaluate((i) => { const ed = window.__qcEditor; ed.zoomTo(i); ed.selectNone(); ed.setTool('select') }, id)
+      await settle(a)
+      return a.evaluate((i) => { const ed = window.__qcEditor; const s = ed.getShape(i); return ed.pageToScreen({ x: s.x + s.w / 2, y: s.y + s.h / 2 }) }, id)
+    }
+    const archived = () => a.evaluate((i) => !!window.__qcEditor.getShape(i)?.archived, id)
+    let at = await centre()
+    // 消しゴムでなぞっても、依頼カードは対象にならない
+    await a.evaluate(() => window.__qcEditor.setTool('eraser'))
+    await a.mouse.move(at.x - 40, at.y)
+    await a.mouse.down()
+    await a.mouse.move(at.x + 40, at.y, { steps: 8 })
+    await a.mouse.up()
+    await settle(a)
+    ok('消しゴムでなぞっても依頼カードはボードに残る', !(await archived()) && (await a.evaluate((i) => !!window.__qcEditor.getShape(i), id)))
+    // Delete は枚数つきの確認を出す。取り消すと外れない・承知すると外れる
+    at = await centre()
+    await a.evaluate((i) => { document.activeElement?.blur?.(); window.__qcEditor.select(i) }, id)
+    let msg = ''
+    a.once('dialog', (d) => { msg = d.message(); void d.dismiss() })
+    await a.keyboard.press('Delete')
+    ok(`Delete は枚数つきの確認を出す: ${msg.slice(0, 24)}…`, /^1 枚の依頼カードをボードから外します/.test(msg))
+    ok('確認を取り消すとカードは外れない', !(await archived()))
+    a.once('dialog', (d) => void d.accept())
+    await a.keyboard.press('Delete')
+    ok('確認を承知するとカードがボードから外れる(archived)', await waitFor(archived))
+    await a.evaluate((i) => window.__qcEditor.updateShapes([{ id: i, patch: { archived: false } }]), id)
+    ok('外したカードを戻せる(後片付け)', !(await archived()))
+    // 切り取りは依頼カードでは無効(右クリックのメニューも押せない・Ctrl+X でも外れない)
+    await centre()
+    await a.evaluate((i) => window.__qcEditor.select(i), id)
+    const n = await a.evaluate((i) => window.__qcEditor.cut([i]), id)
+    ok('切り取りは依頼カードでは何もしない(0 件・外れない)', n === 0 && !(await archived()))
+    await a.mouse.click(at.x, at.y, { button: 'right' })
+    await a.waitForSelector('[data-testid="context-menu"]')
+    ok('右クリックの「切り取り」は依頼カードで押せない', await a.locator('[data-testid="context-menu"] button:has-text("切り取り")').isDisabled())
+    await a.keyboard.press('Escape')
+    await a.evaluate((i) => { window.__qcEditor.selectNone(); window.__qcEditor.deleteShapes([i]) }, id)
+  }
 
   // 永続化
   const files = await waitFor(() => {

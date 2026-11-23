@@ -533,7 +533,9 @@ export class BoardEditor {
     }
     return shapes.length
   }
+  /** 切り取り。依頼カードは受付と結びついていて、貼り付けると未送信の別カードが増えるので、カードを含む選択では何もしない(③-A60) */
   async cut(ids: string[] = this.snapshot.selection): Promise<number> {
+    if (this.snapshot.readonly || ids.some((id) => this.snapshot.byId.get(id)?.type === 'request-card')) return 0
     const n = await this.copy(ids)
     if (n) this.deleteShapes(ids.filter((id) => !this.snapshot.byId.get(id)?.locked))
     return n

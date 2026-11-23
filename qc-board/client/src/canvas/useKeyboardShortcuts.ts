@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { BoardEditor } from './editor'
 import { KEY_TOOLS } from './tools'
+import { confirmRemoveCards } from './confirmRemove'
 
 const isTyping = (t: EventTarget | null): boolean =>
   t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
@@ -90,7 +91,7 @@ export function useKeyboardShortcuts(editor: BoardEditor, onFind: () => void): b
         return
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (!s.readonly && s.selection.length) editor.deleteShapes(s.selection)
+        if (!s.readonly && s.selection.length && confirmRemoveCards(s.selection, s.byId)) editor.deleteShapes(s.selection)
         return
       }
       if (e.key === 'Escape') {

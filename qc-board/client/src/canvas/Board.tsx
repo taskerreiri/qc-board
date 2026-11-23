@@ -445,7 +445,9 @@ function Canvas({ editor, demo, readonly: baseReadonly, onStatus, onPeers }: Boa
     if (!pos) return
     const node = stage.getIntersection(pos)
     const id = shapeIdOf(node)
-    if (id && id !== 'draft' && !editor.getShape(id)?.locked) editor.deleteShapes([id])
+    // 依頼カードは消しゴムの対象にしない(なぞっただけで受付の「ボードで見る」が消える: ③-A60)
+    const target = id && id !== 'draft' ? editor.getShape(id) : undefined
+    if (target && !target.locked && target.type !== 'request-card') editor.deleteShapes([target.id])
   }
 
   // ---- ホイール: パン / Ctrl+ホイール: ズーム ---------------------------------

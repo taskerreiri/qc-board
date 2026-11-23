@@ -328,3 +328,17 @@ export const OFFLINE_NOTE = 'サーバーとの接続が切れました。再接
 export function sessionCheckDue(closeCode: number | undefined, consecutiveCloses: number): boolean {
   return closeCode !== WS_SESSION_ENDED && consecutiveCloses >= 2
 }
+
+// ---- 依頼カードをボードから外す前の確認(③-A60) ---------------------------------------------
+/** 削除で実際にボードから外れる依頼カードの枚数(ロック中は外れない) */
+export function requestCardsToRemove(ids: string[], byId: ReadonlyMap<string, { type: string; locked?: boolean }>): number {
+  return ids.filter((id) => {
+    const s = byId.get(id)
+    return s?.type === 'request-card' && !s.locked
+  }).length
+}
+
+/** 確認の文。外してもカードの履歴と gembase の受付は残るが、受付に結んだ「ボードで見る」の行き先は消える */
+export function removeCardsMessage(count: number): string {
+  return `${count} 枚の依頼カードをボードから外します。gembase の受付は残りますが、朝の画面の「ボードで見る」からは開けなくなります。よろしいですか?`
+}
