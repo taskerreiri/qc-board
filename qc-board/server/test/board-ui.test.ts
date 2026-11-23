@@ -252,3 +252,49 @@ test('CSS(③-A146): 入り口 .landing は中でスクロールでき、中央�
   assert.match(css, /^\.landing > \* \{ margin: auto;/m)
   assert.doesNotMatch(css.match(/^\.landing \{[^}]*\}/m)![0], /place-items/)
 })
+
+test('useToday(③-A147): 次の 0 時に日付を知らせ、そのあとも毎日知らせる。止めたら知らせない', async () => {
+  const { msUntilNextDay, watchToday } = await import('../../client/src/useToday')
+  assert.equal(msUntilNextDay(new Date(2026, 10, 23, 23, 59, 30)), 31_000)
+  assert.equal(msUntilNextDay(new Date(2026, 10, 24, 0, 0, 0)), 86_400_000 + 1000)
+  // 偽の時計: 進めた分だけ now が進み、期限が来たタイマーを順に走らせる
+  let t = new Date(2026, 10, 23, 23, 59, 30).getTime()
+  const timers: Array<{ at: number; fn: () => void; alive: boolean }> = []
+  const clock = {
+    now: () => new Date(t),
+    setTimeout: (fn: () => void, ms: number) => {
+      const h = { at: t + ms, fn, alive: true }
+      timers.push(h)
+      return h
+    },
+    clearTimeout: (h: unknown) => void ((h as { alive: boolean }).alive = false)
+  }
+  const advance = (ms: number) => {
+    const end = t + ms
+    for (;;) {
+      const next = timers.filter((x) => x.alive && x.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (!next) break
+      next.alive = false
+      t = next.at
+      next.fn()
+    }
+    t = end
+  }
+  const seen: string[] = []
+  const stop = watchToday((d) => seen.push(d), clock)
+  advance(29_000)
+  assert.deepEqual(seen, [], '0 時の前は知らせない')
+  advance(2_000)
+  assert.deepEqual(seen, ['2026-11-24'], '0 時をまたぐと新しい日付')
+  advance(86_400_000)
+  assert.deepEqual(seen, ['2026-11-24', '2026-11-25'], '翌日も')
+  stop()
+  advance(3 * 86_400_000)
+  assert.equal(seen.length, 2, '止めたあとは知らせない')
+})
+
+test('RequestSheet(③-A147): today は useToday() から取る(描画のたびの todayString() ではない)', async () => {
+  const src = await readClient('panel/RequestSheet.tsx')
+  assert.match(src, /const today = useToday\(\)/)
+  assert.doesNotMatch(src, /const today = todayString\(\)/)
+})

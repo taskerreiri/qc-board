@@ -4,6 +4,7 @@ import { CLOSED_STATUSES, PRIORITIES, sortedLocked, todayString, toCsv, toReques
 import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { OFFLINE_PANEL_HINT, needsAction, syncBadge, type BadgeTone } from '../cardView'
+import { useToday } from '../useToday'
 import { addCardAtCenter, focusShape, updateCard, useCards, useSingleSelection } from './useCards'
 
 import { COLUMNS, COLS_KEY, WIDTHS_KEY, dueState, loadJson, saveJson, type Column, type SortKey } from './sheetColumns'
@@ -44,7 +45,7 @@ export function RequestSheet({
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const tableRef = useRef<HTMLTableElement>(null)
   const [range, setRange] = useState<CellRange | null>(null)
-  const today = todayString()
+  const today = useToday() // 日付をまたいで開いたままでも、0 時に納期超過の判定が変わる(③-A147)
 
   const depts = useMemo(() => [...new Set(cards.map((c) => c.dept).filter(Boolean))].sort(), [cards])
 
