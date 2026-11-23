@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite, sweepTemp, transient } from '../src/atomic-write'
+import { atomicCopy, atomicWrite, sweepTemp, transient } from '../src/atomic-write'
 import { RoomManager, type Room } from '../src/rooms'
 import * as Y from 'yjs'
 import { defaultsFor } from '../../shared/shapes'
@@ -516,5 +516,35 @@ test('persist は部屋ごとに 1 つずつ: 保存が走っている間に来�
     const latest = Y.encodeStateAsUpdate(room.doc)
     assert.deepEqual(new Uint8Array(await readFile(file)), latest, '最後に残るのは最新の状態')
     await rooms.closeAll()
+  })
+})
+
+test('atomicWrite・atomicCopy: 一時ファイルを fsync してから rename する(電源断で 0 バイトの rename が残らない)(③-A166)', async () => {
+  await withDir(async (dir) => {
+    const probe = await fsp.open(join(dir, 'probe'), 'w')
+    const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> }
+    await probe.close()
+    const events: string[] = []
+    const realSync = proto.sync
+    const realRename = fsp.rename
+    const ms = mock.method(proto, 'sync', async function (this: unknown) {
+      events.push('sync')
+      return realSync.call(this)
+    })
+    const undo = patchFs('rename', (async (a: string, b: string) => {
+      events.push('rename')
+      return realRename(a, b)
+    }) as never)
+    try {
+      await atomicWrite(join(dir, 'x.json'), 'DATA')
+      await writeFile(join(dir, 'src.bin'), 'COPY')
+      await atomicCopy(join(dir, 'src.bin'), join(dir, 'y.bin'))
+    } finally {
+      undo()
+      ms.mock.restore()
+    }
+    assert.deepEqual(events, ['sync', 'rename', 'sync', 'rename'])
+    assert.equal(await readFile(join(dir, 'x.json'), 'utf8'), 'DATA')
+    assert.equal(await readFile(join(dir, 'y.bin'), 'utf8'), 'COPY')
   })
 })
