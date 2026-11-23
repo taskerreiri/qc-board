@@ -544,7 +544,8 @@ test('版の復元(サーバー起点)で戻った依頼カードは、消えて
     const c = new Client(room, user('試験者', 'sid-1'))
     await linkedCard(h, c, 's1')
     const v = await room.saveVersion('保存', 'tester')
-    c.doc.transact(() => c.shapes.delete('s1')) // 保存のあとでカードを消した
+    // 保存のあとでカードが消えた(クライアントの削除はサーバーが archived で戻す(③-A135)ので、サーバー起点で消す)
+    room.doc.transact(() => room.shapes.delete('s1'), { server: true, user: 'tester' })
     assert.equal(room.getCard('s1'), null)
 
     assert.equal(await room.restoreVersion(v.id, 'tester'), true)
@@ -609,18 +610,18 @@ test('RoomManager.get: 読み込み中の同じ部屋を同時に開いても Ro
   })
 })
 
-test('受付に紐付いていたカードを消して取り消しで戻した(同じ id で現れた)ときだけ、止めずに送り、同じ clientKey で同じ受付に紐付け直す。紐付いていなかったカードは止まる', async () => {
+test('受付に紐付いていたカードを消して(サーバーが archived で戻す)取り消しで同じ id のまま戻しても、受付は 1 件のまま紐付いている。紐付いていなかったカードは止まる', async () => {
   await withHarness(async (h) => {
     const room = await h.newRoom()
     const c = new Client(room, user('試験者', 'sid-1'))
     await linkedCard(h, c, 's1')
     const before = cardJson(room, 's1')
-    c.doc.transact(() => c.shapes.delete('s1')) // 図形ごと消した(作成の取り消しなど)
+    c.doc.transact(() => c.shapes.delete('s1')) // 図形ごと消した(作成の取り消しなど): サーバーが archived で戻す(③-A135)
+    assert.equal(room.getCard('s1')!.archived, true)
     c.addCard('s1', before) // やり直しで同じ id のまま戻る
     assert.equal(room.getCard('s1')!.sendHeld, false)
     await h.settle(room)
-    assert.equal(h.gembase.calls.length, 2)
-    assert.equal(h.gembase.calls[1]!.clientKey, h.gembase.calls[0]!.clientKey)
+    assert.equal(h.gembase.calls.length, 1, '受付を作り直していない')
     assert.equal(room.getCard('s1')!.gembaseId, '1')
     assert.equal(room.getCard('s1')!.no, 'R-0001')
     assert.equal(h.gembase.stored.size, 1)
@@ -632,7 +633,7 @@ test('受付に紐付いていたカードを消して取り消しで戻した(�
     c.addCard('s2', held)
     await h.settle(room)
     assert.equal(room.getCard('s2')!.sendHeld, true)
-    assert.equal(h.gembase.calls.length, 2)
+    assert.equal(h.gembase.calls.length, 1)
   })
 })
 

@@ -153,6 +153,11 @@ export class Room {
    */
   private readonly relinkable = new Set<string>()
   /**
+   * 受付に紐付いた依頼カード(gembaseId あり)の、最後に見た中身(shapeId → JSON)。図形ごと消されたあとの Y.Map は toJSON が空になるので、
+   * 消された物を archived で戻す(③-A135)ときと、履歴の削除の行に中身を残すときの元にする
+   */
+  private readonly linkedJson = new Map<string, Record<string, unknown>>()
+  /**
    * クライアント起点の更新で依頼カードが変わった(現れた)ときに呼ばれる。サーバー起点・load では呼ばない。
    * 守る欄の戻し・新しいカードの初期化が終わったあとの、落ち着いた状態で呼ばれる。shapeIds は依頼カードだけ
    */
@@ -197,7 +202,9 @@ export class Room {
             } else if (change.action === 'delete') {
               const old = change.oldValue as Y.Map<unknown> | undefined
               const json = (old && typeof old.toJSON === 'function' ? old.toJSON() : {}) as Record<string, unknown>
-              entries.push({ ts, user, shapeId, shapeType: json['type'] as Shape['type'], action: 'delete', fields: {}, no: json['no'] as string | undefined })
+              // 消された Y.Map は toJSON が空。受付に紐付いたカードは、最後に見た中身を残す(監査のため)
+              const kept = this.linkedJson.get(shapeId)
+              entries.push({ ts, user, shapeId, shapeType: (kept?.['type'] ?? json['type']) as Shape['type'], action: 'delete', fields: kept ?? {}, no: (kept?.['no'] ?? json['no']) as string | undefined })
             }
           })
         } else if (ev.target instanceof Y.Map && ev.target.parent === this.shapes) {
@@ -412,6 +419,11 @@ export class Room {
       }
     }
     if (ids.size === 0) return
+    for (const id of ids) {
+      const m = this.shapes.get(id)
+      if (isRequestCard(m) && m.get('gembaseId')) this.linkedJson.set(id, m.toJSON() as Record<string, unknown>)
+      else if (m) this.linkedJson.delete(id)
+    }
     if (isConn(txn.origin)) {
       this.guardClientChanges(ids, txn.origin)
       return
@@ -434,7 +446,10 @@ export class Room {
       if (isRequestCard(m)) {
         this.shadow.set(id, { values: readProtected(m), sid: this.shadow.get(id)?.sid ?? '' })
         this.relinkable.delete(id)
-      } else this.shadow.delete(id)
+      } else {
+        this.shadow.delete(id)
+        this.linkedJson.delete(id)
+      }
     }
   }
 
@@ -446,10 +461,20 @@ export class Room {
    */
   private guardClientChanges(ids: Iterable<string>, conn: Conn): void {
     const fixes: Array<[Y.Map<unknown>, Array<[string, unknown]>]> = []
+    /** 図形ごと消された、受付に紐付いた依頼カード(archived で戻す) */
+    const restores: Array<[string, Record<string, unknown>, ProtectedValues]> = []
     for (const id of ids) {
       const m = this.shapes.get(id)
       if (!isRequestCard(m)) {
-        if (this.shadow.get(id)?.values.gembaseId) this.relinkable.add(id)
+        const known = this.shadow.get(id)
+        const kept = this.linkedJson.get(id)
+        // 依頼カードは物理削除させない(履歴・一覧に残す。受付は gembase に残り、読み戻しでカードが戻ることも無い)。消された物は archived で戻す。
+        // 影の索引は残す(戻したあとも、守る欄の最後のサーバー値と、現れた順を保つ)
+        if (!m && known?.values.gembaseId && kept) {
+          restores.push([id, kept, known.values])
+          continue
+        }
+        if (known?.values.gembaseId) this.relinkable.add(id)
         this.shadow.delete(id)
         continue
       }
@@ -463,11 +488,22 @@ export class Room {
       else this.shadow.set(id, { values: { ...want }, sid: conn.user.sid })
       if (diff.length > 0) fixes.push([m, diff])
     }
-    if (fixes.length === 0) return
-    // 観測の最中の transact は、いまの更新のまとまりが終わったあとに続けて走る(その更新を受けた他の接続者には、そのあとで戻しが届く)
-    this.doc.transact(() => {
-      for (const [m, diff] of fixes) for (const [k, v] of diff) m.set(k, v)
-    }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
+    if (fixes.length > 0) {
+      // 観測の最中の transact は、いまの更新のまとまりが終わったあとに続けて走る(その更新を受けた他の接続者には、そのあとで戻しが届く)
+      this.doc.transact(() => {
+        for (const [m, diff] of fixes) for (const [k, v] of diff) m.set(k, v)
+      }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
+    }
+    if (restores.length > 0) {
+      // internal にしない: サーバー起点の変更として onServerChange に届く(archived を見たことにする。自動アーカイブと同じ)
+      this.doc.transact(() => {
+        for (const [id, kept, values] of restores) {
+          const restored = new Y.Map<unknown>()
+          this.shapes.set(id, restored)
+          for (const [k, v] of Object.entries({ ...kept, ...values, archived: true, updatedAt: Date.now() })) restored.set(k, v)
+        }
+      }, { server: true, user: 'system' } satisfies ServerOrigin)
+    }
   }
 
   /** 更新のまとまりが終わったあと: 同じ gembaseId を持つカードの後から現れた方を空にし、触られたカードを onClientUpdate へ渡す */
