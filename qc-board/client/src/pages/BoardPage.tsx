@@ -10,7 +10,7 @@ import { Board, type BoardStatus } from '../canvas/Board'
 import { Sidebar } from '../panel/Sidebar'
 import { RequestSheet } from '../panel/RequestSheet'
 import { roleLabel } from './Landing'
-import { useEditorSnapshot } from '../canvas/hooks'
+import { useEditorReadonly, useEditorSnapshot } from '../canvas/hooks'
 import { VersionsMenu } from '../canvas/VersionsMenu'
 
 const DRAWER_KEY = 'qc.drawerOpen'
@@ -23,6 +23,8 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   const [status, setStatus] = useState<BoardStatus>('connecting')
   const [peers, setPeers] = useState(0)
   const [editor, setEditor] = useState<Editor | null>(null)
+  // 切れている間は、盤面だけでなく一覧・サイドバーも読み取り専用にする(入力欄が生きたまま、打った文字が戻る、をしない)
+  const offlineLocked = useEditorReadonly(editor)
   // gembase の画面の URL の型({id} を受付の $id に置き換える)。読めるまでは空、読めなかったら null(編集欄にその旨を出す)
   const [recordUrl, setRecordUrl] = useState<string | null>('')
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900)
@@ -198,7 +200,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
         </span>
       </header>
       <aside className="app__sidebar">
-        {editor ? <Sidebar editor={editor} roomId={roomId} readonly={readonly} role={user.role} recordUrl={recordUrl} /> : <p className="muted">読み込み中…</p>}
+        {editor ? <Sidebar editor={editor} roomId={roomId} readonly={readonly || offlineLocked} role={user.role} recordUrl={recordUrl} /> : <p className="muted">読み込み中…</p>}
       </aside>
       <main className="app__board">
         <Board
@@ -223,7 +225,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
         <section className="app__drawer">
           <div className="app__drawer-handle" onPointerDown={startResize} title="ドラッグで高さを変更" data-testid="drawer-handle" />
           {editor ? (
-            <RequestSheet editor={editor} roomId={roomId} boardName={title} readonly={readonly} />
+            <RequestSheet editor={editor} roomId={roomId} boardName={title} readonly={readonly || offlineLocked} />
           ) : null}
         </section>
       )}

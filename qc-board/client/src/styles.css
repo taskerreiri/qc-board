@@ -220,6 +220,8 @@ button { font: inherit; }
 .board-banner[data-status='offline'] { background: var(--qc-red-soft); color: var(--qc-red); }
 .sync-banner { position: absolute; top: 48px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); padding: 6px 14px; border-radius: 999px;
   font-size: 12px; background: var(--qc-red-soft); color: var(--qc-red); box-shadow: 0 2px 8px rgba(0,0,0,.08); z-index: 320; overflow-wrap: anywhere; text-align: center; border-radius: 12px; }
+.offline-hint { font-size: 12px; color: var(--qc-red); background: var(--qc-red-soft); border-radius: 8px; padding: 4px 10px; margin: 0 0 8px; }
+.sheet__bar .offline-hint { margin: 0; }
 .import-note { position: absolute; top: 48px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); padding: 8px 14px; border-radius: 12px; font-size: 12px;
   background: var(--qc-red-soft); color: var(--qc-red); box-shadow: 0 2px 8px rgba(0,0,0,.08); z-index: 330; overflow-wrap: anywhere; }
 .qc-toolbar__btn:disabled { opacity: .35; cursor: not-allowed; }

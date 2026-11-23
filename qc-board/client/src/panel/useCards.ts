@@ -31,6 +31,7 @@ export function updateCard(editor: BoardEditor, id: string, patch: Partial<Reque
 
 /** 画面中央に依頼カードを作って選択する */
 export function addCardAtCenter(editor: BoardEditor): void {
+  if (editor.isReadonly()) return // 切れている間は作らない(置いても同期されず、戻ると消える)
   const snap = editor.getSnapshot()
   void snap
   const el = document.querySelector('.board') as HTMLElement | null

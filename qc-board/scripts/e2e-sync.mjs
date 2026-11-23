@@ -1523,6 +1523,21 @@ trailer << /Root 1 0 R >>
     await a.evaluate((i) => window.__qcEditor.select(i), id)
     const n = await a.evaluate((i) => window.__qcEditor.cut([i]), id)
     ok('切り取りは依頼カードでは何もしない(0 件・外れない)', n === 0 && !(await archived()))
+    // Ctrl+X は、カードだけでも、ほかの図形と混ぜても、切り取らず理由を知らせる(黙って何も起きない、をしない)
+    for (const mixed of [false, true]) {
+      let cutMsg = ''
+      a.once('dialog', (d) => { cutMsg = d.message(); void d.dismiss() })
+      await a.evaluate(([i, mix]) => {
+        document.activeElement?.blur?.()
+        const ed = window.__qcEditor
+        if (mix) ed.createShape({ id: 's_cutmix', type: 'rect', x: 3000, y: 3200, w: 40, h: 40 })
+        ed.select(mix ? [i, 's_cutmix'] : i)
+      }, [id, mixed])
+      await a.keyboard.press('Control+x')
+      ok(`Ctrl+X は依頼カードを切り取らず、理由を知らせる(${mixed ? '図形と混ぜた選択' : 'カードだけ'})`, /切り取れません/.test(cutMsg) && !(await archived()) && (await a.evaluate(() => !!window.__qcEditor.getShape('s_cutmix')) === mixed))
+    }
+    await a.evaluate(() => window.__qcEditor.deleteShapes(['s_cutmix']))
+    await a.evaluate((i) => window.__qcEditor.select(i), id)
     await a.mouse.click(at.x, at.y, { button: 'right' })
     await a.waitForSelector('[data-testid="context-menu"]')
     ok('右クリックの「切り取り」は依頼カードで押せない', await a.locator('[data-testid="context-menu"] button:has-text("切り取り")').isDisabled())
@@ -1609,10 +1624,30 @@ trailer << /Root 1 0 R >>
   // 最後に置く(サーバーを止めて起こし直すので、ここから先のログ・保存データの検査はしない)
   {
     const page = await open('admin1')
+    // 入力中の文字は、切れる直前に確定される(読み取り専用になっても消えない)
+    await page.evaluate(() => {
+      const ed = window.__qcEditor
+      ed.zoomToFit()
+      const t = ed.createShape({ id: 's_typing', type: 'text', x: 20, y: 20, w: 200, text: '' })
+      ed.setEditing(t.id)
+    })
+    await page.waitForSelector('[data-testid="text-editor"]')
+    await page.fill('[data-testid="text-editor"]', '切れる直前の入力')
     killServer()
     await waitFor(() => server.exitCode !== null || server.signalCode !== null, 15000, 'サーバーが止まる')
     const bannerText = () => page.evaluate(() => document.querySelector('.board-banner')?.textContent ?? '')
     ok('サーバーが止まると、帯に「この間の変更は保存されません」と出る', await waitFor(async () => /保存されません/.test(await bannerText()), 20000, '帯の文'))
+    ok('入力中の文字は切れても残っている(確定されている)', (await page.evaluate(() => window.__qcEditor.getShape('s_typing')?.text)) === '切れる直前の入力')
+    // 一覧・サイドバーも「つながるまで編集できない」状態になる(入力欄が生きたまま、打った文字が戻る、をしない)
+    ok('切れている間、一覧のセルは入力欄でなく、「+ 依頼」・一括変更は出ず、編集できない旨が出る', await waitFor(async () => (await page.locator('.grid input[data-col], .grid select[data-col]').count()) === 0 && (await page.locator('[data-testid="sheet-add"]').count()) === 0 && (await page.locator('[data-testid="add-card"]').count()) === 0 && (await page.locator('[data-testid="offline-hint"]').count()) >= 1, 10000, '一覧が読み取り専用'))
+    // 切れている間のドロップは、置けなかったと知らせる(置けた枚数に数えない)
+    await page.evaluate(async () => {
+      const dt = new DataTransfer()
+      dt.items.add(new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'offline-drop.png', { type: 'image/png' }))
+      document.querySelector('.board').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true, clientX: 300, clientY: 300 }))
+    })
+    const offNote = await waitFor(() => page.evaluate(() => document.querySelector('[data-testid="import-note"]')?.textContent ?? ''), 10000, '切れている間のドロップの知らせ')
+    ok('切れている間のドロップは、取り込めなかったファイルと理由が出る', /offline-drop\.png/.test(offNote) && /編集できません/.test(offNote) && !/件は取り込めました/.test(offNote))
     ok('切れている間は編集ツールが使えない(描画ツールを選べず、選択に戻る)', await page.evaluate(() => { const ed = window.__qcEditor; ed.setTool('draw'); return ed.getSnapshot().readonly === true && ed.getSnapshot().tool === 'select' }))
     await startServer()
     // セッションはメモリ上なので、起き直したサーバーは古い Cookie を知らない。再接続が捨てられ続けたら、ログイン画面へ(?next= つき)

@@ -70,6 +70,8 @@ export class BoardEditor {
   /** 一度つながったあとで切れている間 true。この間は読み取り専用にする(再読込で消える編集を描かせない: ③-A58) */
   private lost = false
   private readonly baseReadonly: boolean
+  /** 切れて読み取り専用になる直前に呼ぶ(入力中の文字を確定する: ③-A58 follow-up) */
+  private readonly beforeLost = new Set<() => void>()
 
   constructor(opts: EditorOptions) {
     this.userName = opts.userName
@@ -134,7 +136,13 @@ export class BoardEditor {
   }
 
   /** 接続の状態を反映する。つながったことがあり、いま切れているなら読み取り専用(戻れば元に戻る) */
+  onBeforeLost(cb: () => void): () => void {
+    this.beforeLost.add(cb)
+    return () => this.beforeLost.delete(cb)
+  }
+
   private setLink(status: ConnectionStatus): void {
+    if (status !== 'online' && this.snapshot.status === 'online' && !this.lost) for (const cb of [...this.beforeLost]) cb()
     if (status === 'online') this.lost = false
     else if (this.snapshot.status === 'online' || this.lost) this.lost = true
     // 切れたら、編集中の欄・トリミング・描画ツールをやめて選択に戻す

@@ -10,9 +10,18 @@ import { ApiError } from '../api'
 import { uploadFailureMessage } from '../cardView'
 import { emptyReport, type ImportReport } from './importReport'
 
+/** 接続が切れている間(読み取り専用)は置けない。黙って飛ばさず、取り込めなかったと知らせる(③-A64 follow-up) */
+export class ReadonlyImportError extends Error {
+  constructor() {
+    super('接続が切れているため置けませんでした(つながるまで編集できません)')
+    this.name = 'ReadonlyImportError'
+  }
+}
+
 /** 画像を 1 枚アップロードして図形として置く(長辺 600px まで縮小表示)。アップロードが断られたら ApiError(サーバーの文つき)を投げる */
 export async function addImageFile(editor: BoardEditor, file: File, at: Point): Promise<void> {
-  if (editor.isReadonly() || !file.type.startsWith('image/')) return
+  if (editor.isReadonly()) throw new ReadonlyImportError()
+  if (!file.type.startsWith('image/')) return
   const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')) : ''
   const id = `${newId()}${ext}`.replace(/[^A-Za-z0-9_.-]/g, '_')
   const r = await fetch(`/api/uploads/${id}`, { method: 'PUT', body: file })
@@ -41,6 +50,10 @@ export async function addImageFile(editor: BoardEditor, file: File, at: Point): 
  */
 export async function addFiles(editor: BoardEditor, files: File[], at: Point): Promise<ImportReport> {
   const report = emptyReport()
+  if (editor.isReadonly()) {
+    report.failures.push(...files.map((f) => ({ name: f.name, reason: new ReadonlyImportError().message })))
+    return report
+  }
   const { files: imgs, skipped, failed, truncated } = await expandFiles(files)
   report.skipped = skipped
   report.truncated = truncated
@@ -51,7 +64,7 @@ export async function addFiles(editor: BoardEditor, files: File[], at: Point): P
       await addImageFile(editor, f, { x: at.x + i * 40, y: at.y + i * 40 })
       report.placed++
     } catch (e) {
-      report.failures.push(e instanceof ApiError ? { name: f.name, reason: e.message, status: e.status } : { name: f.name, reason: '通信に失敗しました。もう一度お試しください' })
+      report.failures.push(e instanceof ApiError ? { name: f.name, reason: e.message, status: e.status } : e instanceof ReadonlyImportError ? { name: f.name, reason: e.message } : { name: f.name, reason: '通信に失敗しました。もう一度お試しください' })
     }
   }
   return report

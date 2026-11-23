@@ -104,3 +104,20 @@ test('needsAction: 要対応はエラー・下書き・旧番号(送信待ち・
   assert.equal(needsAction(c('')), false)
   assert.equal(needsAction(c('エラー', true)), false)
 })
+
+test('addFiles: 接続が切れている(読み取り専用)間は、どのファイルも置けたことにせず、理由つきで知らせる(③-A64 follow-up)', async () => {
+  const { addFiles } = await import('../../client/src/canvas/useImageImport')
+  const editor = { isReadonly: () => true } as unknown as Parameters<typeof addFiles>[0]
+  const report = await addFiles(editor, [new File(['x'], 'a.png', { type: 'image/png' }), new File(['y'], 'b.pdf', { type: 'application/pdf' })], { x: 0, y: 0 })
+  assert.equal(report.placed, 0)
+  assert.deepEqual(report.failures.map((f) => f.name), ['a.png', 'b.pdf'])
+  assert.match(report.failures[0]!.reason, /編集できません/)
+  assert.ok(importNoteLines(report).length > 0)
+})
+
+test('CUT_CARD_NOTE: 切り取れない理由と代わりの操作(Delete)を言う(③-A60 follow-up)', async () => {
+  const { CUT_CARD_NOTE, OFFLINE_PANEL_HINT } = await import('../../client/src/cardView')
+  assert.match(CUT_CARD_NOTE, /切り取れません/)
+  assert.match(CUT_CARD_NOTE, /Delete/)
+  assert.match(OFFLINE_PANEL_HINT, /保存されません/)
+})

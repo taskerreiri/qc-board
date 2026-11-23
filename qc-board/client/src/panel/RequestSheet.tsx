@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CLOSED_STATUSES, PRIORITIES, sortedLocked, todayString, toCsv, toRequestRecord, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
 import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
-import { needsAction, syncBadge, type BadgeTone } from '../cardView'
+import { OFFLINE_PANEL_HINT, needsAction, syncBadge, type BadgeTone } from '../cardView'
 import { addCardAtCenter, focusShape, updateCard, useCards, useSingleSelection } from './useCards'
 
 import { COLUMNS, COLS_KEY, WIDTHS_KEY, dueState, loadJson, saveJson, type Column, type SortKey } from './sheetColumns'
@@ -271,6 +271,11 @@ export function RequestSheet({
               アーカイブも表示
             </label>
           </>
+        )}
+        {readonly && (
+          <span className="offline-hint" role="status" data-testid="offline-hint">
+            {OFFLINE_PANEL_HINT}
+          </span>
         )}
         <span className="sheet__spacer" />
         {!readonly && archivable.length > 0 && (

@@ -386,3 +386,10 @@ export function syncFlag(card: Pick<RequestCardShape, 'syncState' | 'syncError'>
 export function needsAction(card: Pick<RequestCardShape, 'syncState' | 'archived'>): boolean {
   return !card.archived && (card.syncState === 'エラー' || card.syncState === '下書き' || card.syncState === '旧番号')
 }
+
+// ---- 依頼カードの切り取り(③-A60 follow-up) ---------------------------------------------------
+/** Ctrl+X を依頼カード(を含む選択)に使ったときの知らせ。切り取らず、外すときは Delete(確認つき) */
+export const CUT_CARD_NOTE = '依頼カードは切り取れません(貼り付けると未送信の別カードができます)。ボードから外すときは Delete を使ってください(確認が出ます)。'
+
+/** 接続が切れている間に、パネル(一覧・サイドバー)へ出す一言 */
+export const OFFLINE_PANEL_HINT = '接続が切れているため、つながるまで編集できません(この間の変更は保存されません)'

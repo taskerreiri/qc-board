@@ -29,6 +29,10 @@ export function TextEditor({ editor, shapeId }: { editor: BoardEditor; shapeId: 
     }
   }, [value, shape, editor, shapeId, snap.camera.scale])
 
+  const commitRef = useRef<() => void>(() => undefined)
+  // 接続が切れる直前に、入力中の文字を確定する(読み取り専用になってからでは書けず、消える)
+  useEffect(() => editor.onBeforeLost(() => commitRef.current()), [editor])
+
   if (!shape) return null
   if (shape.type === 'table' && !cell) return null
 
@@ -40,6 +44,8 @@ export function TextEditor({ editor, shapeId }: { editor: BoardEditor; shapeId: 
     if (shape.type === 'text' && value.trim() === '') editor.deleteShapes([shapeId])
     editor.setEditing(null)
   }
+
+  commitRef.current = commit
 
   // 表のセルの位置と大きさ
   let cellBox = { x: 0, y: 0, w: 0, h: 0 }
