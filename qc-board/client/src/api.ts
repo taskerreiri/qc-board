@@ -164,16 +164,47 @@ export async function fetchBoardConfig(): Promise<BoardConfig> {
   return json(await fetch('/api/board-config'))
 }
 
-/** 画像をアップロードして id を返す(依頼フォーム・キャンバス共通) */
-export async function uploadImage(file: File): Promise<{ id: string; src: string }> {
+/** 1 ファイルのアップロードを待つ上限(ミリ秒)。止まった通信で、送信もファイル選びも長く止まらないようにする(③-A66 follow-up) */
+export const UPLOAD_TIMEOUT_MS = 60_000
+
+/** 呼び出し側が中止したアップロード(画面の「中止」) */
+export class UploadAbortedError extends Error {
+  constructor() {
+    super('アップロードを中止しました')
+    this.name = 'UploadAbortedError'
+  }
+}
+
+/** 画像をアップロードして id を返す(依頼フォーム・キャンバス共通)。timeoutMs を超えたら失敗(ApiError)、signal が中止されたら UploadAbortedError */
+export async function uploadImage(file: File, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<{ id: string; src: string }> {
+  const timeoutMs = opts.timeoutMs ?? UPLOAD_TIMEOUT_MS
+  if (opts.signal?.aborted) throw new UploadAbortedError()
   const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')) : ''
   const id = `u_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}${ext}`.replace(/[^A-Za-z0-9_.-]/g, '_')
-  const r = await fetch(`/api/uploads/${id}`, { method: 'PUT', body: file })
-  if (!r.ok) {
-    const body = (await r.json().catch(() => ({}))) as { error?: unknown }
-    throw new ApiError(r.status, uploadFailureMessage(r.status, r.headers.get('retry-after'), typeof body.error === 'string' ? body.error : null))
+  const ctl = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ctl.abort()
+  }, timeoutMs)
+  const onAbort = () => ctl.abort()
+  opts.signal?.addEventListener('abort', onAbort)
+  try {
+    const r = await fetch(`/api/uploads/${id}`, { method: 'PUT', body: file, signal: ctl.signal })
+    if (!r.ok) {
+      const body = (await r.json().catch(() => ({}))) as { error?: unknown }
+      throw new ApiError(r.status, uploadFailureMessage(r.status, r.headers.get('retry-after'), typeof body.error === 'string' ? body.error : null))
+    }
+    return { id, src: `/api/uploads/${id}` }
+  } catch (e) {
+    if (e instanceof ApiError) throw e
+    if (timedOut) throw new ApiError(0, `アップロードが ${Math.round(timeoutMs / 1000)} 秒以内に終わりませんでした(通信が止まっています)`)
+    if (opts.signal?.aborted) throw new UploadAbortedError()
+    throw e
+  } finally {
+    clearTimeout(timer)
+    opts.signal?.removeEventListener('abort', onAbort)
   }
-  return { id, src: `/api/uploads/${id}` }
 }
 
 export interface HistoryEntry {

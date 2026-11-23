@@ -2,7 +2,7 @@ import type { JSX } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
-import { fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
+import { UploadAbortedError, fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
 import { attachProgressLabel, formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, pollCardNumber, syncBadge, type AttachProgress } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
@@ -38,6 +38,9 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const [busy, setBusy] = useState(false)
   // 添付の変換・アップロードの最中(③-A66)。この間は送信を止める(上がった分だけが付いて完了画面になるのを防ぐ)
   const [attaching, setAttaching] = useState<AttachProgress | null>(null)
+  // 今の添付の実行(中止すると番号が進み、前の実行の続きは何も書かない)と、その通信の中止用
+  const attachRun = useRef(0)
+  const attachAbort = useRef<AbortController | null>(null)
   const [error, setError] = useState<unknown>('')
   // 提出の印。成功するまで(失敗しても)同じ物で送る: 応答だけ途中で切れて「もう一度」を押しても、サーバーが同じ依頼を返し、二重に受け付けない
   const submission = useRef(newSubmissionId())
@@ -116,9 +119,14 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const attach = async (files: FileList | null) => {
     if (!files || files.length === 0 || attaching) return
     setError('')
+    const run = ++attachRun.current
+    const ctl = new AbortController()
+    attachAbort.current = ctl
+    const current = () => run === attachRun.current
     setAttaching({ phase: 'convert', done: 0, total: 0, failed: 0 })
     try {
       const { files: expanded, skipped, failed, truncated } = await expandFiles(Array.from(files))
+      if (!current()) return
       const notes = [
         ...failed.map((f) => `「${f.name}」: ${f.reason}`),
         ...truncated.map((t) => `「${t.name}」は全 ${t.total} ページのうち先頭 ${t.imported} ページだけ添付しました`),
@@ -127,9 +135,11 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
       let done = 0
       const lost: string[] = []
       for (const file of expanded) {
+        if (!current()) return
         setAttaching({ phase: 'upload', done, total: expanded.length, failed: lost.length })
         try {
-          const up = await uploadImage(file)
+          const up = await uploadImage(file, { signal: ctl.signal })
+          if (!current()) return
           let w = 400
           let h = 300
           try {
@@ -141,6 +151,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
           }
           setImages((list) => [...list, { id: up.id, name: file.name, w, h, src: up.src }])
         } catch (e) {
+          if (e instanceof UploadAbortedError || !current()) return
           lost.push(`「${file.name}」: ${e instanceof Error ? e.message : String(e)}`)
         }
         done++
@@ -148,8 +159,16 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
       if (lost.length > 0) notes.push(`${lost.length} 枚を添付できませんでした(付いていません)`, ...lost)
       if (notes.length > 0) setError(notes.join(' / '))
     } finally {
-      setAttaching(null)
+      if (current()) setAttaching(null)
     }
+  }
+
+  // 「中止」: 待つのをやめて送信できるようにする。上げ終えた分だけが付いたままで、止まった 1 枚は付かない
+  const cancelAttach = () => {
+    attachRun.current++
+    attachAbort.current?.abort()
+    setAttaching(null)
+    setError('添付を中止しました(上げ終えた図面だけが付いています)')
   }
 
   const submit = async () => {
@@ -372,6 +391,11 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
               </li>
             ))}
           </ul>
+        )}
+        {attaching !== null && (
+          <button type="button" className="btn" onClick={cancelAttach} data-testid="form-attach-cancel">
+            中止(待たずに送る)
+          </button>
         )}
         <button className="btn btn--primary btn--lg" type="submit" disabled={busy || attaching !== null} data-testid="form-submit">
           {busy ? '送信中…' : (attachProgressLabel(attaching) ?? '依頼を送る')}

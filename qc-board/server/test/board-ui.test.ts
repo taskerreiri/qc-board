@@ -121,3 +121,28 @@ test('CUT_CARD_NOTE: 切り取れない理由と代わりの操作(Delete)を言
   assert.match(CUT_CARD_NOTE, /Delete/)
   assert.match(OFFLINE_PANEL_HINT, /保存されません/)
 })
+
+test('uploadImage: 止まった PUT は timeoutMs で切って失敗にする。呼び出し側の中止(signal)も、止まった PUT を切る(③-A66 follow-up)', async () => {
+  const { uploadImage, UploadAbortedError } = await import('../../client/src/api')
+  const real = globalThis.fetch
+  // 応答が返らない fetch。signal が中止されたら、その理由で失敗する
+  globalThis.fetch = ((_url: unknown, init?: { signal?: AbortSignal }) =>
+    new Promise((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason ?? new Error('aborted')))
+    })) as typeof fetch
+  try {
+    const file = new File(['x'], 'a.png', { type: 'image/png' })
+    const t0 = Date.now()
+    await assert.rejects(uploadImage(file, { timeoutMs: 30 }), /秒以内に終わりませんでした|終わりませんでした/)
+    assert.ok(Date.now() - t0 < 2000, 'timeoutMs で切れる')
+    const ctl = new AbortController()
+    const p = uploadImage(file, { timeoutMs: 60_000, signal: ctl.signal })
+    setTimeout(() => ctl.abort(), 10)
+    await assert.rejects(p, (e) => e instanceof UploadAbortedError)
+    const pre = new AbortController()
+    pre.abort()
+    await assert.rejects(uploadImage(file, { signal: pre.signal }), (e) => e instanceof UploadAbortedError)
+  } finally {
+    globalThis.fetch = real
+  }
+})
