@@ -124,7 +124,7 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
       res.status(404).json({ error: 'not found' })
       return
     }
-    res.json(cardView(card))
+    res.json(cardView(card, canOpenRooms(req.user!) ? 'admin' : 'requester'))
   })
 
   // 依頼フォームからの投入(カード作成はサーバー側。添付画像は先に /api/uploads へ PUT しておく)
@@ -250,7 +250,7 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     room.releaseHold(shapeId, req.user!)
     console.log(`[request] ${shapeId} on ${roomId} sent by ${req.user!.name}`)
     void deps.sync.kick(roomId)
-    res.json(cardView(room.getCard(shapeId) ?? card))
+    res.json(cardView(room.getCard(shapeId) ?? card, 'admin'))
   })
 
   r.get('/api/rooms/:id/history', auth.require('admin'), async (req, res) => {

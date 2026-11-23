@@ -142,7 +142,7 @@ export function intakeStateRoutes(auth: Auth, rooms: RoomManager, deps: IntakeSt
       res.json({})
       return
     }
-    res.json(cardView(after))
+    res.json(cardView(after, 'admin'))
   })
 
   return r

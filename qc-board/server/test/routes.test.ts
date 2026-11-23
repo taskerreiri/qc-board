@@ -24,7 +24,7 @@ import { intakeStateRoutes } from '../src/routes/intake-state'
 import { roomRoutes } from '../src/routes/rooms'
 import { templateRoutes } from '../src/routes/templates'
 import { versionRoutes } from '../src/routes/versions'
-import { defaultsFor } from '../../shared/shapes'
+import { defaultsFor, type RequestCardShape } from '../../shared/shapes'
 import { CLIENT_ID, POOL_ID, REGION, createFakeCognito } from './cognito-fake'
 import { call, close, listen, type Reply } from './http-helper'
 import { Client, FakeClock, FakeGembase, PUBLIC_URL, REQUEST_TOKEN, SECRET, TOKEN, user } from './sync-harness'
@@ -514,7 +514,28 @@ test('フォーム: gembase が入力を断ったら、10 秒待たずに エラ
     const body = r.json() as { id: string; no: string; syncState: string }
     assert.deepEqual({ no: body.no, syncState: body.syncState }, { no: '', syncState: 'エラー' })
     assert.ok(f.clock.t - t0 < 1000)
-    assert.equal(((await f.get(cardPath(f, body.id), f.member)).json() as { syncError: string }).syncError, 'project: 登録されていない工事です')
+    // 管理者には gembase が返した理由をそのまま。依頼者には固定の文だけ(gembase の欄コード・内部の言い回しを見せない: ③-A134)
+    assert.equal(((await f.get(cardPath(f, body.id), f.admin)).json() as { syncError: string }).syncError, 'project: 登録されていない工事です')
+    const asRequester = await f.get(cardPath(f, body.id), f.member)
+    assert.equal((asRequester.json() as { syncError: string }).syncError, '確認が必要です。担当にお問い合わせください')
+    assert.equal(asRequester.text.includes('project'), false)
+    assert.equal(asRequester.text.includes('登録されていない工事'), false)
+  })
+})
+
+test('GET カード: gembase の返した FIELD_LOCKED などの文は、依頼者の応答に出ない(要求・応答のどちらにも)。理由が無ければ空のまま(③-A134)', async () => {
+  await withFixture(async (f) => {
+    f.gembase.script = () => new GembaseError('rejected', 400, 'FIELD_LOCKED', 'FIELD_LOCKED: items[0].x', [])
+    const r = await f.post(formPath(f), f.member, FORM)
+    assert.equal(r.status, 201, r.text)
+    const id = (r.json() as { id: string }).id
+    assert.equal(r.text.includes('FIELD_LOCKED'), false)
+    const own = await f.get(cardPath(f, id), f.member)
+    assert.equal(own.text.includes('FIELD_LOCKED'), false, own.text)
+    assert.equal((own.json() as { syncState: string }).syncState, 'エラー')
+    assert.equal((own.json() as { syncError: string }).syncError, '確認が必要です。担当にお問い合わせください')
+    // 管理者の画面には詳細
+    assert.ok((await f.get(cardPath(f, id), f.admin)).text.includes('FIELD_LOCKED'))
   })
 })
 
@@ -866,8 +887,10 @@ test('PUT が成功したあとのカードへの写しで例外が出ても、P
 
 test('cardView は routes/card-view.ts にあり、フォームの道と受付の操作の道の両方がそこから読む(道どうしで読み合わない)', async () => {
   const { cardView } = await import('../src/routes/card-view')
-  const card = { ...defaultsFor('request-card'), id: 's_v', no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定', note: '出さない' } as never
-  assert.deepEqual(cardView(card), { no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定' })
+  const card = { ...defaultsFor('request-card'), id: 's_v', no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定', note: '出さない' } as RequestCardShape
+  assert.deepEqual(cardView(card, 'admin'), { no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定' })
+  assert.deepEqual(cardView(card, 'requester'), { no: 'R-0009', syncState: '更新待ち', syncError: '確認が必要です。担当にお問い合わせください', status: '完了', intakeState: '確定' })
+  assert.equal(cardView({ ...card, syncError: '' }, 'requester').syncError, '')
   const read = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
   const rooms = read('../src/routes/rooms.ts')
   const intake = read('../src/routes/intake-state.ts')
