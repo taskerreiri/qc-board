@@ -8,7 +8,7 @@ import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_H
 import { sweepTemp } from './atomic-write'
 import { BackupStatus, errorName } from './backup-status'
 import { createGembaseClient } from './gembase/client'
-import { loadClientKey } from './gembase/client-key'
+import { ClientKeyError, loadClientKey } from './gembase/client-key'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { createBoardSync, realSetTimer } from './gembase/sync'
 import { healthRoutes } from './health'
@@ -57,7 +57,8 @@ const rooms = new RoomManager(join(DATA_DIR, 'rooms'))
 await rooms.init()
 // Cookie の署名鍵(バックアップに入れない)と、clientKey の鍵(バックアップに入る)は別のファイル
 const secret = await loadOrCreateSecret(join(DATA_DIR, 'secret'))
-const clientKey = await loadClientKey(DATA_DIR)
+// 鍵が壊れている・消えていて送信待ちが残っているときは、黙って新しい鍵を作らず止まる(二重の受付を作らない)
+const clientKey = await loadClientKey(DATA_DIR).catch((e: unknown) => refuseToStart(e instanceof ClientKeyError ? e.message : 'data/client-key を読めません'))
 const auth = Auth.init({
   secret,
   cognito: { ...gembase.cognito, endpoint: gembase.cognitoEndpoint, jwksUri: gembase.cognitoJwksUri },

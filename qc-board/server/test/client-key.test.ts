@@ -4,11 +4,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { loadOrCreateSecret } from '../src/auth'
-import { CLIENT_KEY_FILE, loadClientKey } from '../src/gembase/client-key'
+import * as Y from 'yjs'
+import { CLIENT_KEY_FILE, ClientKeyError, loadClientKey } from '../src/gembase/client-key'
 import { clientKeyFor } from '../src/gembase/mapping'
 import { backup } from '../src/maintenance'
 
@@ -69,5 +70,82 @@ test('バックアップ: data/client-key は入り、data/secret は入らな�
     assert.ok(!names.includes('secret'), names.join(','))
     // 新しい場所に戻す(data/ をバックアップの中身で置き換えた)と、同じ鍵で同じ clientKey になる
     assert.equal(clientKeyFor(await loadClientKey(dest), 'b_room', 's_card'), clientKeyFor(key, 'b_room', 's_card'))
+  })
+})
+
+// ---- ③-A126: 壊れた鍵・消えた鍵で黙って動かない ----
+
+/** 依頼カード 1 枚だけの部屋の保存データ(.yjs)を置く */
+async function putRoomWithCard(data: string, roomId: string, card: Record<string, unknown>): Promise<void> {
+  const doc = new Y.Doc()
+  const m = new Y.Map<unknown>()
+  doc.getMap<Y.Map<unknown>>('shapes').set('s_1', m)
+  m.set('type', 'request-card')
+  for (const [k, v] of Object.entries(card)) m.set(k, v)
+  await mkdir(join(data, 'rooms'), { recursive: true })
+  await writeFile(join(data, 'rooms', `${roomId}.yjs`), Y.encodeStateAsUpdate(doc))
+}
+
+test('client-key: 空・短い・16 進でない鍵ファイルは使わず、鍵の値を出さずに止まる', async () => {
+  for (const bad of ['', '   \n', 'abcd', 'g'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64)]) {
+    await withDir(async (dir) => {
+      const data = join(dir, 'data')
+      await mkdir(data, { recursive: true })
+      await writeFile(join(data, CLIENT_KEY_FILE), bad)
+      await assert.rejects(loadClientKey(data), (e: unknown) => {
+        assert.ok(e instanceof ClientKeyError)
+        assert.ok(e.message.includes('client-key'))
+        if (bad.trim()) assert.equal(e.message.includes(bad.trim()), false)
+        return true
+      })
+      assert.equal(readFileSync(join(data, CLIENT_KEY_FILE), 'utf8'), bad, '壊れた鍵ファイルを書き換えない')
+    })
+  }
+})
+
+test('client-key: 64 文字の 16 進(前後の改行つきも)は受け入れる', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await mkdir(data, { recursive: true })
+    await writeFile(join(data, CLIENT_KEY_FILE), `${'ab12'.repeat(16)}\n`)
+    assert.equal((await loadClientKey(data)).toString('utf8'), 'ab12'.repeat(16))
+  })
+})
+
+test('client-key: 鍵が無く、gembaseId の無い 送信待ち・更新待ち のカードが部屋にあれば、新しい鍵を作らず止まる', async () => {
+  for (const syncState of ['送信待ち', '更新待ち']) {
+    await withDir(async (dir) => {
+      const data = join(dir, 'data')
+      await putRoomWithCard(data, 'b_x', { gembaseId: '', syncState })
+      await assert.rejects(loadClientKey(data), (e: unknown) => e instanceof ClientKeyError && e.message.includes('client-key') && e.message.includes('1 枚'))
+      assert.equal(existsSync(join(data, CLIENT_KEY_FILE)), false, '新しい鍵を作らない')
+    })
+  }
+})
+
+test('client-key: 鍵が無くても、送れていないカードが無ければ(送信済み・エラー・下書き・gembaseId あり)新しい鍵を作って起動できる', async () => {
+  for (const card of [
+    { gembaseId: '', syncState: '' },
+    { gembaseId: '', syncState: 'エラー' },
+    { gembaseId: 'rec1', syncState: '送信待ち' },
+    { gembaseId: 'rec1', syncState: '更新待ち' }
+  ]) {
+    await withDir(async (dir) => {
+      const data = join(dir, 'data')
+      await putRoomWithCard(data, 'b_x', card)
+      const key = await loadClientKey(data)
+      assert.match(key.toString('utf8'), /^[0-9a-f]{64}$/)
+      assert.equal(readFileSync(join(data, CLIENT_KEY_FILE), 'utf8'), key.toString('utf8'))
+    })
+  }
+})
+
+test('client-key: .yjs が壊れていても控え(.yjs.bak)の送信待ちを見つける', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await putRoomWithCard(data, 'b_x', { gembaseId: '', syncState: '送信待ち' })
+    await rename(join(data, 'rooms', 'b_x.yjs'), join(data, 'rooms', 'b_x.yjs.bak'))
+    await writeFile(join(data, 'rooms', 'b_x.yjs'), Buffer.from([255, 255, 255, 255]))
+    await assert.rejects(loadClientKey(data), ClientKeyError)
   })
 })

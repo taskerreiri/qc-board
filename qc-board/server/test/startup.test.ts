@@ -422,3 +422,17 @@ test('起動: バックアップ先に書けないと、失敗が管理者の /a
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
+
+test('起動: data/client-key が壊れている(空)と、鍵の値を出さずに終了コード 2(③-A126)', () => {
+  const dir = workDir()
+  try {
+    const config = writeConfig(dir, GOOD_JSON)
+    mkdirSync(join(dir, 'data'), { recursive: true })
+    writeFileSync(join(dir, 'data', 'client-key'), '')
+    const r = runToExit(cleanEnv({ PORT: '5999', QC_DATA_DIR: join(dir, 'data'), QC_GEMBASE_CONFIG: config, QC_GEMBASE_INTAKE_TOKEN: 'a', QC_GEMBASE_REQUEST_TOKEN: 'b' }))
+    assert.equal(r.status, 2, r.stderr)
+    assert.ok(r.stderr.includes('起動できません') && r.stderr.includes('client-key'), r.stderr)
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
