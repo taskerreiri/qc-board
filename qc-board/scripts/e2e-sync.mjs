@@ -1460,6 +1460,8 @@ trailer << /Root 1 0 R >>
     const hdr = await inside()
     ok(`390px 幅でヘッダーの操作(${hdr.names.length} 個)がすべて画面の中にある${hdr.bad.length ? ': ' + hdr.bad.join(' / ') : ''}`, hdr.bad.length === 0 && hdr.names.some((n) => /ボード一覧/.test(n)) && hdr.names.some((n) => n === '版') && hdr.names.some((n) => /一覧を(閉じる|開く)/.test(n)) && hdr.names.some((n) => /接続中/.test(n)))
     ok('ページが横にはみ出さない', hdr.scrollW <= hdr.W)
+    const smallTaps = await page.evaluate(() => [...document.querySelectorAll('.app__header button, .app__header a')].filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => `${(e.textContent || '').trim().slice(0, 10)}: ${Math.round(e.getBoundingClientRect().height)}px`))
+    ok(`ヘッダーのボタンは高さ 44px 以上の押せる大きさ${smallTaps.length ? ': ' + smallTaps.join(' / ') : ''}`, smallTaps.length === 0)
     const boardBefore = await page.locator('.app__board').boundingBox()
     await page.click('[data-testid="toggle-sidebar"]')
     await page.waitForSelector('.app[data-sidebar="true"]')
@@ -1625,6 +1627,22 @@ trailer << /Root 1 0 R >>
     ok('「要対応」を押すと、エラー・下書き・旧番号のカードだけに絞られる', await waitFor(async () => (await a.locator('[data-testid="sheet-row"]').count()) === attN, 10000, '絞り込みの行数'))
     await a.click('[data-testid="attention-count"]')
     ok('もう一度押すと絞り込みが外れる', await waitFor(async () => (await a.locator('[data-testid="sheet-row"]').count()) > attN, 10000, '絞り込み解除'))
+    // 納期超過の行は 至急 の印を失わず(帯が 2 本)、間近は色だけでなく太字+下線でも分かる(③-A63 follow-up)
+    const flagNo = await a.evaluate((id) => window.__qcEditor.getShape(id).no, flagId)
+    const rowInfo = (no) => a.evaluate((n) => {
+      const row = [...document.querySelectorAll('[data-testid="sheet-row"]')].find((r) => r.querySelector('td[data-col="no"]')?.textContent?.trim() === n)
+      if (!row) return null
+      const td = row.querySelector('td[data-col="dueDate"]')
+      const el = td.querySelector('input, .grid__ro')
+      const cs = getComputedStyle(el)
+      return { due: row.dataset.due, priority: row.dataset.priority, band: getComputedStyle(row.querySelector('td:first-child')).boxShadow, weight: Number(cs.fontWeight), deco: cs.textDecorationLine }
+    }, no)
+    await a.evaluate(([id, d]) => window.__qcEditor.updateShape(id, { priority: '至急', dueDate: d }), [flagId, isoDay(-2)])
+    const both = await waitFor(async () => { const v = await rowInfo(flagNo); return v && v.due === 'overdue' && v.priority === '至急' ? v : null }, 15000, '至急かつ納期超過の行')
+    ok(`納期超過 + 至急 の行は、帯を 2 本(納期と至急)持つ(${both.band.slice(0, 60)})`, (both.band.match(/rgb\(181, 70, 43\)/g) ?? []).length >= 2)
+    await a.evaluate(([id, d]) => window.__qcEditor.updateShape(id, { priority: '通常', dueDate: d }), [flagId, isoDay(1)])
+    const soon = await waitFor(async () => { const v = await rowInfo(flagNo); return v && v.due === 'soon' ? v : null }, 15000, '納期間近の行')
+    ok(`納期間近のセルは色だけでなく太字+下線(weight ${soon.weight}, ${soon.deco})`, soon.weight >= 600 && /underline/.test(soon.deco))
     await a.evaluate((id) => { window.__qcEditor.selectNone(); window.__qcEditor.deleteShapes([id]) }, flagId)
   }
 

@@ -287,6 +287,7 @@ button { font: inherit; }
   .app__header { flex-wrap: wrap; position: relative; min-height: 44px; padding: 4px 8px; gap: 2px 6px; }
   .app__title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .app__meta { margin-left: 0; width: 100%; flex-wrap: wrap; }
+  .app__header .link, .app__header .sidebar-toggle { min-height: 44px; padding: 4px 10px; }
   .app__header .peers { position: static; }
   .app__header .peers__pop { left: 8px; right: 8px; width: auto; min-width: 0; }
   .app__board { grid-column: 1; grid-row: 2; }
@@ -315,6 +316,9 @@ button { font: inherit; }
 .grid td[data-due='soon'] .grid__ro { color: var(--qc-accent-strong); background: var(--qc-yellow-soft); }
 .grid tbody tr[data-due='overdue'] td:first-child { box-shadow: inset 6px 0 0 var(--qc-red); }
 .grid tbody tr[data-due='soon'] td:first-child { box-shadow: inset 4px 0 0 #d9a21b; }
+.grid tbody tr[data-due='overdue'][data-priority='至急'] td:first-child { box-shadow: inset 6px 0 0 var(--qc-red), inset 8px 0 0 #fff, inset 12px 0 0 var(--qc-red); }
+.grid tbody tr[data-due='soon'][data-priority='至急'] td:first-child { box-shadow: inset 4px 0 0 #d9a21b, inset 6px 0 0 #fff, inset 10px 0 0 var(--qc-red); }
+.grid td[data-due='soon'] input, .grid td[data-due='soon'] .grid__ro { font-weight: 600; text-decoration: underline; }
 
 /* ---- 集計ビュー ---- */
 .summary { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
