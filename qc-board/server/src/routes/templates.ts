@@ -1,10 +1,11 @@
-import express, { Router } from 'express'
+import express, { Router, type Request, type Response } from 'express'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UserTemplate } from '../../../shared/shapes'
 import type { Auth } from '../auth'
 import { atomicWrite } from '../atomic-write'
 import { DATA_DIR } from '../config'
+import { badBody } from './body'
 
 const TEMPLATES_FILE = join(DATA_DIR, 'templates.json')
 async function readTemplates(): Promise<UserTemplate[]> {
@@ -22,7 +23,7 @@ export function templateRoutes(auth: Auth): Router {
   r.get('/api/templates', auth.require('admin'), async (_req, res) => {
     res.json(await readTemplates())
   })
-  r.post('/api/templates', auth.require('admin'), express.json({ limit: '2mb' }), async (req, res) => {
+  r.post('/api/templates', auth.require('admin'), express.json({ limit: '2mb' }), badBody, async (req: Request, res: Response) => {
     const name = String(req.body?.name ?? '').trim().slice(0, 60)
     const shapes = Array.isArray(req.body?.shapes) ? (req.body.shapes as UserTemplate['shapes']) : []
     if (!name || shapes.length === 0 || shapes.length > 500) {

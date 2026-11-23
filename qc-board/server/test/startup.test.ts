@@ -287,6 +287,17 @@ test('起動: 設定が揃えば立ち上がり、Cognito でログインでき�
     const forged = await call(port, { method: 'POST', path: '/api/rooms', body: { name: 'x' }, headers: { cookie, origin: 'http://evil.test' } })
     assert.equal(forged.status, 403)
 
+    // 想定外の要求(壊れた % 符号・壊れた JSON)でも、スタックトレース・フォルダの道筋を返さない(③-A50)
+    for (const bad of [
+      await call(port, { path: '/api/rooms/%E0%A4%A/requests', headers: { cookie } }),
+      await call(port, { path: '/api/rooms/%E0%A4%A/requests' }),
+      await call(port, { method: 'POST', path: '/api/rooms', rawJson: '{"name": ', headers: { cookie, origin: publicUrl } }),
+      await call(port, { method: 'POST', path: '/api/rooms/x/versions', rawJson: '{"name": ', headers: { cookie, origin: publicUrl } })
+    ]) {
+      assert.ok(bad.status >= 400 && bad.status < 500, `${bad.status}: ${bad.text}`)
+      assert.doesNotMatch(bad.text, /node_modules|\sat |[A-Za-z]:[\\/]|\.ts:|\.js:|<pre>/, bad.text)
+    }
+
     // ログアウトするとその Cookie は使えない
     await call(port, { method: 'POST', path: '/api/auth/logout', body: {}, headers: { cookie, origin: publicUrl } })
     assert.equal((await call(port, { path: '/api/rooms', headers: { cookie } })).status, 401)

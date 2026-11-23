@@ -17,6 +17,7 @@ import { RoomManager } from './rooms'
 import { securityHeaders } from './security'
 import { adminRoutes } from './routes/admin'
 import { authRoutes } from './routes/auth'
+import { errorHandler } from './routes/error'
 import { intakeStateRoutes } from './routes/intake-state'
 import { roomRoutes } from './routes/rooms'
 import { templateRoutes } from './routes/templates'
@@ -94,6 +95,8 @@ if (AUTO_ARCHIVE_DAYS > 0) {
 }
 
 const app = express()
+// Windows の常駐(run.ps1・npm start)は NODE_ENV を設定しない。既定の development のままだと、万一の例外応答にスタックトレースが出る
+app.set('env', 'production')
 app.disable('x-powered-by')
 if (BEHIND_HTTPS_PROXY) app.set('trust proxy', 1)
 // Host と Origin の検査(同じ端末の別の頁から Cookie 付きで届く操作を断つ)。静的配信を含む全部の要求に掛けるので一番手前に置く
@@ -124,6 +127,9 @@ if (existsSync(CLIENT_DIR)) {
       .send('client がビルドされていません。開発時は `npm run dev` で Vite (5173) からアクセスしてください。')
   })
 }
+
+// 全部の道の最後。想定外の例外・壊れた URL・大きすぎる本体に、固定の文だけを返す(スタックトレースを出さない)
+app.use(errorHandler)
 
 const server = createServer(app)
 attachWebSocket(server, auth, rooms, { port: PORT, publicUrl })

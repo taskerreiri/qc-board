@@ -64,7 +64,7 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     res.json(await rooms.list())
   })
 
-  r.post('/api/rooms', auth.require('admin'), express.json(), async (req, res) => {
+  r.post('/api/rooms', auth.require('admin'), express.json(), badBody, async (req: Request, res: Response) => {
     const name = String(req.body?.name ?? '').trim()
     if (!name || name.length > 60) {
       res.status(400).json({ error: 'name は 1〜60 文字' })

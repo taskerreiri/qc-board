@@ -1,6 +1,7 @@
-import express, { Router } from 'express'
+import express, { Router, type Request, type Response } from 'express'
 import type { Auth } from '../auth'
 import type { RoomManager } from '../rooms'
+import { badBody } from './body'
 
 /** 版(スナップショット)の一覧・保存・復元・削除 */
 export function versionRoutes(auth: Auth, rooms: RoomManager): Router {
@@ -14,7 +15,7 @@ export function versionRoutes(auth: Auth, rooms: RoomManager): Router {
     }
     res.json(await room.listVersions())
   })
-  r.post('/api/rooms/:id/versions', auth.require('admin'), express.json(), async (req, res) => {
+  r.post('/api/rooms/:id/versions', auth.require('admin'), express.json(), badBody, async (req: Request, res: Response) => {
     const room = await rooms.get(String(req.params['id']))
     if (!room) {
       res.status(404).json({ error: 'not found' })
