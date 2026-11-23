@@ -64,6 +64,8 @@ interface Fixture {
   /** 添付の置き場(フォームが、添付の id のファイルがあるかを見る)と、上げた人の覚えの置き場(自分が上げた物だけ紐付ける) */
   uploadDir: string
   ownerDir: string
+  /** 雛形の保存先(data/templates.json の代わり) */
+  templatesFile: string
   /** 標準出力・標準エラーに出た物(トークンが無いことを見る) */
   logs: string[]
   admin: string
@@ -78,6 +80,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
   const dir = await mkdtemp(join(tmpdir(), 'qc-routes-'))
   const uploadDir = join(dir, 'uploads-x')
   const ownerDir = join(dir, 'owners-x')
+  const templatesFile = join(dir, 'templates-x.json')
   await mkdir(uploadDir, { recursive: true })
   await mkdir(ownerDir, { recursive: true })
   const logs: string[] = []
@@ -126,7 +129,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
   app.use(intakeStateRoutes(routeAuth, rooms, { gembase, sync }))
   app.use(adminRoutes(routeAuth, rooms, async () => null))
   app.use(versionRoutes(routeAuth, rooms))
-  app.use(templateRoutes(routeAuth))
+  app.use(templateRoutes(routeAuth, templatesFile))
   server.on('request', app)
 
   const cookieFor = async (name: string): Promise<string> => (await auth.login(name, PW)).cookie.split(';')[0]!
@@ -143,6 +146,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
     room,
     uploadDir,
     ownerDir,
+    templatesFile,
     logs,
     admin: await cookieFor('admin1'),
     member: await cookieFor('member1'),
@@ -400,6 +404,42 @@ test('フォーム: 添付の画像は安全な id だけを最大 20 枚まで�
     assert.equal(card.status, '受付')
     assert.equal(card.gembaseId, '1')
     assert.equal(card.intakeState, '確定')
+  })
+})
+
+// ---- 雛形(③-A136) ----
+const tpl = (name: string) => ({ name, shapes: [{ id: 'a', type: 'note' }] })
+
+test('雛形: 同時に登録しても 1 件も落ちない(読んで足して書くを 1 件ずつにする)', async () => {
+  await withFixture(async (f) => {
+    const names = Array.from({ length: 12 }, (_, i) => `雛形${i}`)
+    const replies = await Promise.all(names.map((n) => f.post('/api/templates', f.admin, tpl(n))))
+    for (const r of replies) assert.equal(r.status, 201, r.text)
+    const list = (await f.get('/api/templates', f.admin)).json() as Array<{ name: string }>
+    assert.deepEqual(list.map((t) => t.name).sort(), [...names].sort())
+    // 登録と削除が重なっても、片方を失わない
+    const ids = list.map((t) => (t as unknown as { id: string }).id)
+    const del = await Promise.all([...ids.slice(0, 6).map((id) => call(f.port, { method: 'DELETE', path: `/api/templates/${id}`, headers: { origin: f.publicUrl, cookie: f.admin } })), ...[100, 101, 102].map((i) => f.post('/api/templates', f.admin, tpl(`追加${i}`)))])
+    for (const r of del) assert.ok(r.status === 200 || r.status === 201, r.text)
+    const after = (await f.get('/api/templates', f.admin)).json() as Array<{ name: string }>
+    assert.equal(after.length, 12 - 6 + 3)
+  })
+})
+
+test('雛形: templates.json が壊れていたら、登録は全雛形を空の一覧で上書きせず失敗し、ファイルはそのまま。一覧も 500(空の一覧に見せない)。無ければ空', async () => {
+  await withFixture(async (f) => {
+    assert.deepEqual((await f.get('/api/templates', f.admin)).json(), [], 'ファイルが無いのは空')
+    assert.equal((await f.post('/api/templates', f.admin, tpl('最初'))).status, 201)
+    const good = readFileSync(f.templatesFile, 'utf8')
+    await writeFile(f.templatesFile, good.slice(0, good.length - 5)) // 書込の途中で切れた・手で壊した
+    const broken = readFileSync(f.templatesFile, 'utf8')
+    const post = await f.post('/api/templates', f.admin, tpl('二つ目'))
+    assert.equal(post.status, 500, post.text)
+    assert.equal(readFileSync(f.templatesFile, 'utf8'), broken, '壊れたファイルを上書きした')
+    assert.equal((await f.get('/api/templates', f.admin)).status, 500)
+    const del = await call(f.port, { method: 'DELETE', path: '/api/templates/t_x', headers: { origin: f.publicUrl, cookie: f.admin } })
+    assert.equal(del.status, 500)
+    assert.equal(readFileSync(f.templatesFile, 'utf8'), broken)
   })
 })
 

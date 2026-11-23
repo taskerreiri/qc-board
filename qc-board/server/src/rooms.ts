@@ -36,6 +36,8 @@ export interface RoomMeta {
 }
 
 const DEFAULT_ROOMS = ['ボード1']
+/** 1 つのボードに残す版(スナップショット。復元前の自動保存も含む)の世代数。超えたら古い物から消す */
+export const MAX_VERSIONS = 50
 const PERSIST_DELAY_MS = 1000
 /** 読めた .yjs の控え(.yjs.bak)を作り直す間隔。.yjs が壊れていたら、ここまでの控えから開く */
 const BACKUP_INTERVAL_MS = 5 * 60_000
@@ -612,11 +614,23 @@ export class Room {
   private get snapDir(): string {
     return this.file.replace(/\.yjs$/, '.versions')
   }
+  /** 版の一覧(新しい順)。壊れた版の 1 件で全体を落とさない(その 1 件は飛ばし、警告に名前だけ出す) */
   async listVersions(): Promise<VersionInfo[]> {
     if (!existsSync(this.snapDir)) return []
     const files = (await readdir(this.snapDir)).filter((f) => f.endsWith('.json'))
-    const list = await Promise.all(files.map(async (f) => JSON.parse(await readFile(join(this.snapDir, f), 'utf8')) as VersionInfo))
-    return list.sort((a, b) => b.ts - a.ts)
+    const read = await Promise.all(
+      files.map(async (f): Promise<VersionInfo | null> => {
+        try {
+          const info = JSON.parse(await readFile(join(this.snapDir, f), 'utf8')) as Partial<VersionInfo> | null
+          if (info && typeof info.id === 'string' && typeof info.ts === 'number') return info as VersionInfo
+        } catch {
+          /* 下で飛ばす */
+        }
+        console.warn(`[room] 壊れた版を飛ばしました ${this.id} ${f}`)
+        return null
+      })
+    )
+    return read.filter((v): v is VersionInfo => v !== null).sort((a, b) => b.ts - a.ts)
   }
   async saveVersion(name: string, by: string): Promise<VersionInfo> {
     await mkdir(this.snapDir, { recursive: true })
@@ -624,6 +638,12 @@ export class Room {
     const info: VersionInfo = { id, name: name || new Date().toLocaleString('ja-JP'), by, ts: Date.now(), shapes: this.shapes.size }
     await atomicWrite(join(this.snapDir, `${id}.yjs`), Y.encodeStateAsUpdate(this.doc))
     await atomicWrite(join(this.snapDir, `${id}.json`), JSON.stringify(info))
+    // 上限を超えた古い版は消す(保存のたびに全状態を 2 ファイル書くので、放っておくと増え続ける)
+    try {
+      for (const old of (await this.listVersions()).slice(MAX_VERSIONS)) await this.deleteVersion(old.id)
+    } catch (err) {
+      console.error(`[room] 古い版の削除に失敗 ${this.id}`, err)
+    }
     return info
   }
   /** 版の内容で図形・ページ・コメントを置き換える(全接続者に同期される) */
