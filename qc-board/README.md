@@ -89,7 +89,7 @@ server/src/
 - アーカイブ: 完了・取消のカードを一覧の「アーカイブ」でボードから外す。一覧(チェックで表示)には残る
 - 変更履歴: 誰がいつ何を変えたかをサーバーが `data/rooms/<id>.log.jsonl` に追記(5MB で 5 世代ローテーション)。カード編集画面の「変更履歴」と `GET /api/rooms/:id/history` で参照
 - 状態の丸め: gembase の受付と依頼の状態から 7 つの表示に丸める。規則は `server/src/gembase/mapping.ts` の `displayState` 1 箇所
-- バックアップ: `QC_BACKUP_DIR`(この PC のローカルのフォルダ)を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持、既定 14、1 以上の整数)。コピーは `<日時>.partial` へ行い、全部できたときだけ `<日時>` に改名する(途中で失敗した半端な世代は残らず、世代数にも数えない)。失敗・成功が 24 時間(間隔が長ければ 間隔 + 1 時間)無いことは、管理者の `/api/health/detail` の `backup`(最後の試行・最後の成功)と管理者の画面の知らせに出て、認証なしの `/api/health` は `degraded` になる。`data/secret` は入れず、`data/client-key` は入れる。手動は `npm run backup`(保存先は 引数 > `QC_BACKUP_DIR` > `backups`)、管理者 API `POST /api/admin/backup`
+- バックアップ: `QC_BACKUP_DIR`(この PC のローカルのフォルダ)を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持、既定 14、1 以上の整数)。`<日時>` は日本時間で `+0900` を付ける(例 `2026-11-24T05-30-00+0900`)。コピーは `<日時>.partial` へ行い、全部できたときだけ `<日時>` に改名する(途中で失敗した半端な世代は残らず、世代数にも数えない)。サーバーから取るときは、部屋(`rooms/`)だけ、開いている部屋の保存を済ませ、コピーの間は `.yjs` と履歴の書込を止めて取る(`.tmp-` の一時ファイルは入れない)。失敗・成功が 24 時間(間隔が長ければ 間隔 + 1 時間)無いことは、管理者の `/api/health/detail` の `backup`(最後の試行・最後の成功)と管理者の画面の知らせに出て、認証なしの `/api/health` は `degraded` になる。`data/secret` は入れず、`data/client-key` は入れる。手動は `npm run backup`(保存先は 引数 > `QC_BACKUP_DIR` > `backups`)、管理者 API `POST /api/admin/backup`
 - 自動アーカイブ: `QC_AUTO_ARCHIVE_DAYS=N` で、完了・取消になってから(読み戻しがそれを見た時刻 `closedAt` から)N 日経ったカードを毎時アーカイブ。既定は 0(しない)。手動は `POST /api/admin/archive {days}`
 - PDF 図面: ドロップ・貼り付け・依頼フォーム添付で PDF をページごとに画像化して取り込む(ブラウザ側で変換、最大 10 ページ)
 - タブレット: 900px 以下でサイドバーを折りたたみ(☰)、2 本指でピンチズーム

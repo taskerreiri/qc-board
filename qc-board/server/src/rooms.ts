@@ -38,6 +38,8 @@ export interface RoomMeta {
 const DEFAULT_ROOMS = ['ボード1']
 /** 1 つのボードに残す版(スナップショット。復元前の自動保存も含む)の世代数。超えたら古い物から消す */
 export const MAX_VERSIONS = 50
+/** バックアップの静止(RoomManager.quiesce)を、解き忘れてもここで解く時間(ミリ秒) */
+const MAX_QUIESCE_MS = 60_000
 const PERSIST_DELAY_MS = 1000
 /** 読めた .yjs の控え(.yjs.bak)を作り直す間隔。.yjs が壊れていたら、ここまでの控えから開く */
 const BACKUP_INTERVAL_MS = 5 * 60_000
@@ -154,6 +156,8 @@ export class Room {
    * 同じ id でまたクライアントから現れたとき(取り消し・やり直し)は止めずに送る(同じ clientKey なので gembase は同じ受付を返す)
    */
   private readonly relinkable = new Set<string>()
+  /** バックアップの間、.yjs と履歴の書込を待たせるための門(RoomManager.quiesce が張る)。無ければ待たない */
+  writeGate: (() => Promise<void> | null) | null = null
   /**
    * 受付に紐付いた依頼カード(gembaseId あり)の、最後に見た中身(shapeId → JSON)。図形ごと消されたあとの Y.Map は toJSON が空になるので、
    * 消された物を archived で戻す(③-A135)ときと、履歴の削除の行に中身を残すときの元にする
@@ -555,6 +559,7 @@ export class Room {
     const text = entries.map((e) => JSON.stringify(e)).join('\n') + '\n'
     this.logQueue = this.logQueue
       .then(async () => {
+        await this.writeGate?.()
         await appendFile(this.logFile, text)
         // 100 回に 1 回だけサイズを確認してローテーション
         if (++this.logWrites % 100 === 0) await rotateLog(this.logFile, Room.LOG_MAX_BYTES, Room.LOG_GENERATIONS)
@@ -784,12 +789,22 @@ export class Room {
     }, PERSIST_DELAY_MS)
   }
 
-  async persist(): Promise<void> {
+  /** 保存は 1 つずつ(タイマーの保存と、閉じるときの保存・バックアップ前の保存が、同じファイルへ同時に rename しない) */
+  private persistChain: Promise<void> = Promise.resolve()
+
+  persist(): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
     }
+    const run = this.persistChain.then(() => this.persistNow())
+    this.persistChain = run
+    return run
+  }
+
+  private async persistNow(): Promise<void> {
     try {
+      await this.writeGate?.() // バックアップがコピーしている間は待つ(待ったあとの最新の状態を書く)
       await atomicWrite(this.file, Y.encodeStateAsUpdate(this.doc))
       this.persistFailing = false
       if (Date.now() - this.lastBackupAt >= BACKUP_INTERVAL_MS) await this.refreshBackup()
@@ -842,7 +857,35 @@ export class RoomManager {
   /** サーバー起点・load の変更で依頼カードが変わったときに呼ばれる(Room.onServerChange と同じ。部屋の id と Room つき) */
   onServerChange: ((roomId: string, shapeIds: string[], room: Room) => void) | null = null
 
+  /** バックアップの静止中の門。張られている間、開いている部屋の保存(.yjs・履歴)は解けるまで待つ */
+  private gate: Promise<void> | null = null
+
   constructor(private readonly dir: string) {}
+
+  /**
+   * バックアップ用の静止。開いている部屋の履歴と .yjs を保存し終えてから、解く関数を返すまで書込を止める(部屋の中身は止めない。メモリ上では普通に動き、解けたあとに保存される)。
+   * 返った関数で解く。解き忘れても MAX_QUIESCE_MS で解ける。同時に 2 つは張らず、先の静止が解けるのを待つ
+   */
+  async quiesce(): Promise<() => void> {
+    while (this.gate) await this.gate
+    await Promise.all(
+      [...this.live.values()].map(async (r) => {
+        await r.flushLog()
+        await r.persist()
+      })
+    )
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    this.gate = gate
+    const timer = setTimeout(() => release(), MAX_QUIESCE_MS)
+    timer.unref()
+    const release = (): void => {
+      clearTimeout(timer)
+      if (this.gate === gate) this.gate = null
+      open()
+    }
+    return release
+  }
 
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true })
@@ -902,6 +945,7 @@ export class RoomManager {
     room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
     room.onRestored = () => this.onRestored?.(id)
     room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)
+    room.writeGate = () => this.gate
     try {
       const recovered = await room.load()
       if (recovered) this.recovered.set(id, { id, at: new Date().toISOString(), kind: 'corrupt', ...recovered })

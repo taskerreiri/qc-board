@@ -3,9 +3,14 @@ import { existsSync } from 'node:fs'
 import { retryTransient } from './atomic-write'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-/** 完成した世代の名前(<日時> か、同じ秒に 2 回取ったときの <日時>-<番号>)。作りかけ(.partial)は含めない */
-const GENERATION = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(-\d+)?$/
+/**
+ * 完成した世代の名前(<日時> か、同じ秒に 2 回取ったときの <日時>-<番号>)。作りかけ(.partial)は含めない。
+ * <日時> は日本時間で +0900 を付ける(YYYY-MM-DDTHH-MM-SS+0900)。以前の形(オフセット無し・UTC)の世代も、同じ世代として数える
+ */
+const GENERATION = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(\+0900)?(-\d+)?$/
 const PARTIAL_SUFFIX = '.partial'
+/** 書込の途中の一時ファイル(atomic-write.ts の <file>.tmp-<pid>-<n>) */
+const TEMP_FILE = /\.tmp-\d+-\d+$/
 /**
  * 取り残された作りかけは、これより古い物だけ片付ける(別のプロセスが今コピーしている物を消さない)。
  * 古さは、フォルダ自身ではなく中の一番新しい更新で見る(フォルダの更新時刻は、中の深い所に書いても動かない)。実際のコピーの時間より十分長く取る
@@ -14,6 +19,19 @@ const STALE_PARTIAL_MS = 6 * 3600_000
 
 /** 同じバックアップ先への実行を 1 つずつにする(手動と定期が、同じ名前の世代を取り合わない) */
 const queues = new Map<string, Promise<unknown>>()
+
+/** 世代の名前に使う日時: 日本時間(UTC+9)。端末の時間帯に依らない。例 2026-11-24T05-30-00+0900 */
+function generationStamp(nowMs: number = Date.now()): string {
+  return new Date(nowMs + 9 * 3600_000).toISOString().replace(/[:.]/g, '-').slice(0, 19) + '+0900'
+}
+
+/**
+ * 稼働中の部屋のコピーを静止して取るための頼み。呼ぶと、開いている部屋の保存が済み、解く関数を返すまで書込(.yjs・履歴)が止まる。
+ * 無ければ(稼働していない・別のプロセスから取る)、そのままコピーする(.yjs は rename で置き換えるので、切れたファイルにはならない)
+ */
+export interface BackupOptions {
+  quiesce?: () => Promise<() => void>
+}
 
 /** child が parent と同じか、その中にあるか(文字列の前方一致ではなく、パスの関係で見る。D:/bk に D:/bk2 は含まれない) */
 function isInside(parent: string, child: string): boolean {
@@ -28,10 +46,10 @@ function isInside(parent: string, child: string): boolean {
  * まず <日時>.partial へコピーし、全部コピーできたときだけ <日時> に改名する(途中で落ちた半端なフォルダが 1 世代として数えられない)。
  * 失敗したら作りかけを消して投げる(古い世代の削除はコピーが成功したあとだけ)。keep は 1 以上の整数(0 や数でない値は、作ったばかりの世代まで消す)。
  */
-export async function backup(dataDir: string, backupDir: string, keep: number): Promise<string> {
+export async function backup(dataDir: string, backupDir: string, keep: number, options: BackupOptions = {}): Promise<string> {
   if (!Number.isInteger(keep) || keep < 1) throw new Error('keep must be an integer >= 1')
   const key = resolve(backupDir)
-  const run = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => backupOnce(dataDir, backupDir, keep))
+  const run = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => backupOnce(dataDir, backupDir, keep, options))
   queues.set(key, run)
   try {
     return await run
@@ -40,8 +58,8 @@ export async function backup(dataDir: string, backupDir: string, keep: number): 
   }
 }
 
-async function backupOnce(dataDir: string, backupDir: string, keep: number): Promise<string> {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+async function backupOnce(dataDir: string, backupDir: string, keep: number, options: BackupOptions): Promise<string> {
+  const stamp = generationStamp()
   await mkdir(backupDir, { recursive: true })
   await sweepStalePartials(backupDir)
   let dest = join(backupDir, stamp)
@@ -49,14 +67,27 @@ async function backupOnce(dataDir: string, backupDir: string, keep: number): Pro
   const partial = dest + PARTIAL_SUFFIX
   const resolvedBackup = resolve(backupDir)
   const secretFile = join(resolve(dataDir), 'secret')
+  const roomsDir = join(resolve(dataDir), 'rooms')
+  // 書込の途中の一時ファイル(<名前>.tmp-<pid>-<n>)は、書き切る前の姿なのでコピーしない
+  const isTemp = (src: string): boolean => TEMP_FILE.test(src)
   try {
+    // 部屋(rooms/)以外を先にコピーする。添付などは大きく時間がかかるので、その間は書込を止めない
     await cp(dataDir, partial, {
       recursive: true,
       // Cookie の署名鍵(data/secret)は除外(戻すと全員が再ログインになるだけ)。名前の末尾が secret なだけの物(添付の id など)は入れる。
       // clientKey の鍵(client-key)は入れる(戻さないと送信待ちが二重に作られうる)。
       // バックアップ先が data/ の中にある場合は、その中身を除外(自分自身を入れない)
-      filter: (src) => resolve(src) !== secretFile && !isInside(resolvedBackup, resolve(src))
+      filter: (src) => resolve(src) !== secretFile && !isInside(roomsDir, resolve(src)) && !isInside(resolvedBackup, resolve(src)) && !isTemp(src)
     })
+    // 部屋は、静止してコピーする(開いている部屋の保存を済ませ、コピーの間は .yjs と履歴の書込を止める)。解くのは成功しても失敗しても
+    if (existsSync(roomsDir)) {
+      const release = options.quiesce ? await options.quiesce() : undefined
+      try {
+        await cp(roomsDir, join(partial, 'rooms'), { recursive: true, filter: (src) => !isTemp(src) && !isInside(resolvedBackup, resolve(src)) })
+      } finally {
+        release?.()
+      }
+    }
     // コピーの直後は、ウイルス対策などがフォルダを一瞬掴んで rename が EPERM になることがある(一時の失敗は再試行)
     await retryTransient(() => rename(partial, dest))
   } catch (err) {

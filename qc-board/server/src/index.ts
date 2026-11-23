@@ -86,7 +86,8 @@ const backupStatus = new BackupStatus({ enabled: Boolean(BACKUP_DIR) && BACKUP_I
 async function runBackup(): Promise<string | null> {
   if (!BACKUP_DIR) return null
   try {
-    const dest = await backup(DATA_DIR, BACKUP_DIR, BACKUP_KEEP)
+    // 部屋のコピーは、開いている部屋の保存を済ませ、コピーの間は書込を止めて取る
+    const dest = await backup(DATA_DIR, BACKUP_DIR, BACKUP_KEEP, { quiesce: () => rooms.quiesce() })
     backupStatus.recordSuccess()
     console.log(`[backup] ${dest}`)
     return dest
