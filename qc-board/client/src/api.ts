@@ -1,4 +1,4 @@
-import type { SyncHealthView } from './cardView'
+import type { AdminHealthView } from './cardView'
 
 export interface RoomMeta {
   id: string
@@ -140,13 +140,13 @@ export async function sendCard(roomId: string, shapeId: string): Promise<CardSta
   return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/cards/${encodeURIComponent(shapeId)}/send`, { method: 'POST' }))
 }
 
-/** 管理者だけの死活監視の詳細(/api/health/detail)の、読み戻しの状態。管理者でない・読めなければ null(知らせを出さない) */
-export async function fetchSyncHealth(): Promise<SyncHealthView | null> {
+/** 管理者だけの死活監視の詳細(/api/health/detail)。管理者でない・読めなければ null(知らせを出さない) */
+export async function fetchAdminHealth(): Promise<AdminHealthView | null> {
   try {
     const r = await fetch('/api/health/detail')
     if (!r.ok) return null
-    const body = (await r.json()) as { sync?: SyncHealthView }
-    return body.sync ?? null
+    const body = (await r.json()) as Partial<AdminHealthView>
+    return body.roomStore && body.sync ? (body as AdminHealthView) : null
   } catch {
     return null
   }

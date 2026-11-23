@@ -6,6 +6,7 @@ import {
   cardParamRequested,
   intakeActions,
   isFatalPollError,
+  adminBannerLines,
   formSignature,
   networkFailureNote,
   newSubmissionId,
@@ -488,4 +489,53 @@ test('BoardPage: 依頼者(管理者でない人)が /b/<id> を開いたら、�
   const effects = src.split('useEffect(').filter((e) => e.includes('listRooms()') || e.includes('fetchBoardConfig()'))
   assert.equal(effects.length, 2)
   for (const e of effects) assert.ok(e.includes("user.role !== 'admin'"), e.slice(0, 80))
+})
+
+// ---- adminBannerLines(管理者の画面の知らせ。③-A08・A10 follow-up) -------------------------------
+const calm = {
+  degraded: false,
+  roomStore: { failed: [], persistFailures: 0, persistFailing: false },
+  sync: { ok: true, lastPullOkAt: null, pullFailing: false, pullFailKind: null, requestFailing: false, requestFailKind: null }
+}
+
+test('adminBannerLines: 何も無ければ空・読めていない(null)ときも空', () => {
+  assert.deepEqual(adminBannerLines(null), [])
+  assert.deepEqual(adminBannerLines(calm), [])
+})
+
+test('adminBannerLines: 壊れて開けない部屋(再起動まで閉じたまま・写しの名前・戻し方)と、読めないだけの部屋は別の文', () => {
+  const lines = adminBannerLines({
+    ...calm,
+    degraded: true,
+    roomStore: { ...calm.roomStore, failed: [{ id: 'b_abc', kind: 'corrupt', reason: 'RangeError', quarantine: 'b_abc.yjs.corrupt-0123456789ab' }, { id: 'b_def', kind: 'unreadable', reason: 'Error (EPERM)', quarantine: '' }] }
+  })
+  assert.equal(lines.length, 2)
+  assert.ok(lines[0]!.includes('b_abc') && lines[0]!.includes('壊れて') && lines[0]!.includes('再起動') && lines[0]!.includes('b_abc.yjs.corrupt-0123456789ab') && lines[0]!.includes('deploy.md'), lines[0])
+  assert.ok(lines[1]!.includes('b_def') && lines[1]!.includes('読めません') && lines[1]!.includes('EPERM') && !lines[1]!.includes('再起動'), lines[1])
+})
+
+test('adminBannerLines: 保存の失敗は、残っていない可能性と回数。失敗が過去のもの(persistFailing でない)なら出さない', () => {
+  const now = adminBannerLines({ ...calm, degraded: true, roomStore: { ...calm.roomStore, persistFailing: true, persistFailures: 3 } })
+  assert.equal(now.length, 1)
+  assert.ok(now[0]!.includes('保存に失敗') && now[0]!.includes('3 回'), now[0])
+  assert.deepEqual(adminBannerLines({ ...calm, roomStore: { ...calm.roomStore, persistFailures: 3 } }), [])
+})
+
+test('adminBannerLines: gembase の読み戻しは猶予(sync.ok:false)を過ぎてから。3 種の文は重ねて出る', () => {
+  const sync = { ok: false, lastPullOkAt: null, pullFailing: true, pullFailKind: 'token', requestFailing: false, requestFailKind: null }
+  const lines = adminBannerLines({
+    degraded: true,
+    roomStore: { failed: [{ id: 'b_abc', kind: 'corrupt', reason: 'x', quarantine: 'q' }], persistFailures: 1, persistFailing: true },
+    sync
+  })
+  assert.equal(lines.length, 3)
+  assert.ok(lines[2]!.includes('gembase と読み戻せていません'))
+  assert.deepEqual(adminBannerLines({ ...calm, sync: { ...sync, ok: true } }), [])
+})
+
+test('docs/deploy.md: 壊れたボードが再起動まで閉じたままであることと、戻し方(控え・写し・バックアップ)を書いてある', () => {
+  const doc = readFileSync(fileURLToPath(new URL('../../docs/deploy.md', import.meta.url)), 'utf8')
+  assert.ok(doc.includes('壊れたボード'))
+  assert.ok(doc.includes('再起動するまで'))
+  assert.ok(doc.includes('.yjs.bak') && doc.includes('.corrupt-') && doc.includes('backups'))
 })

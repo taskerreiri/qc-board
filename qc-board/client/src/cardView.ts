@@ -71,6 +71,39 @@ export function syncBannerText(h: SyncHealthView | null | undefined): string | n
   return null
 }
 
+/** 管理者だけの /api/health/detail の、画面が使う部分 */
+export interface AdminHealthView {
+  degraded: boolean
+  roomStore: {
+    failed: Array<{ id: string; kind: 'corrupt' | 'unreadable'; reason: string; quarantine: string }>
+    persistFailures: number
+    persistFailing: boolean
+  }
+  sync: SyncHealthView
+}
+
+/**
+ * 管理者の画面の上に出す知らせ(1 件 1 文)。壊れて開けない部屋(再起動まで閉じたまま)・読めないだけの部屋・保存の失敗・
+ * gembase の読み戻し(猶予を過ぎたとき)。何も無ければ空
+ */
+export function adminBannerLines(h: AdminHealthView | null | undefined): string[] {
+  if (!h) return []
+  const lines: string[] = []
+  for (const f of h.roomStore.failed) {
+    lines.push(
+      f.kind === 'corrupt'
+        ? `ボード ${f.id} のデータが壊れていて開けません。再起動するまで開かないままです(壊れた物の写し: ${f.quarantine || '作れませんでした'})。docs/deploy.md の「壊れたボード」を見て戻してください`
+        : `ボード ${f.id} のファイルを今は読めません(${f.reason})。しばらくしてやり直します`
+    )
+  }
+  if (h.roomStore.persistFailing) {
+    lines.push(`ボードの保存に失敗しています(これまでに ${h.roomStore.persistFailures} 回)。直した内容がディスクに残っていない可能性があります。ディスクの空き・ほかのソフトがファイルを使っていないかを確かめてください`)
+  }
+  const sync = syncBannerText(h.sync)
+  if (sync) lines.push(sync)
+  return lines
+}
+
 // ---- 同期の札 ------------------------------------------------------------------
 export type BadgeTone = 'info' | 'warn' | 'error'
 export interface SyncBadge {
