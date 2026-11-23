@@ -301,7 +301,7 @@ test('RequestSheet(③-A147): today は useToday() から取る(描画のたび�
 
 test('deepLinkStep(③-A149): 同期が済むまで何も言わない。無ければ待ち、形が不正なら即「無い」。「無い」と言ったあとに届いたカードは選ぶ', async () => {
   const { deepLinkStep } = await import('../../client/src/cardView')
-  const base = { requested: true, online: true, cardId: 's_1', card: null, settled: false, notice: 'none' as const }
+  const base = { requested: true, online: true, cardId: 's_1', card: null, settled: false, notice: 'none' as const, acted: false }
   assert.equal(deepLinkStep({ ...base, online: false }), 'idle', '同期の前は言わない')
   assert.equal(deepLinkStep({ ...base, requested: false }), 'idle')
   assert.equal(deepLinkStep(base), 'wait', '形が合って無い: 少し待つ')
@@ -313,6 +313,9 @@ test('deepLinkStep(③-A149): 同期が済むまで何も言わない。無け�
   assert.equal(deepLinkStep(after), 'idle', '届かないあいだは何もしない')
   assert.equal(deepLinkStep({ ...after, card: { archived: false } }), 'select', '遅れて届いたカードを選ぶ')
   assert.equal(deepLinkStep({ ...after, card: { archived: true } }), 'archived')
+  // 知らせが出てから利用者が選んだ・触った・動かしたなら、遅れて届いたカードで奪わない
+  assert.equal(deepLinkStep({ ...after, acted: true, card: { archived: false } }), 'idle')
+  assert.equal(deepLinkStep({ ...after, acted: true, card: { archived: true } }), 'idle')
   // 選んだあとは 1 回だけ(利用者が動かした画面を引き戻さない)
   assert.equal(deepLinkStep({ ...base, settled: true, card: { archived: false } }), 'idle')
   assert.equal(deepLinkStep({ ...base, settled: true, notice: 'archived', card: { archived: true } }), 'idle')
@@ -321,6 +324,8 @@ test('deepLinkStep(③-A149): 同期が済むまで何も言わない。無け�
 test('BoardPage(③-A149): DeepLink は deepLinkStep で決める(online は最初の同期のあと)', async () => {
   const src = await readClient('pages/BoardPage.tsx')
   assert.ok(src.includes('deepLinkStep({ requested, online: snap.status === \'online\''))
+  assert.ok(src.includes('acted: acted.current'), '知らせのあとの利用者の操作を見る')
+  assert.ok(src.includes("addEventListener('pointerdown', mark, true)"))
   const editorSrc = await readClient('canvas/editor.ts')
   assert.match(editorSrc, /status === 'connected' && this\.provider\.synced\) this\.setLink\('online'\)/)
 })

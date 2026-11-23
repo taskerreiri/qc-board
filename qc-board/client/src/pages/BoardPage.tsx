@@ -247,6 +247,9 @@ function DeepLink({ editor }: { editor: Editor }): JSX.Element | null {
   const cardId = parseCardParam(search)
   const [notice, setNotice] = useState<'none' | 'missing' | 'archived'>('none')
   const handled = useRef(false)
+  // 「見つかりません」を出してから、利用者が触った・キーを押した・選択を変えた(③-A149)。そうなら、遅れて届いたカードで奪わない
+  const acted = useRef(false)
+  const selectionAtNotice = useRef('')
   const timer = useRef<number | null>(null)
   const stopTimer = () => {
     if (timer.current !== null) window.clearTimeout(timer.current)
@@ -257,7 +260,7 @@ function DeepLink({ editor }: { editor: Editor }): JSX.Element | null {
     const shape = cardId ? snap.byId.get(cardId) : undefined
     const card = shape?.type === 'request-card' ? (shape as RequestCardShape) : null
     // status が online になるのは最初の同期(provider.synced)が済んでから。それより前に「見つかりません」は言わない(③-A149)
-    const step = deepLinkStep({ requested, online: snap.status === 'online', cardId, card, settled: handled.current, notice })
+    const step = deepLinkStep({ requested, online: snap.status === 'online', cardId, card, settled: handled.current, notice, acted: acted.current })
     if (step === 'idle') return
     if (step === 'select' || step === 'archived') {
       handled.current = true
@@ -282,6 +285,30 @@ function DeepLink({ editor }: { editor: Editor }): JSX.Element | null {
       }, 1500)
     }
   }, [requested, cardId, snap.status, snap.byId, editor, notice])
+  // 「見つかりません」の間に、利用者が触る・キーを押す・選択を変えたら、あとで届いたカードで選択や表示位置を奪わない
+  const selectionKey = snap.selection.join(',')
+  useEffect(() => {
+    if (notice !== 'missing') {
+      acted.current = false
+      return
+    }
+    selectionAtNotice.current = selectionKey
+    const mark = () => {
+      acted.current = true
+    }
+    window.addEventListener('pointerdown', mark, true)
+    window.addEventListener('keydown', mark, true)
+    window.addEventListener('wheel', mark, true)
+    return () => {
+      window.removeEventListener('pointerdown', mark, true)
+      window.removeEventListener('keydown', mark, true)
+      window.removeEventListener('wheel', mark, true)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notice])
+  useEffect(() => {
+    if (notice === 'missing' && selectionKey !== selectionAtNotice.current) acted.current = true
+  }, [notice, selectionKey])
   // 画面を離れるときに待ちを残さない
   useEffect(() => stopTimer, [])
 

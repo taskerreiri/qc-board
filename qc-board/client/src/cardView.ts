@@ -266,11 +266,13 @@ export function deepLinkStep(a: {
   /** もう結論を出した(選んだ・外されていると言った・見つからないと言った) */
   settled: boolean
   notice: 'none' | 'missing' | 'archived'
+  /** 「見つかりません」を出してから、利用者が選んだ・触った・動かした(遅れて届いたカードで選択や表示位置を奪わない) */
+  acted: boolean
 }): DeepLinkStep {
   if (!a.requested || !a.online) return 'idle'
   if (a.card) {
     // 「見つかりません」と言ったあとでカードが届いたら、選び直す(ほかの人が作った・遅れて届いた)。それ以外は 1 回だけ
-    if (a.settled && a.notice !== 'missing') return 'idle'
+    if (a.settled && (a.notice !== 'missing' || a.acted)) return 'idle'
     return a.card.archived ? 'archived' : 'select'
   }
   if (a.settled) return 'idle'
