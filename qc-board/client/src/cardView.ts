@@ -359,3 +359,30 @@ export function attachProgressLabel(p: AttachProgress | null): string | null {
   if (p.phase === 'convert') return '図面を準備しています…'
   return `図面を上げています(${p.done}/${p.total}${p.failed > 0 ? `・失敗 ${p.failed} 枚` : ''})`
 }
+
+// ---- 同期の失敗・待ちを盤面で見せる印(③-A67) ---------------------------------------------------
+export type SyncFlag = 'error' | 'warn' | 'pending'
+
+/**
+ * 盤面のカードに重ねる印の種類。札(下端の小さな文字)は縮小で読めないので、枠の形と色で見せる。
+ * error = エラー(破線の赤)、warn = 下書き・旧番号(破線の黄)、pending = 送信待ち・更新待ち(点線の青)。同期済みは null
+ */
+export function syncFlag(card: Pick<RequestCardShape, 'syncState' | 'syncError'>): SyncFlag | null {
+  switch (card.syncState) {
+    case 'エラー':
+      return 'error'
+    case '下書き':
+    case '旧番号':
+      return 'warn'
+    case '送信待ち':
+    case '更新待ち':
+      return 'pending'
+    default:
+      return null
+  }
+}
+
+/** 統括の手が要るカード(エラー・下書き・旧番号)。送信待ち・更新待ちは待てば済むので含めない。ボードから外したカードは含めない */
+export function needsAction(card: Pick<RequestCardShape, 'syncState' | 'archived'>): boolean {
+  return !card.archived && (card.syncState === 'エラー' || card.syncState === '下書き' || card.syncState === '旧番号')
+}

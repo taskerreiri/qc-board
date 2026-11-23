@@ -5,9 +5,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { OFFLINE_NOTE, removeCardsMessage, requestCardsToRemove, sessionCheckDue, uploadFailureMessage } from '../../client/src/cardView'
+import { needsAction, syncFlag } from '../../client/src/cardView'
 import { attachProgressLabel } from '../../client/src/cardView'
 import { MAX_PDF_PAGES, emptyReport, importNoteLines, needsLogin, pagesToImport } from '../../client/src/canvas/importReport'
-import { WS_SESSION_ENDED } from '../../shared/vocab'
+import { WS_SESSION_ENDED, type SyncState } from '../../shared/vocab'
 
 test('sessionCheckDue: 4001 以外で 2 回続けて切れたら確かめる。1 回の瞬断・4001(別経路)では確かめない(③-A58)', () => {
   assert.equal(sessionCheckDue(1006, 1), false)
@@ -80,4 +81,26 @@ test('attachProgressLabel: 変換中・上げている最中(2/5)・失敗の枚
   assert.equal(attachProgressLabel({ phase: 'convert', done: 0, total: 0, failed: 0 }), '図面を準備しています…')
   assert.equal(attachProgressLabel({ phase: 'upload', done: 2, total: 5, failed: 0 }), '図面を上げています(2/5)')
   assert.equal(attachProgressLabel({ phase: 'upload', done: 3, total: 5, failed: 1 }), '図面を上げています(3/5・失敗 1 枚)')
+})
+
+test('syncFlag: エラーは error、下書き・旧番号は warn、送信待ち・更新待ちは pending、同期済みは null(③-A67)', () => {
+  const f = (syncState: SyncState) => syncFlag({ syncState, syncError: '' })
+  assert.equal(f('エラー'), 'error')
+  assert.equal(f('下書き'), 'warn')
+  assert.equal(f('旧番号'), 'warn')
+  assert.equal(f('送信待ち'), 'pending')
+  assert.equal(f('更新待ち'), 'pending')
+  assert.equal(f(''), null)
+  assert.equal(syncFlag({ syncState: '', syncError: '仕分け後は朝の画面で直してください' }), null, '同期済みで理由だけある(札は出る)カードは印にしない')
+})
+
+test('needsAction: 要対応はエラー・下書き・旧番号(送信待ち・更新待ちは待てば済むので数えない)。ボードから外したカードは数えない(③-A67)', () => {
+  const c = (syncState: SyncState, archived = false) => ({ syncState, archived })
+  assert.equal(needsAction(c('エラー')), true)
+  assert.equal(needsAction(c('下書き')), true)
+  assert.equal(needsAction(c('旧番号')), true)
+  assert.equal(needsAction(c('送信待ち')), false)
+  assert.equal(needsAction(c('更新待ち')), false)
+  assert.equal(needsAction(c('')), false)
+  assert.equal(needsAction(c('エラー', true)), false)
 })

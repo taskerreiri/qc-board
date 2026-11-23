@@ -475,6 +475,8 @@ function Canvas({ editor, demo, readonly: baseReadonly, onStatus, onPeers }: Boa
     return exportPng(editor, layer, shapes, size, scope === 'selection' ? '選択範囲' : 'ボード')
   }
   ;(window as unknown as { __qcExport?: typeof doExport }).__qcExport = doExport
+  // 試験用: 盤面に描かれている同期の印(名前 sync-flag-<種類>)の図形 id(Konva は DOM に出ないので、ここから読む)
+  ;(window as unknown as { __qcSyncFlags?: (kind: string) => Array<string | null> }).__qcSyncFlags = (kind) => (stageRef.current?.find(`.sync-flag-${kind}`) ?? []).map((n) => shapeIdOf(n))
 
   const onSaveTemplate = () => {
     const sel = editor.getSelectedShapes()

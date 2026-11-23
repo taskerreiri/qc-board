@@ -1515,6 +1515,56 @@ trailer << /Root 1 0 R >>
     const saved = walk(dataDir)
     ok(`保存したデータ(${saved.length} ファイル: ボード・履歴・版・アップロード)にトークン・パスワードが入っていない`, saved.length > 0 && saved.every((f) => secrets.every((s) => !readFileSync(f).includes(s))))
   }
+  // ---- 同期の失敗・待ちは、盤面で札を読まなくても分かる(③-A67) ------------------------------
+  {
+    // gembase の側で受付が消えたカード = 読み戻しで エラー。同じ盤面に、同期済みのカードがあっても印は付かない
+    const mk = await api(`/api/rooms/${roomId}/requests`, { method: 'POST', cookie: await cookieOf(a), body: { project: '試験工事', requester: 'admin1', partNo: 'Z9-FLAG', inspMethod: '外観', dueDate: isoDay(30), priority: '通常', images: [] } })
+    ok('印の試験用の依頼を出せる', mk.status === 201)
+    const flagId = (await mk.json()).id
+    const flagIntake = await waitFor(() => g.intakes().find((r) => itemValue(r, 'target_id') === 'Z9-FLAG') ?? null, 20000, '受付ができる')
+    await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id)?.syncState === '', flagId), 20000, '同期済み')
+    ok('同期済みのカードには印が無い', !(await a.evaluate((id) => window.__qcSyncFlags('error').includes(id) || window.__qcSyncFlags('warn').includes(id) || window.__qcSyncFlags('pending').includes(id), flagId)))
+    g.removeIntake(flagIntake.id)
+    ok('受付が消えるとカードは エラー になる', await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id)?.syncState === 'エラー', flagId), 30000, 'エラー'))
+    ok('エラーのカードに、盤面の印(sync-flag-error)が出る', await waitFor(() => a.evaluate((id) => window.__qcSyncFlags('error').includes(id), flagId)))
+    // 縮小しても、枠の色が画素に残る(札の文字は読めなくなっても、赤い破線の枠で分かる)
+    const reds = async () => {
+      await a.evaluate((id) => { const ed = window.__qcEditor; ed.zoomTo(id); ed.selectNone(); ed.setCamera({ scale: 0.15 }) }, flagId)
+      await settle(a)
+      await a.evaluate((id) => { const ed = window.__qcEditor; const s = ed.getShape(id); const c = ed.pageToScreen({ x: s.x + s.w / 2, y: s.y + s.h / 2 }); const v = ed.getViewport(); ed.setCamera({ x: ed.getSnapshot().camera.x + (v.w / 2 - c.x), y: ed.getSnapshot().camera.y + (v.h / 2 - c.y) }) }, flagId)
+      await settle(a)
+      return a.evaluate((id) => {
+        const ed = window.__qcEditor
+        const s = ed.getShape(id)
+        const p0 = ed.pageToScreen({ x: s.x, y: s.y })
+        const p1 = ed.pageToScreen({ x: s.x + s.w, y: s.y + s.h })
+        const rect = document.querySelector('.board').getBoundingClientRect()
+        let n = 0
+        for (const cv of document.querySelectorAll('.board canvas')) {
+          const k = cv.width / rect.width
+          const ctx = cv.getContext('2d')
+          const x = Math.max(0, Math.floor((p0.x - 4) * k)), y = Math.max(0, Math.floor((p0.y - 8) * k))
+          const w = Math.max(1, Math.ceil((p1.x - p0.x + 14) * k)), h = Math.max(1, Math.ceil((p1.y - p0.y + 16) * k))
+          const data = ctx.getImageData(x, y, Math.min(w, cv.width - x), Math.min(h, cv.height - y)).data
+          for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 200 && data[i] > 150 && data[i + 1] < 120 && data[i + 2] < 100) n++
+        }
+        return n
+      }, flagId)
+    }
+    const n = await reds()
+    ok(`縮小(15%)でも、エラーのカードの赤い枠が描かれている(赤い画素 ${n})`, n >= 15)
+    await a.evaluate((id) => window.__qcEditor.zoomTo(id), flagId)
+    // 一覧の「要対応 N」と絞り込み
+    const att = await waitFor(() => a.evaluate(() => document.querySelector('[data-testid="attention-count"]')?.textContent ?? ''), 20000, '要対応の件数')
+    const attN = Number(att.replace(/\D+/g, ''))
+    ok(`一覧の見出しに「要対応 N」の件数が出る(${att})`, attN >= 1)
+    await a.click('[data-testid="attention-count"]')
+    ok('「要対応」を押すと、エラー・下書き・旧番号のカードだけに絞られる', await waitFor(async () => (await a.locator('[data-testid="sheet-row"]').count()) === attN, 10000, '絞り込みの行数'))
+    await a.click('[data-testid="attention-count"]')
+    ok('もう一度押すと絞り込みが外れる', await waitFor(async () => (await a.locator('[data-testid="sheet-row"]').count()) > attN, 10000, '絞り込み解除'))
+    await a.evaluate((id) => { window.__qcEditor.selectNone(); window.__qcEditor.deleteShapes([id]) }, flagId)
+  }
+
   // ---- サーバーを再起動したあと、開きっぱなしの画面はログインへ戻る(③-A58) ----------------------
   // 最後に置く(サーバーを止めて起こし直すので、ここから先のログ・保存データの検査はしない)
   {

@@ -283,6 +283,8 @@ button { font: inherit; }
 .tab { font: inherit; font-size: 12px; padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; color: var(--qc-muted); }
 .tab[data-active='true'] { background: var(--qc-panel); color: var(--qc-text); box-shadow: 0 1px 2px rgba(20,20,19,.08); }
 .counts__item--overdue { background: var(--qc-red-soft); color: var(--qc-red); font-weight: 600; }
+.counts__item--attention { border: 1px dashed var(--qc-red); background: var(--qc-red-soft); color: var(--qc-red); font: inherit; font-size: inherit; font-weight: 600; cursor: pointer; }
+.counts__item--attention[data-active='true'] { background: var(--qc-red); color: #fff; }
 .sheet__bulk { display: flex; align-items: center; gap: 8px; padding: 5px 12px; font-size: 12px; background: var(--qc-accent-soft); border-bottom: 1px solid var(--qc-border); flex-wrap: wrap; }
 .sheet__bulk select, .sheet__bulk input { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--qc-border); border-radius: 6px; background: #fff; }
 .sheet__bulk-assign { display: flex; gap: 4px; }

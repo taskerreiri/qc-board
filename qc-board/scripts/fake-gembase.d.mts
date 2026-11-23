@@ -54,6 +54,7 @@ export interface FakeGembase {
   addRequest(intakeId: string, status: string): FakeRecord
   setRequestStatus(requestId: string, status: string): void
   changeIntake(id: string, fields: Record<string, unknown>): void
+  removeIntake(id: string): void
   lockNextPut(id: string, app?: 'intake' | 'request'): void
   loseNextResponse(method?: 'POST' | 'PUT'): void
   close(): Promise<void>
