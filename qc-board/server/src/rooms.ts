@@ -673,11 +673,20 @@ export class Room {
     if (!existsSync(this.snapDir)) return
     for (const f of (await readdir(this.snapDir)).filter((n) => n.endsWith('.json'))) {
       const path = join(this.snapDir, f)
+      // 読めなかった(使用中・権限の一時の拒否が続く・そのほか)ことは「壊れている」ではない。名前つきの良い版を消さないよう、飛ばす。
+      // 消すのは、読めたうえで JSON として壊れている・形が違う物だけ(R6-110)
+      let bytes: Uint8Array | null
       try {
-        const info = JSON.parse(await readFile(path, 'utf8')) as Partial<VersionInfo> | null
+        bytes = await readFileIfExists(path)
+      } catch {
+        continue
+      }
+      if (bytes === null) continue // 調べている間に消えた
+      try {
+        const info = JSON.parse(Buffer.from(bytes).toString('utf8')) as Partial<VersionInfo> | null
         if (info && typeof info.id === 'string' && typeof info.ts === 'number') continue
       } catch {
-        /* 壊れている */
+        /* 読めたが JSON として壊れている */
       }
       try {
         if (now - (await stat(path)).mtimeMs <= BROKEN_VERSION_KEEP_MS) continue
