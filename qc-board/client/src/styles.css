@@ -32,7 +32,9 @@ body { background: var(--qc-bg); overflow: hidden; -webkit-font-smoothing: antia
 button { font: inherit; }
 
 /* ---- ランディング ---- */
-.landing { height: 100%; display: grid; place-items: center; }
+/* 入り口(ログイン・ボード一覧・完了画面): 画面が低い・項目が多いときは中でスクロールする。中央寄せは margin:auto(grid の place-items だと、はみ出した上端に届かない) */
+.landing { height: 100%; display: flex; overflow: auto; }
+.landing > * { margin: auto; flex: none; }
 .landing__card {
   width: min(460px, 92vw); background: var(--qc-panel); border: 1px solid var(--qc-border);
   border-radius: var(--radius); padding: 28px 32px; box-shadow: var(--shadow);
@@ -253,7 +255,8 @@ button { font: inherit; }
 .history__when { color: var(--qc-faint); }
 
 /* ---- 依頼フォーム ---- */
-.landing--top { align-items: start; padding: 24px 0; overflow: auto; }
+.landing--top { padding: 24px 0; }
+.landing--top > * { margin: 0 auto; align-self: flex-start; }
 .form { display: flex; flex-direction: column; gap: 12px; width: min(560px, 94vw); }
 .form__row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .form .field input, .form .field select, .form .field textarea { font: inherit; font-size: 15px; padding: 10px 12px; border: 1px solid var(--qc-border); border-radius: 8px; background: #fff; }
@@ -449,4 +452,18 @@ a.btn { display: inline-block; text-decoration: none; color: var(--qc-text); }
 @media (max-width: 600px) {
   .landing__card { box-sizing: border-box; padding: 20px 16px; }
   .card-banner { border-radius: 14px; }
+}
+
+/* ---- タッチ: 押す所は 44px 以上(③-A144)・つまんで動かす所は指で届く大きさ(③-A145) ---- */
+.app__drawer-handle, .grid__resizer { touch-action: none; }
+@media (pointer: coarse) {
+  .btn, .link, .chip { min-height: 44px; min-width: 44px; }
+  .link { display: inline-flex; align-items: center; justify-content: center; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; }
+  a.btn { display: inline-flex; }
+  .swatch { position: relative; }
+  .swatch::after { content: ''; position: absolute; inset: -11px; }
+  .app__drawer-handle { top: -12px; height: 24px; }
+  .app__drawer-handle::after { top: 10px; }
+  .grid__resizer { right: -12px; width: 24px; }
 }

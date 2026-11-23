@@ -219,3 +219,36 @@ test('uploadImage: 失敗はサーバーの文をそのまま使う(415 の「�
     await assert.rejects(uploadImage(file), (e) => e instanceof ApiError && e.status === 502 && e.message === 'アップロードに失敗しました(502)')
   })
 })
+
+async function readClient(p: string): Promise<string> {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  return readFileSync(fileURLToPath(new URL(`../../client/src/${p}`, import.meta.url)), 'utf8')
+}
+
+test('CSS(③-A144): 指での操作(pointer: coarse)では .btn・.link・.chip が 44px 以上、.swatch は当たりを 44px に広げる', async () => {
+  const css = await readClient('styles.css')
+  const coarse = css.slice(css.indexOf('@media (pointer: coarse)'))
+  assert.ok(coarse.length > 0, '@media (pointer: coarse) がある')
+  assert.match(coarse, /\.btn, \.link, \.chip \{ min-height: 44px; min-width: 44px; \}/)
+  assert.match(coarse, /\.swatch::after \{[^}]*inset: -11px/)
+})
+
+test('CSS・ソース(③-A145): つまみに touch-action:none と広い当たり。ドロワー・列幅の両方が pointercancel でも監視を外す', async () => {
+  const css = await readClient('styles.css')
+  assert.match(css, /\.app__drawer-handle, \.grid__resizer \{ touch-action: none; \}/)
+  assert.match(css, /\(pointer: coarse\)[\s\S]*\.app__drawer-handle \{ top: -12px; height: 24px; \}/)
+  assert.match(css, /\(pointer: coarse\)[\s\S]*\.grid__resizer \{ right: -12px; width: 24px; \}/)
+  for (const f of ['pages/BoardPage.tsx', 'panel/RequestSheet.tsx']) {
+    const src = await readClient(f)
+    assert.ok(src.includes("window.addEventListener('pointercancel', up)"), `${f}: pointercancel を聞く`)
+    assert.ok(src.includes("window.removeEventListener('pointercancel', up)"), `${f}: 終わったら外す`)
+  }
+})
+
+test('CSS(③-A146): 入り口 .landing は中でスクロールでき、中央寄せは margin:auto(grid の place-items ではない)', async () => {
+  const css = await readClient('styles.css')
+  assert.match(css, /^\.landing \{[^}]*overflow: auto;[^}]*\}/m)
+  assert.match(css, /^\.landing > \* \{ margin: auto;/m)
+  assert.doesNotMatch(css.match(/^\.landing \{[^}]*\}/m)![0], /place-items/)
+})

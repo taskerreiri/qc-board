@@ -46,6 +46,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
       setDrawerH((h) => {
         try {
           localStorage.setItem(DRAWER_H_KEY, String(h))
@@ -57,6 +58,8 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    // ブラウザが縦・横のドラッグをスクロールとして取ると pointerup でなく pointercancel が来る。監視を外さないと、次に何かを押すまで指の動きで動き続ける(③-A145)
+    window.addEventListener('pointercancel', up)
   }
   const [drawerOpen, setDrawerOpen] = useState(() => {
     try {
