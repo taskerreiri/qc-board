@@ -750,6 +750,17 @@ export class Room {
   }
 }
 
+interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+function intersects(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
 /** ボード(ルーム)の生成・読込・永続化を担当 */
 export class RoomManager {
   private readonly live = new Map<string, Room>()
@@ -890,25 +901,37 @@ export class RoomManager {
       const existing = known ? room.getCard(known) : null
       if (existing) return existing
     }
-    const cards = room.listShapes().filter((s) => s.type === 'request-card' && !(s as RequestCardShape).archived)
-    const index = cards.length
-    const col = index % 4
-    const row = Math.floor(index / 4)
-    const x = 40 + col * (CARD_W + 30)
-    const y = 40 + row * (CARD_H + 30)
+    // 置き場所は「件数」ではなく、ボードに見えている依頼カード・画像の外接矩形を見て、空いている最初の升に決める
+    // (途中のカードをアーカイブしたあとも、動かされたカードの上にも重ならない)。アーカイブしたカードは見えないので避けない
+    const obstacles: Rect[] = room
+      .listShapes()
+      .filter((s) => (s.type === 'request-card' && !(s as RequestCardShape).archived) || s.type === 'image')
+      .map((s) => ({ x: s.x, y: s.y, w: s.w, h: s.h }))
+    let x = 0
+    let y = 0
+    for (let index = 0; ; index++) {
+      x = 40 + (index % 4) * (CARD_W + 30)
+      y = 40 + Math.floor(index / 4) * (CARD_H + 30)
+      const cell = { x, y, w: CARD_W, h: CARD_H }
+      if (!obstacles.some((o) => intersects(cell, o))) break
+    }
     let z = room.maxZ() + 1
     const now = Date.now()
     const linkedShapeIds: string[] = []
     let ix = 40 + 4 * (CARD_W + 30) + 40
     for (const img of images) {
       const k = Math.min(1, 300 / Math.max(img.w, img.h, 1))
+      const w = Math.round(img.w * k)
+      const h = Math.round(img.h * k)
+      // 画像は、カードの右の列から順に、先に置かれた物に重ならない位置へ(重なったら、その物の右へ送る)
+      for (let hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o)); hit; hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o))) ix = hit.x + hit.w + 20
       const shape: Shape = {
         ...defaultsFor('image'),
         id: `s_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
         x: ix,
         y,
-        w: Math.round(img.w * k),
-        h: Math.round(img.h * k),
+        w,
+        h,
         z: z++,
         by: user.name,
         updatedAt: now,
@@ -917,7 +940,8 @@ export class RoomManager {
       } as Shape
       room.putShape(shape, user.name)
       linkedShapeIds.push(shape.id)
-      ix += shape.w + 20
+      obstacles.push({ x: ix, y, w, h })
+      ix += w + 20
     }
     const card: RequestCardShape = {
       ...defaultsFor('request-card'),
