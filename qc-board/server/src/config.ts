@@ -8,8 +8,15 @@ function numEnv(env: Record<string, string | undefined>, name: string, fallback:
   return raw === undefined || raw === '' ? fallback : Number(raw)
 }
 
-/** 環境変数から読む設定(既定値つき) */
-export const PORT = Number(process.env['PORT'] ?? 3000)
+/**
+ * 待ち受けポート。既定は持たない(既定ポートの直書きは、ほかのサーバーとぶつかる)。無い・空なら NaN にし、起動時に PORT_REQUIRED_MESSAGE で止める。
+ * 文は scripts/windows/run.ps1 の Stop-Setup と同じ(常駐も手で起動も、同じ案内になる)
+ */
+export const PORT_REQUIRED_MESSAGE = '.env に PORT がありません。~/.claude/PORTS.md から採番して .env に書いてください(. C:/dev/tools/ports.ps1; Get-FreePort -Band proj で空きを調べ、台帳に書く)'
+export const PORT_GIVEN = (process.env['PORT']?.trim() ?? '') !== ''
+export const PORT = PORT_GIVEN ? Number(process.env['PORT']!.trim()) : NaN
+
+/** 環境変数から読む設定(既定値つき。PORT は除く) */
 export const DATA_DIR = resolve(process.env['QC_DATA_DIR'] ?? 'data')
 export const UPLOAD_DIR = join(DATA_DIR, 'uploads')
 export const CLIENT_DIR = resolve('dist/client')

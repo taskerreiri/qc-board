@@ -1,7 +1,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { atomicWrite } from './atomic-write'
 import type { IncomingMessage } from 'node:http'
 import type { NextFunction, Request, Response } from 'express'
 import { JwtVerifier } from 'aws-jwt-verify'
@@ -157,7 +158,7 @@ export async function loadOrCreateSecret(file: string): Promise<string> {
   if (existsSync(file)) return (await readFile(file, 'utf8')).trim()
   const secret = randomBytes(32).toString('hex')
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, secret, { mode: 0o600 })
+  await atomicWrite(file, secret, { mode: 0o600 })
   return secret
 }
 

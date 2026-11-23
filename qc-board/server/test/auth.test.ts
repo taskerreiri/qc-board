@@ -1136,7 +1136,7 @@ interface WsFixture {
   gate: { wait: Promise<void> | null }
 }
 
-async function wsSessionFixture(auth: Auth): Promise<WsFixture> {
+async function wsSessionFixture(auth: Auth, opts: { heartbeatMs?: number } = {}): Promise<WsFixture> {
   const connects: string[] = []
   const gate: WsFixture['gate'] = { wait: null }
   const rooms = {
@@ -1152,7 +1152,7 @@ async function wsSessionFixture(auth: Auth): Promise<WsFixture> {
   const server = createServer()
   const port = await listen(server)
   const publicUrl = `http://127.0.0.1:${port}`
-  attachWebSocket(server, auth, rooms, { port, publicUrl })
+  attachWebSocket(server, auth, rooms, { port, publicUrl }, opts)
   return { server, port, publicUrl, connects, gate }
 }
 
@@ -1164,6 +1164,48 @@ async function openSocket(f: WsFixture, cookie: string, roomId = 'r1'): Promise<
 }
 
 const stillOpen = async (p: Promise<number>): Promise<boolean> => (await Promise.race([p, new Promise((r) => setTimeout(() => r('open'), 150))])) === 'open'
+
+// ---- WebSocket: 生存確認と受信の上限(③-A138) ----
+test('WebSocket: ping に答えない接続(電源を落とした・スリープした端末)は、2 回返らなければ切る。答える接続は残る', async () => {
+  const s = setup()
+  const f = await wsSessionFixture(s.auth, { heartbeatMs: 40 })
+  try {
+    const a = await loginAs(s, 'alice')
+    const alive = await openSocket(f, a.cookie)
+    // 答えない端末: ping を受けても pong を返さない
+    const mute = new WebSocket(`ws://127.0.0.1:${f.port}/api/connect/r1`, { headers: { Cookie: a.cookie }, origin: f.publicUrl, autoPong: false })
+    const muteClosed = new Promise<number>((resolve) => mute.once('close', (code: number) => resolve(code)))
+    await once(mute, 'open')
+    const t0 = Date.now()
+    const code = await Promise.race([muteClosed, new Promise<string>((r) => setTimeout(() => r('still open'), 3000))])
+    assert.notEqual(code, 'still open', 'ping に答えない接続が切れない')
+    const took = Date.now() - t0
+    assert.ok(took >= 40, `2 回返らないうちに切れた(${took}ms)`)
+    assert.equal(await stillOpen(alive.closed), true, '答える接続まで切れた')
+    await new Promise((r) => setTimeout(r, 40 * 8)) // 何回も ping が来ても答えていれば残る
+    assert.equal(await stillOpen(alive.closed), true)
+    alive.ws.close()
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('WebSocket: 受信の上限は 16MiB。1MiB の更新は通り、17MiB の 1 通は 1009 で切れる', async () => {
+  const s = setup()
+  const f = await wsSessionFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    const ok = await openSocket(f, a.cookie)
+    ok.ws.send(Buffer.alloc(1024 * 1024))
+    assert.equal(await stillOpen(ok.closed), true, '1MiB で切れた')
+    ok.ws.close()
+    const big = await openSocket(f, a.cookie)
+    big.ws.send(Buffer.alloc(17 * 1024 * 1024))
+    assert.equal(await Promise.race([big.closed, new Promise<string>((r) => setTimeout(() => r('still open'), 3000))]), 1009)
+  } finally {
+    await close(f.server)
+  }
+})
 
 test('WebSocket: ログアウトすると、そのセッションの接続だけが切れる(ほかの人・別のセッションは残る)', async () => {
   const s = setup()

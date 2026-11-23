@@ -1,4 +1,4 @@
-import { copyFile, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 let seq = 0
@@ -41,16 +41,27 @@ export async function readFileIfExists(file: string): Promise<Uint8Array | null>
   }
 }
 
+/** 書き終えた一時ファイルの中身をディスクへ押し出す(電源断のあと、0 バイトのファイルが rename されて残らないように)。Windows の FlushFileBuffers は書込権限が要るので r+ で開く */
+async function fsyncFile(file: string): Promise<void> {
+  const fh = await retryTransient(() => open(file, 'r+'))
+  try {
+    await fh.sync()
+  } finally {
+    await fh.close()
+  }
+}
+
 /**
- * ファイルを「書いている途中の姿」を誰にも見せずに置き換える。同じフォルダの一時ファイルへ書き切ってから rename する。
+ * ファイルを「書いている途中の姿」を誰にも見せずに置き換える。同じフォルダの一時ファイルへ書き切り、fsync してから rename する。
  * 途中で止まっても(電源断・強制終了)、元のファイルは無傷のまま残る(一時ファイルが取り残されるだけ。sweepTemp が起動時に片付ける)。
  * 一時ファイルの名前は `<file>.tmp-…` で、`.meta.json`・`.json`・`.yjs` で終わらない(一覧の絞り込みに混ざらない)。
  * rename の一時の失敗(EBUSY・EPERM・EACCES)は再試行する
  */
-export async function atomicWrite(file: string, data: string | Uint8Array): Promise<void> {
+export async function atomicWrite(file: string, data: string | Uint8Array, opts: { mode?: number } = {}): Promise<void> {
   const tmp = `${file}.tmp-${process.pid}-${++seq}`
   try {
-    await writeFile(tmp, data)
+    await writeFile(tmp, data, opts.mode === undefined ? undefined : { mode: opts.mode })
+    await fsyncFile(tmp)
     await retryTransient(() => rename(tmp, file))
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => undefined)
@@ -63,6 +74,7 @@ export async function atomicCopy(from: string, to: string): Promise<void> {
   const tmp = `${to}.tmp-${process.pid}-${++seq}`
   try {
     await copyFile(from, tmp)
+    await fsyncFile(tmp)
     await retryTransient(() => rename(tmp, to))
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => undefined)

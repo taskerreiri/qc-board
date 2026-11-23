@@ -51,6 +51,7 @@
 | セッション期限 | 12 時間。期限は Cookie の署名対象に含むため延長できない。1 分ごとに期限切れを捨て、その人の WebSocket も切る | `auth.ts:SESSION_TTL_MS` / `sweepExpired` |
 | トークンの取り直し | アクセストークンの残りが 5 分を切ると、更新トークンで取り直す。断られた・別人・グループが外れた場合はセッションを終わらせる。繋がらないだけならセッションは残す | `auth.ts:credentialFor` |
 | 再ログイン | 有効な Cookie を持ったままのログインは、**成功したあとで**古いセッションを終わらせる(打ち間違いで別の画面のセッションを巻き込まない) | `routes/auth.ts` |
+| WebSocket の生存確認・上限 | 30 秒ごとに ping を送り、2 回続けて pong が無い接続は切る(電源を落とした・スリープした端末の接続が残らない)。1 通の受信は 16MiB まで(超えると 1009 で切れる) | `ws.ts:HEARTBEAT_MS` / `WS_MAX_PAYLOAD` |
 | 権限の強制 | REST は `auth.require(role)` ミドルウェア。**WebSocket も接続時に判定**し、読み取り専用の接続の書き込みはサーバーが破棄 | `auth.ts:require` / `ws.ts` / `rooms.ts:connect` |
 
 > **クライアント改変への耐性**: 画面の出し分けだけに頼っていない。読み取り専用の接続が開発者ツールで書き込み操作を実行しても、サーバーが `readonly` 判定で更新を捨てるため反映されない。
@@ -144,7 +145,7 @@ Content-Security-Policy:
   default-src 'self'; base-uri 'self'; object-src 'none';
   script-src 'self'; worker-src 'self' blob:; style-src 'self';
   img-src 'self' data: blob:; font-src 'self';
-  connect-src 'self' ws: wss:; form-action 'self';
+  connect-src 'self'; form-action 'self';
   frame-ancestors 'self'
 X-Content-Type-Options: nosniff
 Referrer-Policy: same-origin
@@ -155,6 +156,7 @@ Strict-Transport-Security: max-age=31536000   ← HTTPS 配信時のみ
 
 - **`unsafe-inline` も `unsafe-eval` も使っていない。** ビルド済みクライアントにインラインの `<script>` / `<style>` が無いことを前提にできるため。
 - この制約を守るために、PNG 書き出しの `fetch(dataURL)` を廃止し、その場で復号する実装へ変更した(`client/src/canvas/exportPng.ts`)。**CSP を緩めるのではなく、緩めなくて済むようにコードを直した。**
+- `connect-src` は `'self'` だけ。同期の WebSocket は同じ出所の `ws:`/`wss:` で、CSP3 では `'self'` に含まれる(Chromium で繋がることは E2E で確かめている)。`ws:` `wss:` を単独で許すと、差し込まれたスクリプトが任意のサーバーへデータを持ち出せる。
 - `frame-ancestors` は既定で自分自身のみ。別のサイトの iframe に載せる場合だけ `QC_FRAME_ANCESTORS` でそのオリジンを明示する。
 - HSTS は HTTPS 配信時のみ(前段を置いて `QC_BEHIND_HTTPS_PROXY=1` にしたとき)。平文 HTTP で付けると到達不能になるため。
 - `X-Powered-By` は無効化(`app.disable`)。
@@ -177,7 +179,7 @@ Strict-Transport-Security: max-age=31536000   ← HTTPS 配信時のみ
 | 保存場所 | この PC の `data/`(`QC_DATA_DIR`)。ボード・監査ログ・アップロード画像・署名鍵。**図面・写真は端末の外へ出さない** |
 | バックアップ | 世代管理・定期実行(`QC_BACKUP_DIR`)。既定 14 世代。**署名鍵 `secret` は意図的に除外**し、バックアップ自身も再帰的に含めない |
 | 保存データの中身 | トークン・パスワードは入らない(セッションはメモリだけ)。E2E が保存データ全体を調べて確かめる |
-| 削除 | 依頼カードは**物理削除せず、アーカイブ**(ボードから外すだけで、履歴・一覧に残る)。完了・取消は N 日後に自動でボードから外れるが記録は残る。受付そのものの確定・差戻し・取消は gembase の状態で、ボードからは管理者だけが操作でき、差戻し・取消には理由が要る |
+| 削除 | 依頼カードは**物理削除せず、アーカイブ**(ボードから外すだけで、履歴・一覧に残る)。改造した画面・Yjs の直接操作で、受付に紐付いたカードを図形ごと消しても、サーバーが `archived` で戻す(履歴の削除の行にはカードの中身が残る)。完了・取消は N 日後に自動でボードから外れるが記録は残る。受付そのものの確定・差戻し・取消は gembase の状態で、ボードからは管理者だけが操作でき、差戻し・取消には理由が要る |
 | ディスクの暗号化 | `data/` 自体は暗号化していない。端末のディスク暗号化(BitLocker など)に任せる |
 
 実装: `server/src/maintenance.ts`

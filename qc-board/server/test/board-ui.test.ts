@@ -155,3 +155,259 @@ test('uploadImage: 止まった PUT は timeoutMs で切って失敗にする。
     globalThis.fetch = real
   }
 })
+
+/** fetch を差し替えて fn を走らせる(応答は状態と本文) */
+async function withFetch<T>(reply: (url: string) => { status: number; body?: unknown } | Error, fn: () => Promise<T>): Promise<T> {
+  const real = globalThis.fetch
+  globalThis.fetch = (async (url: unknown) => {
+    const r = reply(String(url))
+    if (r instanceof Error) throw r
+    return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status, headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+  try {
+    return await fn()
+  } finally {
+    globalThis.fetch = real
+  }
+}
+
+test('loadFailure: ApiError は status ごと渡し(401 はログインのリンクが付く)、文が状態番号だけなら何を読めなかったかを添える。網断は日本語の文(③-A141)', async () => {
+  const { ApiError } = await import('../../client/src/api')
+  const { loadFailure } = await import('../../client/src/cardView')
+  const e401 = new ApiError(401, 'ログインが必要です')
+  assert.equal(loadFailure('変更履歴', e401), e401)
+  const e500 = loadFailure('変更履歴', new ApiError(500, '500'))
+  assert.ok(e500 instanceof ApiError && e500.status === 500)
+  assert.equal(e500.message, '変更履歴を読めませんでした(500)')
+  const net = loadFailure('版の一覧', new TypeError('Failed to fetch'))
+  assert.match(net.message, /^版の一覧を読めませんでした/)
+  assert.doesNotMatch(net.message, /fetch/i)
+})
+
+test('履歴・版・雛形・ボード一覧・ログアウトの失敗は握りつぶさず、ApiError(status つき)で届く(③-A141・A142)', async () => {
+  const api = await import('../../client/src/api')
+  await withFetch(() => ({ status: 401, body: { error: 'ログインが必要です' } }), async () => {
+    for (const call of [() => api.fetchHistory('b_x', 's_1'), () => api.listVersions('b_x'), () => api.listTemplates(), () => api.listRooms(), () => api.logout()]) {
+      await assert.rejects(call(), (e) => e instanceof api.ApiError && e.status === 401 && e.message === 'ログインが必要です')
+    }
+  })
+  await withFetch(() => ({ status: 500 }), async () => {
+    await assert.rejects(api.listRooms(), (e) => e instanceof api.ApiError && e.status === 500)
+  })
+})
+
+test('ソース(③-A141・A142): 履歴・版・雛形の取得失敗を空の一覧にしない。入り口の画面は ErrorNote を使い、ログアウトの失敗を握る', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const read = (p: string) => readFileSync(fileURLToPath(new URL(`../../client/src/${p}`, import.meta.url)), 'utf8')
+  assert.equal(/catch\(\(\) => set(History|List|Custom)\(\[\]\)\)/.test(read('panel/CardEditor.tsx') + read('canvas/VersionsMenu.tsx') + read('canvas/TemplateMenu.tsx')), false)
+  for (const f of ['panel/CardEditor.tsx', 'canvas/VersionsMenu.tsx', 'canvas/TemplateMenu.tsx']) assert.ok(read(f).includes('<ErrorNote'), f)
+  const landing = read('pages/Landing.tsx')
+  assert.ok(landing.includes('<ErrorNote error={error} />'))
+  assert.equal(landing.includes('<p className="error">'), false)
+  assert.match(landing, /try \{\s*await logout\(\)/)
+  assert.equal(/\.catch\(\(\) => undefined\)\s*\.finally\(\(\) => setChecked/.test(landing), false, 'me() の失敗を握りつぶさない')
+})
+
+test('uploadImage: 失敗はサーバーの文をそのまま使う(415 の「この形式は受け付けません」)。文が無ければ状態つきの日本語(③-A143)', async () => {
+  const { uploadImage, ApiError } = await import('../../client/src/api')
+  const file = new File(['x'], 'a.heic', { type: 'image/heic' })
+  await withFetch(() => ({ status: 415, body: { error: 'この形式は受け付けません(PNG/JPEG/GIF/WebP のみ)' } }), async () => {
+    await assert.rejects(uploadImage(file), (e) => e instanceof ApiError && e.status === 415 && e.message === 'この形式は受け付けません(PNG/JPEG/GIF/WebP のみ)')
+  })
+  await withFetch(() => ({ status: 502 }), async () => {
+    await assert.rejects(uploadImage(file), (e) => e instanceof ApiError && e.status === 502 && e.message === 'アップロードに失敗しました(502)')
+  })
+})
+
+async function readClient(p: string): Promise<string> {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  return readFileSync(fileURLToPath(new URL(`../../client/src/${p}`, import.meta.url)), 'utf8')
+}
+
+test('CSS(③-A144): 指での操作(pointer: coarse)では .btn・.link・.chip が 44px 以上、.swatch は当たりを 44px に広げる', async () => {
+  const css = await readClient('styles.css')
+  const coarse = css.slice(css.indexOf('@media (pointer: coarse)'))
+  assert.ok(coarse.length > 0, '@media (pointer: coarse) がある')
+  assert.match(coarse, /\.btn, \.link, \.chip \{ min-height: 44px; min-width: 44px; \}/)
+  assert.match(coarse, /\.swatch::after \{[^}]*inset: -11px/)
+})
+
+test('CSS・ソース(③-A145): つまみに touch-action:none と広い当たり。ドロワー・列幅の両方が pointercancel でも監視を外す', async () => {
+  const css = await readClient('styles.css')
+  assert.match(css, /\.app__drawer-handle, \.grid__resizer \{ touch-action: none; \}/)
+  assert.match(css, /\(pointer: coarse\)[\s\S]*\.app__drawer-handle \{ top: 0; height: 24px; \}/)
+  assert.match(css, /\(pointer: coarse\)[\s\S]*\.grid__resizer \{ right: 0; width: 24px; \}/)
+  for (const f of ['pages/BoardPage.tsx', 'panel/RequestSheet.tsx']) {
+    const src = await readClient(f)
+    assert.ok(src.includes("window.addEventListener('pointercancel', up)"), `${f}: pointercancel を聞く`)
+    assert.ok(src.includes("window.removeEventListener('pointercancel', up)"), `${f}: 終わったら外す`)
+  }
+})
+
+test('CSS(③-A146): 入り口 .landing は中でスクロールでき、中央寄せは margin:auto(grid の place-items ではない)', async () => {
+  const css = await readClient('styles.css')
+  assert.match(css, /^\.landing \{[^}]*overflow: auto;[^}]*\}/m)
+  assert.match(css, /^\.landing > \* \{ margin: auto;/m)
+  assert.doesNotMatch(css.match(/^\.landing \{[^}]*\}/m)![0], /place-items/)
+})
+
+test('useToday(③-A147): 次の 0 時に日付を知らせ、そのあとも毎日知らせる。止めたら知らせない', async () => {
+  const { msUntilNextDay, watchToday } = await import('../../client/src/useToday')
+  assert.equal(msUntilNextDay(new Date(2026, 10, 23, 23, 59, 30)), 31_000)
+  assert.equal(msUntilNextDay(new Date(2026, 10, 24, 0, 0, 0)), 86_400_000 + 1000)
+  // 偽の時計: 進めた分だけ now が進み、期限が来たタイマーを順に走らせる
+  let t = new Date(2026, 10, 23, 23, 59, 30).getTime()
+  const timers: Array<{ at: number; fn: () => void; alive: boolean }> = []
+  const clock = {
+    now: () => new Date(t),
+    setTimeout: (fn: () => void, ms: number) => {
+      const h = { at: t + ms, fn, alive: true }
+      timers.push(h)
+      return h
+    },
+    clearTimeout: (h: unknown) => void ((h as { alive: boolean }).alive = false)
+  }
+  const advance = (ms: number) => {
+    const end = t + ms
+    for (;;) {
+      const next = timers.filter((x) => x.alive && x.at <= end).sort((a, b) => a.at - b.at)[0]
+      if (!next) break
+      next.alive = false
+      t = next.at
+      next.fn()
+    }
+    t = end
+  }
+  const seen: string[] = []
+  const stop = watchToday((d) => seen.push(d), clock)
+  advance(29_000)
+  assert.deepEqual(seen, [], '0 時の前は知らせない')
+  advance(2_000)
+  assert.deepEqual(seen, ['2026-11-24'], '0 時をまたぐと新しい日付')
+  advance(86_400_000)
+  assert.deepEqual(seen, ['2026-11-24', '2026-11-25'], '翌日も')
+  stop()
+  advance(3 * 86_400_000)
+  assert.equal(seen.length, 2, '止めたあとは知らせない')
+})
+
+test('RequestSheet(③-A147): today は useToday() から取る(描画のたびの todayString() ではない)', async () => {
+  const src = await readClient('panel/RequestSheet.tsx')
+  assert.match(src, /const today = useToday\(\)/)
+  assert.doesNotMatch(src, /const today = todayString\(\)/)
+})
+
+test('deepLinkStep(③-A149): 同期が済むまで何も言わない。無ければ待ち、形が不正なら即「無い」。「無い」と言ったあとに届いたカードは選ぶ', async () => {
+  const { deepLinkStep } = await import('../../client/src/cardView')
+  const base = { requested: true, online: true, cardId: 's_1', card: null, settled: false, notice: 'none' as const, acted: false }
+  assert.equal(deepLinkStep({ ...base, online: false }), 'idle', '同期の前は言わない')
+  assert.equal(deepLinkStep({ ...base, requested: false }), 'idle')
+  assert.equal(deepLinkStep(base), 'wait', '形が合って無い: 少し待つ')
+  assert.equal(deepLinkStep({ ...base, cardId: null }), 'missing', '形が不正は待たない')
+  assert.equal(deepLinkStep({ ...base, card: { archived: false } }), 'select')
+  assert.equal(deepLinkStep({ ...base, card: { archived: true } }), 'archived')
+  // 「見つかりません」を出したあと
+  const after = { ...base, settled: true, notice: 'missing' as const }
+  assert.equal(deepLinkStep(after), 'idle', '届かないあいだは何もしない')
+  assert.equal(deepLinkStep({ ...after, card: { archived: false } }), 'select', '遅れて届いたカードを選ぶ')
+  assert.equal(deepLinkStep({ ...after, card: { archived: true } }), 'archived')
+  // 知らせが出てから利用者が選んだ・触った・動かしたなら、遅れて届いたカードで奪わない
+  assert.equal(deepLinkStep({ ...after, acted: true, card: { archived: false } }), 'idle')
+  assert.equal(deepLinkStep({ ...after, acted: true, card: { archived: true } }), 'idle')
+  // 選んだあとは 1 回だけ(利用者が動かした画面を引き戻さない)
+  assert.equal(deepLinkStep({ ...base, settled: true, card: { archived: false } }), 'idle')
+  assert.equal(deepLinkStep({ ...base, settled: true, notice: 'archived', card: { archived: true } }), 'idle')
+})
+
+test('BoardPage(③-A149): DeepLink は deepLinkStep で決める(online は最初の同期のあと)', async () => {
+  const src = await readClient('pages/BoardPage.tsx')
+  assert.ok(src.includes('deepLinkStep({ requested, online: snap.status === \'online\''))
+  assert.ok(src.includes('acted: acted.current'), '知らせのあとの利用者の操作を見る')
+  assert.ok(src.includes("addEventListener('pointerdown', mark, true)"))
+  const editorSrc = await readClient('canvas/editor.ts')
+  assert.match(editorSrc, /status === 'connected' && this\.provider\.synced\) this\.setLink\('online'\)/)
+})
+
+test('loadImageWithRetry(③-A150): 1 回目が失敗しても次で読めれば表示される。3 回再試行して駄目なら onFail。中止すると以後何もしない', async () => {
+  const { loadImageWithRetry, IMAGE_RETRY_DELAYS_MS } = await import('../../client/src/canvas/useImage')
+  type Img = { onload: (() => void) | null; onerror: (() => void) | null; src: string }
+  const make = (outcomes: Array<'ok' | 'err'>) => {
+    const timers: Array<{ fn: () => void; ms: number; alive: boolean }> = []
+    const created: Img[] = []
+    const deps = {
+      create: () => {
+        const el: Img = { onload: null, onerror: null, src: '' }
+        const i = created.length
+        created.push(el)
+        Object.defineProperty(el, 'src', {
+          set() {
+            queueMicrotask(() => (outcomes[i] === 'ok' ? el.onload?.() : el.onerror?.()))
+          }
+        })
+        return el
+      },
+      setTimeout: (fn: () => void, ms: number) => {
+        const t = { fn, ms, alive: true }
+        timers.push(t)
+        return t
+      },
+      clearTimeout: (h: unknown) => void ((h as { alive: boolean }).alive = false)
+    }
+    const run = async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      for (;;) {
+        const t = timers.find((x) => x.alive)
+        if (!t) return
+        t.alive = false
+        t.fn()
+        await Promise.resolve()
+        await Promise.resolve()
+      }
+    }
+    return { deps, timers, created, run }
+  }
+  // 1 回目 503 → 2 回目 200
+  let loaded = 0
+  let failed = 0
+  const a = make(['err', 'ok'])
+  loadImageWithRetry('/api/uploads/u_1', a.deps, { onLoad: () => void loaded++, onFail: () => void failed++ })
+  await a.run()
+  assert.deepEqual([loaded, failed, a.created.length], [1, 0, 2])
+  assert.equal(a.timers[0]!.ms, IMAGE_RETRY_DELAYS_MS[0])
+  // 全部失敗: 最初 + 3 回の再試行で止まる
+  loaded = 0
+  const b = make(['err', 'err', 'err', 'err', 'ok'])
+  loadImageWithRetry('/api/uploads/u_2', b.deps, { onLoad: () => void loaded++, onFail: () => void failed++ })
+  await b.run()
+  assert.deepEqual([loaded, failed, b.created.length], [0, 1, 4])
+  assert.deepEqual(b.timers.map((t) => t.ms), IMAGE_RETRY_DELAYS_MS)
+  // 中止
+  failed = 0
+  const c = make(['err', 'ok'])
+  const cancel = loadImageWithRetry('/api/uploads/u_3', c.deps, { onLoad: () => void loaded++, onFail: () => void failed++ })
+  await Promise.resolve()
+  await Promise.resolve()
+  cancel()
+  await c.run()
+  assert.deepEqual([loaded, failed, c.created.length], [0, 0, 1])
+})
+
+test('LruCache(③-A150): 上限を超えたら一番古い物を捨てる。読んだ物は新しい扱いになる', async () => {
+  const { LruCache, IMAGE_CACHE_MAX } = await import('../../client/src/canvas/useImage')
+  assert.ok(IMAGE_CACHE_MAX >= 20 && IMAGE_CACHE_MAX <= 200)
+  const c = new LruCache<number>(3)
+  c.set('a', 1)
+  c.set('b', 2)
+  c.set('c', 3)
+  assert.equal(c.get('a'), 1) // a が新しくなる
+  c.set('d', 4) // 一番古い b が捨てられる
+  assert.equal(c.get('b'), undefined)
+  assert.deepEqual(['a', 'c', 'd'].map((k) => c.get(k)), [1, 3, 4])
+  assert.equal(c.size, 3)
+  c.set('a', 10)
+  assert.equal(c.size, 3)
+  assert.equal(c.get('a'), 10)
+})

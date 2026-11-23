@@ -2,6 +2,8 @@ import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
 import { navigate } from '../App'
 import { createRoom, listRooms, login, logout, me, type Me, type RoomMeta } from '../api'
+import { loadFailure } from '../cardView'
+import { ErrorNote } from '../ErrorNote'
 import { getUserName, setUserName } from '../user'
 
 export function Landing(): JSX.Element {
@@ -12,7 +14,9 @@ export function Landing(): JSX.Element {
   const [password, setPassword] = useState('')
   const [rooms, setRooms] = useState<RoomMeta[]>([])
   const [newRoom, setNewRoom] = useState('')
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>('')
+  // ログインの状態を確かめられなかった(サーバーの不調・網断)。ログインの欄に落とさず、再読み込みを促す(③-A142)
+  const [meFailed, setMeFailed] = useState(false)
 
   useEffect(() => {
     me()
@@ -20,7 +24,10 @@ export function Landing(): JSX.Element {
         setUser(u)
         if (u) setName(u.name)
       })
-      .catch(() => undefined)
+      .catch((e) => {
+        setMeFailed(true)
+        setError(loadFailure('ログインの状態', e))
+      })
       .finally(() => setChecked(true))
   }, [])
 
@@ -28,7 +35,7 @@ export function Landing(): JSX.Element {
   const isAdmin = user?.role === 'admin'
   useEffect(() => {
     if (!isAdmin) return
-    listRooms().then(setRooms).catch((e) => setError(String(e)))
+    listRooms().then(setRooms).catch((e) => setError(loadFailure('ボードの一覧', e)))
   }, [isAdmin])
 
   const doLogin = async () => {
@@ -47,7 +54,14 @@ export function Landing(): JSX.Element {
   }
 
   const doLogout = async () => {
-    await logout()
+    setError('')
+    try {
+      await logout()
+    } catch (e) {
+      // 出られていない(サーバーの不調・網断)。ログイン中のまま、理由を出す
+      setError(new Error('ログアウトできませんでした。通信を確かめて、もう一度試してください'))
+      return
+    }
     setUser(null)
     setRooms([])
     setPassword('')
@@ -74,10 +88,14 @@ export function Landing(): JSX.Element {
         <p className="landing__lead">
           {!checked ? '' : user ? (isAdmin ? 'ボードを選んでください。' : '依頼は、統括から受け取った依頼フォームのリンクから出します。') : 'gembase と同じアカウントでログインします'}
         </p>
-        {error && <p className="error">{error}</p>}
+        <ErrorNote error={error} />
 
         {!checked ? (
           <p className="muted">確認しています…</p>
+        ) : meFailed ? (
+          <button className="btn btn--lg" onClick={() => window.location.reload()} data-testid="reload">
+            再読み込み
+          </button>
         ) : !user ? (
           <form
             className="stack"

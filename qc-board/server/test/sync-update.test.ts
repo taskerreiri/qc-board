@@ -786,7 +786,8 @@ test('ボードから消えたカードの覚え(2 秒の待ち)は、読み戻�
     const idle = h.clock.pending
     a.set('s1', { note: '直した' })
     assert.equal(h.clock.pending, idle + 1) // 2 秒の待ち
-    a.doc.transact(() => a.shapes.delete('s1'))
+    // カードがボードから無くなった(クライアントの削除はサーバーが archived で戻す(③-A135)ので、サーバー起点で消す)
+    room.doc.transact(() => room.shapes.delete('s1'), { server: true, user: 'tester' })
     await h.pull(room)
     assert.equal(h.clock.pending, idle, '消えたカードの待ちが残っている')
     await h.clock.advance(5000)

@@ -7,19 +7,17 @@ export interface RoomMeta {
 }
 
 export async function listRooms(): Promise<RoomMeta[]> {
-  const r = await fetch('/api/rooms')
-  if (!r.ok) throw new Error(`rooms: ${r.status}`)
-  return r.json()
+  return json(await fetch('/api/rooms'))
 }
 
 export async function createRoom(name: string): Promise<RoomMeta> {
-  const r = await fetch('/api/rooms', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name })
-  })
-  if (!r.ok) throw new Error(`create: ${r.status}`)
-  return r.json()
+  return json(
+    await fetch('/api/rooms', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name })
+    })
+  )
 }
 
 export function syncUri(roomId: string): string {
@@ -77,7 +75,7 @@ export async function login(username: string, password: string): Promise<Me> {
 }
 
 export async function logout(): Promise<void> {
-  await fetch('/api/auth/logout', { method: 'POST' })
+  await json(await fetch('/api/auth/logout', { method: 'POST' }))
 }
 
 export async function me(): Promise<Me | null> {

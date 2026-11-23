@@ -4,12 +4,13 @@ import { CLOSED_STATUSES, PRIORITIES, sortedLocked, todayString, toCsv, toReques
 import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { OFFLINE_PANEL_HINT, needsAction, syncBadge, type BadgeTone } from '../cardView'
+import { useToday } from '../useToday'
 import { addCardAtCenter, focusShape, updateCard, useCards, useSingleSelection } from './useCards'
 
 import { COLUMNS, COLS_KEY, WIDTHS_KEY, dueState, loadJson, saveJson, type Column, type SortKey } from './sheetColumns'
 import { Summary } from './Summary'
 import { Cell } from './SheetCell'
-import { isMulti, parseTsv, pastePatches, rectOf, toTsv, type CellPos, type CellRange } from './sheetRange'
+import { bulkPatches, bulkSkipNote, isMulti, parseTsv, pastePatches, rectOf, toTsv, type CellPos, type CellRange } from './sheetRange'
 
 /** 下部ドロワー: 依頼カードのスプレッドシート(セル直接編集・キーボード移動・一括変更・並べ替え・絞り込み・集計・CSV 出力)。受付番号・状態・同期は読むだけ */
 export function RequestSheet({
@@ -44,7 +45,7 @@ export function RequestSheet({
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const tableRef = useRef<HTMLTableElement>(null)
   const [range, setRange] = useState<CellRange | null>(null)
-  const today = todayString()
+  const today = useToday() // 日付をまたいで開いたままでも、0 時に納期超過の判定が変わる(③-A147)
 
   const depts = useMemo(() => [...new Set(cards.map((c) => c.dept).filter(Boolean))].sort(), [cards])
 
@@ -169,8 +170,12 @@ export function RequestSheet({
   // ---- 一括変更 ----------------------------------------------------------
   const checkedCards = rows.filter((r) => checked.has(r.card.id)).map((r) => r.card)
   const allChecked = rows.length > 0 && rows.every((r) => checked.has(r.card.id))
+  // 一括変更で飛ばしたカードの知らせ(貼り付けと同じく、黙って「全部変わった」と思わせない)(③-A148)
+  const [bulkMsg, setBulkMsg] = useState('')
   const bulk = (patch: Partial<RequestCardShape>) => {
-    editor.updateShapes(checkedCards.map((c) => ({ id: c.id, patch })))
+    const { patches, skipped } = bulkPatches(checkedCards, patch)
+    if (patches.length) editor.updateShapes(patches)
+    setBulkMsg(bulkSkipNote(skipped))
   }
   const [bulkAssignee, setBulkAssignee] = useState('')
 
@@ -198,6 +203,7 @@ export function RequestSheet({
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
       setWidths((w) => {
         saveJson(WIDTHS_KEY, w)
         return w
@@ -205,6 +211,8 @@ export function RequestSheet({
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    // ブラウザが縦・横のドラッグをスクロールとして取ると pointerup でなく pointercancel が来る。監視を外さないと、次に何かを押すまで指の動きで動き続ける(③-A145)
+    window.addEventListener('pointercancel', up)
   }
 
   const active = cards.filter((c) => !c.archived)
@@ -370,6 +378,15 @@ export function RequestSheet({
           <button className="link" onClick={() => setChecked(new Set())} data-testid="bulk-clear">
             選択解除
           </button>
+          {/* 飛ばした件数の知らせは、バーの中に畳む(別の行にすると、低い一覧がほとんど残らない) */}
+          {bulkMsg && (
+            <div className="sheet__bulk-msg" data-testid="bulk-msg">
+              <span>{bulkMsg}</span>
+              <button className="link" onClick={() => setBulkMsg('')}>
+                閉じる
+              </button>
+            </div>
+          )}
         </div>
       )}
 

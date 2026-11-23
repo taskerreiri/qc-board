@@ -5,7 +5,7 @@ import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { WebSocket } from 'ws'
 import { appendFile } from 'node:fs/promises'
@@ -36,6 +36,14 @@ export interface RoomMeta {
 }
 
 const DEFAULT_ROOMS = ['ボード1']
+/** 1 つのボードに残す版(スナップショット。復元前の自動保存も含む)の世代数。超えたら古い物から消す */
+export const MAX_VERSIONS = 50
+/** 読めない版のファイルを、消すまで置いておく日数 */
+const BROKEN_VERSION_KEEP_MS = 30 * 24 * 3600_000
+/** 復元前の自動保存か(印が付く前の旧形式は、名前で見分ける) */
+const isAutoVersion = (v: VersionInfo): boolean => v.auto === true || v.name === '復元前の自動保存'
+/** バックアップの静止(RoomManager.quiesce)を、解き忘れてもここで解く時間(ミリ秒) */
+const MAX_QUIESCE_MS = 60_000
 const PERSIST_DELAY_MS = 1000
 /** 読めた .yjs の控え(.yjs.bak)を作り直す間隔。.yjs が壊れていたら、ここまでの控えから開く */
 const BACKUP_INTERVAL_MS = 5 * 60_000
@@ -152,6 +160,13 @@ export class Room {
    * 同じ id でまたクライアントから現れたとき(取り消し・やり直し)は止めずに送る(同じ clientKey なので gembase は同じ受付を返す)
    */
   private readonly relinkable = new Set<string>()
+  /** バックアップの間、.yjs と履歴の書込を待たせるための門(RoomManager.quiesce が張る)。無ければ待たない */
+  writeGate: (() => Promise<void> | null) | null = null
+  /**
+   * 受付に紐付いた依頼カード(gembaseId あり)の、最後に見た中身(shapeId → JSON)。図形ごと消されたあとの Y.Map は toJSON が空になるので、
+   * 消された物を archived で戻す(③-A135)ときと、履歴の削除の行に中身を残すときの元にする
+   */
+  private readonly linkedJson = new Map<string, Record<string, unknown>>()
   /**
    * クライアント起点の更新で依頼カードが変わった(現れた)ときに呼ばれる。サーバー起点・load では呼ばない。
    * 守る欄の戻し・新しいカードの初期化が終わったあとの、落ち着いた状態で呼ばれる。shapeIds は依頼カードだけ
@@ -197,7 +212,9 @@ export class Room {
             } else if (change.action === 'delete') {
               const old = change.oldValue as Y.Map<unknown> | undefined
               const json = (old && typeof old.toJSON === 'function' ? old.toJSON() : {}) as Record<string, unknown>
-              entries.push({ ts, user, shapeId, shapeType: json['type'] as Shape['type'], action: 'delete', fields: {}, no: json['no'] as string | undefined })
+              // 消された Y.Map は toJSON が空。受付に紐付いたカードは、最後に見た中身を残す(監査のため)
+              const kept = this.linkedJson.get(shapeId)
+              entries.push({ ts, user, shapeId, shapeType: (kept?.['type'] ?? json['type']) as Shape['type'], action: 'delete', fields: kept ?? {}, no: (kept?.['no'] ?? json['no']) as string | undefined })
             }
           })
         } else if (ev.target instanceof Y.Map && ev.target.parent === this.shapes) {
@@ -412,6 +429,11 @@ export class Room {
       }
     }
     if (ids.size === 0) return
+    for (const id of ids) {
+      const m = this.shapes.get(id)
+      if (isRequestCard(m) && m.get('gembaseId')) this.linkedJson.set(id, m.toJSON() as Record<string, unknown>)
+      else if (m) this.linkedJson.delete(id)
+    }
     if (isConn(txn.origin)) {
       this.guardClientChanges(ids, txn.origin)
       return
@@ -434,7 +456,10 @@ export class Room {
       if (isRequestCard(m)) {
         this.shadow.set(id, { values: readProtected(m), sid: this.shadow.get(id)?.sid ?? '' })
         this.relinkable.delete(id)
-      } else this.shadow.delete(id)
+      } else {
+        this.shadow.delete(id)
+        this.linkedJson.delete(id)
+      }
     }
   }
 
@@ -446,10 +471,20 @@ export class Room {
    */
   private guardClientChanges(ids: Iterable<string>, conn: Conn): void {
     const fixes: Array<[Y.Map<unknown>, Array<[string, unknown]>]> = []
+    /** 図形ごと消された、受付に紐付いた依頼カード(archived で戻す) */
+    const restores: Array<[string, Record<string, unknown>, ProtectedValues]> = []
     for (const id of ids) {
       const m = this.shapes.get(id)
       if (!isRequestCard(m)) {
-        if (this.shadow.get(id)?.values.gembaseId) this.relinkable.add(id)
+        const known = this.shadow.get(id)
+        const kept = this.linkedJson.get(id)
+        // 依頼カードは物理削除させない(履歴・一覧に残す。受付は gembase に残り、読み戻しでカードが戻ることも無い)。消された物は archived で戻す。
+        // 影の索引は残す(戻したあとも、守る欄の最後のサーバー値と、現れた順を保つ)
+        if (!m && known?.values.gembaseId && kept) {
+          restores.push([id, kept, known.values])
+          continue
+        }
+        if (known?.values.gembaseId) this.relinkable.add(id)
         this.shadow.delete(id)
         continue
       }
@@ -463,11 +498,22 @@ export class Room {
       else this.shadow.set(id, { values: { ...want }, sid: conn.user.sid })
       if (diff.length > 0) fixes.push([m, diff])
     }
-    if (fixes.length === 0) return
-    // 観測の最中の transact は、いまの更新のまとまりが終わったあとに続けて走る(その更新を受けた他の接続者には、そのあとで戻しが届く)
-    this.doc.transact(() => {
-      for (const [m, diff] of fixes) for (const [k, v] of diff) m.set(k, v)
-    }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
+    if (fixes.length > 0) {
+      // 観測の最中の transact は、いまの更新のまとまりが終わったあとに続けて走る(その更新を受けた他の接続者には、そのあとで戻しが届く)
+      this.doc.transact(() => {
+        for (const [m, diff] of fixes) for (const [k, v] of diff) m.set(k, v)
+      }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
+    }
+    if (restores.length > 0) {
+      // internal にしない: サーバー起点の変更として onServerChange に届く(archived を見たことにする。自動アーカイブと同じ)
+      this.doc.transact(() => {
+        for (const [id, kept, values] of restores) {
+          const restored = new Y.Map<unknown>()
+          this.shapes.set(id, restored)
+          for (const [k, v] of Object.entries({ ...kept, ...values, archived: true, updatedAt: Date.now() })) restored.set(k, v)
+        }
+      }, { server: true, user: 'system' } satisfies ServerOrigin)
+    }
   }
 
   /** 更新のまとまりが終わったあと: 同じ gembaseId を持つカードの後から現れた方を空にし、触られたカードを onClientUpdate へ渡す */
@@ -517,6 +563,7 @@ export class Room {
     const text = entries.map((e) => JSON.stringify(e)).join('\n') + '\n'
     this.logQueue = this.logQueue
       .then(async () => {
+        await this.writeGate?.()
         await appendFile(this.logFile, text)
         // 100 回に 1 回だけサイズを確認してローテーション
         if (++this.logWrites % 100 === 0) await rotateLog(this.logFile, Room.LOG_MAX_BYTES, Room.LOG_GENERATIONS)
@@ -576,19 +623,72 @@ export class Room {
   private get snapDir(): string {
     return this.file.replace(/\.yjs$/, '.versions')
   }
+  /** 版の一覧(新しい順)。壊れた版の 1 件で全体を落とさない(その 1 件は飛ばし、警告に名前だけ出す) */
   async listVersions(): Promise<VersionInfo[]> {
     if (!existsSync(this.snapDir)) return []
     const files = (await readdir(this.snapDir)).filter((f) => f.endsWith('.json'))
-    const list = await Promise.all(files.map(async (f) => JSON.parse(await readFile(join(this.snapDir, f), 'utf8')) as VersionInfo))
-    return list.sort((a, b) => b.ts - a.ts)
+    const read = await Promise.all(
+      files.map(async (f): Promise<VersionInfo | null> => {
+        try {
+          const info = JSON.parse(await readFile(join(this.snapDir, f), 'utf8')) as Partial<VersionInfo> | null
+          if (info && typeof info.id === 'string' && typeof info.ts === 'number') return info as VersionInfo
+        } catch {
+          /* 下で飛ばす */
+        }
+        console.warn(`[room] 壊れた版を飛ばしました ${this.id} ${f}`)
+        return null
+      })
+    )
+    return read.filter((v): v is VersionInfo => v !== null).sort((a, b) => b.ts - a.ts)
   }
-  async saveVersion(name: string, by: string): Promise<VersionInfo> {
+  /** 版が在るか(id の形が正しく、保存データのファイルがある) */
+  hasVersion(id: string): boolean {
+    return /^v_[a-z0-9]+$/.test(id) && existsSync(join(this.snapDir, `${id}.yjs`))
+  }
+  /**
+   * 版を保存する。auto は復元の前の自動保存。keepId の版は上限の掃除で消さない(いま復元しようとしている版)。
+   * 上限(MAX_VERSIONS)を超えたら、古い自動保存から消す。名前を付けた版は上限では消さない(消すのは利用者の削除だけ)。いま保存した版も消さない
+   */
+  async saveVersion(name: string, by: string, opts: { keepId?: string; auto?: boolean } = {}): Promise<VersionInfo> {
     await mkdir(this.snapDir, { recursive: true })
     const id = `v_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-    const info: VersionInfo = { id, name: name || new Date().toLocaleString('ja-JP'), by, ts: Date.now(), shapes: this.shapes.size }
+    const info: VersionInfo = { id, name: name || new Date().toLocaleString('ja-JP'), by, ts: Date.now(), shapes: this.shapes.size, ...(opts.auto ? { auto: true } : {}) }
     await atomicWrite(join(this.snapDir, `${id}.yjs`), Y.encodeStateAsUpdate(this.doc))
     await atomicWrite(join(this.snapDir, `${id}.json`), JSON.stringify(info))
+    try {
+      const all = await this.listVersions()
+      const excess = all.length - MAX_VERSIONS
+      if (excess > 0) {
+        const autos = all.filter((v) => isAutoVersion(v) && v.id !== opts.keepId && v.id !== id).reverse() // 古い順
+        for (const old of autos.slice(0, excess)) await this.deleteVersion(old.id)
+      }
+      await this.pruneBrokenVersions()
+    } catch (err) {
+      console.error(`[room] 古い版の削除に失敗 ${this.id}`, err)
+    }
     return info
+  }
+  /** 読めない版の JSON(一覧が飛ばす物)は、30 日より古ければ、その版の保存データごと消す(最近の物は、直す余地を残して置く) */
+  private async pruneBrokenVersions(now = Date.now()): Promise<void> {
+    if (!existsSync(this.snapDir)) return
+    for (const f of (await readdir(this.snapDir)).filter((n) => n.endsWith('.json'))) {
+      const path = join(this.snapDir, f)
+      try {
+        const info = JSON.parse(await readFile(path, 'utf8')) as Partial<VersionInfo> | null
+        if (info && typeof info.id === 'string' && typeof info.ts === 'number') continue
+      } catch {
+        /* 壊れている */
+      }
+      try {
+        if (now - (await stat(path)).mtimeMs <= BROKEN_VERSION_KEEP_MS) continue
+        await rm(path, { force: true })
+        await rm(path.replace(/\.json$/, '.yjs'), { force: true })
+        console.warn(`[room] 30 日を過ぎた壊れた版を消しました ${this.id} ${f}`)
+      } catch (err) {
+        // 調べている間に消えた(別の掃除・手で消した)ファイルは飛ばす。ほかの失敗も、あとのファイルの掃除を止めない
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`[room] 壊れた版の掃除に失敗 ${this.id} ${f}`, err)
+      }
+    }
   }
   /** 版の内容で図形・ページ・コメントを置き換える(全接続者に同期される) */
   async restoreVersion(id: string, by: string): Promise<boolean> {
@@ -724,12 +824,31 @@ export class Room {
     }, PERSIST_DELAY_MS)
   }
 
-  async persist(): Promise<void> {
+  /**
+   * 保存は 1 つずつ(タイマーの保存と、閉じるときの保存・バックアップ前の保存が、同じファイルへ同時に rename しない)。
+   * 保存が走っている間に来た要求は、まだ始まっていない 1 本の待ちにまとめる。その 1 本は始まる時に最新の状態を書く
+   */
+  private persistChain: Promise<void> = Promise.resolve()
+  private persistQueued: Promise<void> | null = null
+
+  persist(): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
     }
+    if (this.persistQueued) return this.persistQueued
+    const run = this.persistChain.then(() => {
+      this.persistQueued = null
+      return this.persistNow()
+    })
+    this.persistQueued = run
+    this.persistChain = run
+    return run
+  }
+
+  private async persistNow(): Promise<void> {
     try {
+      await this.writeGate?.() // バックアップがコピーしている間は待つ(待ったあとの最新の状態を書く)
       await atomicWrite(this.file, Y.encodeStateAsUpdate(this.doc))
       this.persistFailing = false
       if (Date.now() - this.lastBackupAt >= BACKUP_INTERVAL_MS) await this.refreshBackup()
@@ -782,7 +901,35 @@ export class RoomManager {
   /** サーバー起点・load の変更で依頼カードが変わったときに呼ばれる(Room.onServerChange と同じ。部屋の id と Room つき) */
   onServerChange: ((roomId: string, shapeIds: string[], room: Room) => void) | null = null
 
+  /** バックアップの静止中の門。張られている間、開いている部屋の保存(.yjs・履歴)は解けるまで待つ */
+  private gate: Promise<void> | null = null
+
   constructor(private readonly dir: string) {}
+
+  /**
+   * バックアップ用の静止。開いている部屋の履歴と .yjs を保存し終えてから、解く関数を返すまで書込を止める(部屋の中身は止めない。メモリ上では普通に動き、解けたあとに保存される)。
+   * 返った関数で解く。解き忘れても MAX_QUIESCE_MS で解ける。同時に 2 つは張らず、先の静止が解けるのを待つ
+   */
+  async quiesce(): Promise<() => void> {
+    while (this.gate) await this.gate
+    await Promise.all(
+      [...this.live.values()].map(async (r) => {
+        await r.flushLog()
+        await r.persist()
+      })
+    )
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    this.gate = gate
+    const timer = setTimeout(() => release(), MAX_QUIESCE_MS)
+    timer.unref()
+    const release = (): void => {
+      clearTimeout(timer)
+      if (this.gate === gate) this.gate = null
+      open()
+    }
+    return release
+  }
 
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true })
@@ -842,6 +989,7 @@ export class RoomManager {
     room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
     room.onRestored = () => this.onRestored?.(id)
     room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)
+    room.writeGate = () => this.gate
     try {
       const recovered = await room.load()
       if (recovered) this.recovered.set(id, { id, at: new Date().toISOString(), kind: 'corrupt', ...recovered })
@@ -922,8 +1070,8 @@ export class RoomManager {
     let ix = 40 + 4 * (CARD_W + 30) + 40
     for (const img of images) {
       const k = Math.min(1, 300 / Math.max(img.w, img.h, 1))
-      const w = Math.round(img.w * k)
-      const h = Math.round(img.h * k)
+      const w = Math.max(1, Math.round(img.w * k))
+      const h = Math.max(1, Math.round(img.h * k))
       // 画像は、カードの右の列から順に、先に置かれた物に重ならない位置へ(重なったら、その物の右へ送る)
       // 右へしか動かないので、同じ障害物に 2 度は当たらない(障害物の数で打ち切る)
       for (let n = 0, hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o)); hit && n <= obstacles.length; n++, hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o))) ix = hit.x + hit.w + 20

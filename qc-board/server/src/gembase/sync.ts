@@ -104,6 +104,7 @@ export function createBoardSync(deps: BoardSyncDeps): BoardSync {
 
   async function sweepAll(what: { force?: boolean; pull?: boolean; sweep?: boolean }): Promise<void> {
     const metas = await deps.rooms.list()
+    ctx.dropRoomsExcept(new Set(metas.map((m) => m.id)))
     await Promise.all(metas.map((m) => request(m.id, what)))
   }
 

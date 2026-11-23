@@ -2,10 +2,12 @@
  * 添付(routes/uploads.ts)の持ち主の試験(論点 B2)。依頼者は自分が上げたファイルだけ読め、自分が上げた id にだけ書ける。
  * ほかの人の id・上げた人の分からない昔のファイル・無い物は、読むのも上書きも同じ 403。管理者は今までどおり全部。
  */
-import { test } from 'node:test'
+import { test, mock } from 'node:test'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import assert from 'node:assert/strict'
 import express from 'express'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { request, createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -163,4 +165,26 @@ test('添付: 置き場の絶対パスに「.」で始まるフォルダがあ�
     assert.equal((await f.put('.dot1', f.admin, PNG('d1'))).status, 200)
     assert.equal((await f.get('.dot1', f.admin)).status, 200)
   }, '.hid')
+})
+
+test('添付: 本体は一時ファイルへ書いてから置く(途中の姿が添付の名前で見えない)(③-A167)', async () => {
+  await withUploads(async (f) => {
+    const written: string[] = []
+    const real = fsp.writeFile
+    const m = mock.method(fsp, 'writeFile', async (p: string, ...rest: unknown[]) => {
+      written.push(String(p))
+      return (real as (...a: unknown[]) => Promise<void>)(p, ...rest)
+    })
+    syncBuiltinESMExports()
+    try {
+      assert.equal((await f.put('u_alice1', f.alice, PNG('a1'))).status, 200)
+    } finally {
+      m.mock.restore()
+      syncBuiltinESMExports()
+    }
+    assert.ok(!written.includes(join(f.uploadDir, 'u_alice1')), `添付の名前へ直接書いた: ${written.join(', ')}`)
+    assert.ok(written.some((p) => p.startsWith(join(f.uploadDir, 'u_alice1.tmp-'))), written.join(', '))
+    assert.deepEqual(await readFile(join(f.uploadDir, 'u_alice1')), PNG('a1'))
+    assert.deepEqual(await readdir(f.uploadDir), ['u_alice1'])
+  })
 })

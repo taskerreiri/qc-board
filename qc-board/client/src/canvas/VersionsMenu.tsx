@@ -1,6 +1,8 @@
 import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
 import { listVersions, restoreVersion, saveVersion, type VersionInfo } from '../api'
+import { loadFailure } from '../cardView'
+import { ErrorNote } from '../ErrorNote'
 
 /** 版の一覧・保存・復元(ヘッダーのボタンから開く) */
 export function VersionsMenu({ roomId, readonly }: { roomId: string; readonly: boolean }): JSX.Element {
@@ -9,7 +11,15 @@ export function VersionsMenu({ roomId, readonly }: { roomId: string; readonly: b
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
-  const reload = () => listVersions(roomId).then(setList).catch(() => setList([]))
+  // 一覧を読めなかったときは、「保存した版はまだありません」と区別して出す(③-A141)
+  const [listError, setListError] = useState<unknown>(null)
+  const reload = () =>
+    listVersions(roomId)
+      .then((l) => {
+        setList(l)
+        setListError(null)
+      })
+      .catch((e) => setListError(loadFailure('版の一覧', e)))
   useEffect(() => {
     if (open) void reload()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -57,8 +67,9 @@ export function VersionsMenu({ roomId, readonly }: { roomId: string; readonly: b
             </div>
           )}
           {msg && <span className="muted">{msg}</span>}
-          {list === null && <span className="muted">読み込み中…</span>}
-          {list?.length === 0 && <span className="muted">保存した版はまだありません</span>}
+          {listError !== null && <ErrorNote error={listError} testId="versions-error" />}
+          {list === null && listError === null && <span className="muted">読み込み中…</span>}
+          {list?.length === 0 && listError === null && <span className="muted">保存した版はまだありません</span>}
           {list?.map((v) => (
             <div key={v.id} className="peers__row" data-testid="version-row">
               <span>

@@ -8,7 +8,8 @@
  * - dist/client/index.html にインラインの <script> / <style> は無い → 'unsafe-inline' 不要
  * - pdf.js の worker は同一オリジン。実装が blob: にフォールバックする場合に備えて worker-src に blob: を許す
  * - 画像は /api/uploads(同一オリジン)、CSV/PNG の書き出しで blob:、キャンバスの書き出しで data: を使う
- * - 同期は WebSocket。http では ws:、https では wss:
+ * - 同期は WebSocket(同じ出所の ws: / wss:)。CSP3 では 'self' が同じ出所の ws/wss を含むので、connect-src は 'self' だけ(ws: wss: を単独で許さない。
+ *   データの持ち出し先を同じ出所に絞る)。Chromium で WebSocket が繋がることは E2E(scripts/e2e-sync.mjs)で確かめている
  */
 import type { NextFunction, Request, Response } from 'express'
 
@@ -28,7 +29,7 @@ const CSP = [
   "style-src 'self'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  "connect-src 'self' ws: wss:",
+  "connect-src 'self'",
   "form-action 'self'",
   `frame-ancestors ${FRAME_ANCESTORS}`,
 ].join('; ')

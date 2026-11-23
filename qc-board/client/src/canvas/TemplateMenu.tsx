@@ -1,6 +1,8 @@
 import type { JSX } from 'react'
 import { useEffect, useState } from 'react'
 import { deleteTemplate, listTemplates, type UserTemplateInfo } from '../api'
+import { loadFailure } from '../cardView'
+import { ErrorNote } from '../ErrorNote'
 import type { TemplateShape } from './templates'
 import { useEditor, useEditorSnapshot } from './hooks'
 import { TEMPLATES } from './templates'
@@ -11,7 +13,15 @@ export function TemplateMenu(): JSX.Element | null {
   const snap = useEditorSnapshot(editor)
   const [open, setOpen] = useState(false)
   const [custom, setCustom] = useState<UserTemplateInfo[]>([])
-  const reload = () => listTemplates().then(setCustom).catch(() => setCustom([]))
+  // 自作の雛形を読めなかったときは、無いことにせず理由を出す(③-A141)
+  const [customError, setCustomError] = useState<unknown>(null)
+  const reload = () =>
+    listTemplates()
+      .then((l) => {
+        setCustom(l)
+        setCustomError(null)
+      })
+      .catch((e) => setCustomError(loadFailure('自作の雛形', e)))
   useEffect(() => {
     if (open) void reload()
     const h = () => void reload()
@@ -64,6 +74,7 @@ export function TemplateMenu(): JSX.Element | null {
               <small>{t.description}</small>
             </button>
           ))}
+          {customError !== null && <ErrorNote error={customError} testId="tpl-error" />}
           {custom.length > 0 && <b className="tpl__head">自作の雛形</b>}
           {custom.map((t) => (
             <div key={t.id} className="tpl__custom" data-testid="tpl-custom">

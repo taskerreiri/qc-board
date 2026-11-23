@@ -297,6 +297,13 @@ export class SyncContext {
     for (const key of [...this.requestFailures.keys()]) if (stale(key) && !(key.endsWith('#c') && requestChunkFailing)) this.requestFailures.delete(key)
   }
 
+  /** 巡回の対象(いま一覧にある部屋)から外れた部屋の失敗の印を消す。残すとバナーがいつまでも消えない */
+  dropRoomsExcept(liveRoomIds: ReadonlySet<string>): void {
+    const gone = (key: string): boolean => !liveRoomIds.has(key.slice(0, Math.max(0, key.lastIndexOf('#'))))
+    for (const key of [...this.intakeFailures.keys()]) if (gone(key)) this.intakeFailures.delete(key)
+    for (const key of [...this.requestFailures.keys()]) if (gone(key)) this.requestFailures.delete(key)
+  }
+
   health(): SyncHealth {
     const now = this.deps.now()
     const iso = (ms: number): string => new Date(ms).toISOString()

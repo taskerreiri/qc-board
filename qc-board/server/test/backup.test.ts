@@ -8,12 +8,15 @@ import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import fs, { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BackupStatus, errorName } from '../src/backup-status'
 import { detailHealth, publicHealth } from '../src/health'
+import * as Y from 'yjs'
 import { backup } from '../src/maintenance'
+import { RoomManager } from '../src/rooms'
+import { defaultsFor } from '../../shared/shapes'
 
 async function withDirs(fn: (f: { data: string; bk: string; dir: string }) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'qc-bk-'))
@@ -68,7 +71,7 @@ test('バックアップ: 成功すると <日時> だけが残る(.partial は�
     const dest = await backup(data, bk, 14)
     const names = await generations(bk)
     assert.equal(names.length, 1)
-    assert.match(names[0]!, /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}$/)
+    assert.match(names[0]!, /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}[+]0900$/)
     assert.equal(await readFile(join(dest, 'rooms', 'b_x.yjs'), 'utf8'), 'room')
     // 同じ秒にもう一度取っても、別の世代になる(上書き・混ざりが無い)
     const again = await backup(data, bk, 14)
@@ -230,4 +233,105 @@ test('health: バックアップの詳細は管理者の詳細だけ。認証な
   assert.equal(detail.backup.degraded, true)
   assert.equal(detail.backup.lastBackup?.errorName, 'ENOSPC')
   assert.equal(detail.backup.lastBackup?.ok, false)
+})
+
+// ---- ③-A128 の残り: 世代名は日本時間(オフセット付き)、稼働中の部屋のコピーは静止して取る --------------------
+const relName = (bk: string, dest: string): string => dest.slice(bk.length + 1).split('\\').join('/')
+
+test('バックアップ: 世代のフォルダ名は日本時間で、+0900 を付ける(UTC の名前と日付がずれない)。古い名前の世代も数えて消す', async () => {
+  await withDirs(async ({ data, bk }) => {
+    // 2026-11-23 20:30:00 UTC = 日本時間 2026-11-24 05:30:00
+    mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 10, 23, 20, 30, 0) })
+    try {
+      await mkdir(join(bk, '2020-01-01T00-00-00'), { recursive: true }) // 以前の形(オフセット無し・UTC)の世代
+      const dest = await backup(data, bk, 2)
+      assert.equal(relName(bk, dest), '2026-11-24T05-30-00+0900')
+      // 同じ秒の 2 回目は -1。世代数(2)を超えた古い形の世代は、古い物として消える
+      const again = await backup(data, bk, 2)
+      assert.equal(relName(bk, again), '2026-11-24T05-30-00+0900-1')
+      assert.deepEqual(await generations(bk), ['2026-11-24T05-30-00+0900', '2026-11-24T05-30-00+0900-1'])
+    } finally {
+      mock.timers.reset()
+    }
+  })
+})
+
+test('バックアップ: 書込の途中の一時ファイル(.tmp-)はコピーしない', async () => {
+  await withDirs(async ({ data, bk }) => {
+    await writeFile(join(data, 'rooms', 'b_x.yjs.tmp-123-4'), 'torn')
+    await writeFile(join(data, 'templates.json.tmp-123-5'), 'torn')
+    const dest = await backup(data, bk, 3)
+    assert.deepEqual(await readdir(join(dest, 'rooms')), ['b_x.yjs'])
+    assert.equal(existsSync(join(dest, 'templates.json.tmp-123-5')), false)
+  })
+})
+
+test('バックアップ: 部屋のコピーの前に静止を頼み(保存が済み、書込が止まる)、コピーが終わったら(失敗しても)解く。部屋以外は静止なしで先にコピーする', async () => {
+  await withDirs(async ({ data, bk }) => {
+    await writeFile(join(data, 'uploads', 'u1'), 'image')
+    const events: string[] = []
+    const partialDir = (): string => join(bk, fs.readdirSync(bk).find((n) => n.endsWith('.partial'))!)
+    const dest = await backup(data, bk, 3, {
+      quiesce: async () => {
+        events.push(`quiesce(uploads copied: ${existsSync(join(partialDir(), 'uploads', 'u1'))})`)
+        await writeFile(join(data, 'rooms', 'b_x.yjs'), 'saved-by-quiesce') // 静止の前に保存が済んだ体
+        return () => void events.push('release')
+      }
+    })
+    assert.deepEqual(events, ['quiesce(uploads copied: true)', 'release'])
+    assert.equal(await readFile(join(dest, 'rooms', 'b_x.yjs'), 'utf8'), 'saved-by-quiesce')
+    assert.equal(await readFile(join(dest, 'uploads', 'u1'), 'utf8'), 'image')
+    // 失敗しても解く
+    events.length = 0
+    const restore = failingCp()
+    try {
+      await assert.rejects(
+        backup(data, bk, 3, {
+          quiesce: async () => {
+            events.push('quiesce')
+            return () => void events.push('release')
+          }
+        }),
+        /ENOSPC/
+      )
+    } finally {
+      restore()
+    }
+    // 失敗の試験の cp 差し替えは最初の cp で落ちるので、静止まで進まないこともある。進んだなら必ず解いている
+    if (events.includes('quiesce')) assert.deepEqual(events, ['quiesce', 'release'])
+  })
+})
+
+function readShapeIds(bytes: Uint8Array): string[] {
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, bytes)
+  return [...doc.getMap('shapes').keys()]
+}
+
+test('部屋: 静止を頼むと、いまの状態を保存してから書込(.yjs・履歴)を止め、解くと続きを書く。コピーが書込の途中にならない(③-A128)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qc-quiesce-'))
+  const quiet = (['log', 'error'] as const).map((k) => mock.method(console, k, () => undefined))
+  const rooms = new RoomManager(join(dir, 'rooms'))
+  try {
+    await rooms.init()
+    const [meta] = await rooms.list()
+    const room = (await rooms.get(meta!.id))!
+    const file = join(dir, 'rooms', `${meta!.id}.yjs`)
+    const shape = (id: string) => ({ ...(defaultsFor('request-card') as object), id, type: 'request-card', title: id }) as never
+    room.putShape(shape('s_before'), 'x')
+    const release = await rooms.quiesce()
+    const saved = await readFile(file)
+    assert.ok(readShapeIds(saved).includes('s_before'), '静止の前に保存していない')
+    room.putShape(shape('s_during'), 'x')
+    await new Promise((r) => setTimeout(r, 1400)) // 保存の待ち(1 秒)を過ぎても
+    assert.deepEqual(await readFile(file), saved, '静止中に .yjs が書き換わった')
+    release()
+    await room.persist()
+    assert.ok(readShapeIds(await readFile(file)).includes('s_during'), '解いたあとに続きが書かれない')
+    assert.ok((await room.history()).some((e) => e.shapeId === 's_during'), '解いたあとに履歴が書かれない')
+  } finally {
+    await rooms.closeAll()
+    quiet.forEach((r) => r.mock.restore())
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })

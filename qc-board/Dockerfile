@@ -1,15 +1,17 @@
 # QC Board: クライアントをビルドし、Node 22 でサーバーを動かす 1 コンテナ構成
 # ビルド: docker build -t qc-board .
-# 実行:   docker run -p 3000:3000 -v qc-data:/data qc-board   (実運用は deploy/docker-compose.yml を使う)
+# 実行:   docker run -p <ホストのポート>:3000 -v qc-data:/data qc-board   (実運用は deploy/docker-compose.yml を使う)
+#         ホストのポートは決め打ちせず、~/.claude/PORTS.md の台帳から採番する。コンテナの中の 3000 は、コンテナの中だけの値(下の ENV PORT)
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY tsconfig.json tsconfig.server.json vite.config.ts ./
+COPY tsconfig.json tsconfig.server.json tsconfig.build.json vite.config.ts ./
 COPY client ./client
 COPY shared ./shared
 COPY server ./server
-RUN npm run typecheck && npm run build
+# 型検査は client と、server/src・shared だけ(server/test は scripts/ を読むが、ビルド段には scripts/ が無い。試験は CI の check ジョブが流す)
+RUN npx tsc --noEmit -p tsconfig.json && npx tsc --noEmit -p tsconfig.build.json && npm run build
 
 FROM node:22-alpine
 WORKDIR /app

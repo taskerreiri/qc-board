@@ -18,6 +18,56 @@ export function newSubmissionId(): string {
   return `sub_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
+// ---- 提出の印を sessionStorage に覚える(③-A168) ----------------------------------------------
+// 応答が届かないまま再読み込みしても、同じ中身で送り直せば同じ印になる(サーバーが同じ依頼を返し、二重に受け付けない)。
+// 覚えるのは送ったときの印と中身の署名だけ。読み書きの失敗(プライベート窓・容量・無効)は黙って無かったことにする
+export interface SubmissionMemo {
+  id: string
+  sig: string
+}
+const SUBMISSION_ID_FORMAT = /^[A-Za-z0-9_-]{8,64}$/
+const memoKey = (roomId: string): string => `qcb.submission.${roomId}`
+
+export function loadSubmissionMemo(storage: Pick<Storage, 'getItem'> | null, roomId: string): SubmissionMemo | null {
+  try {
+    const raw = storage?.getItem(memoKey(roomId))
+    if (!raw) return null
+    const v = JSON.parse(raw) as Partial<SubmissionMemo> | null
+    if (v && typeof v.id === 'string' && SUBMISSION_ID_FORMAT.test(v.id) && typeof v.sig === 'string') return { id: v.id, sig: v.sig }
+  } catch {
+    /* 読めない・壊れた値は無かったことにする */
+  }
+  return null
+}
+
+export function saveSubmissionMemo(storage: Pick<Storage, 'setItem'> | null, roomId: string, memo: SubmissionMemo): void {
+  try {
+    storage?.setItem(memoKey(roomId), JSON.stringify(memo))
+  } catch {
+    /* 覚えられなくても送信はできる(再読み込みで印が変わるだけ) */
+  }
+}
+
+export function clearSubmissionMemo(storage: Pick<Storage, 'removeItem'> | null, roomId: string): void {
+  try {
+    storage?.removeItem(memoKey(roomId))
+  } catch {
+    /* 同上 */
+  }
+}
+
+// ---- 読み込みの失敗を「何も無い」と読み違えない(③-A141・③-A142) ----------------------------
+/**
+ * 一覧・状態の読み込みが失敗したときに ErrorNote へ渡す物。status を持つ ApiError はそのまま(401 は入り直すリンクが付く)で、
+ * 文が状態番号だけ(サーバーの文が無い)なら what を添えた文にする。ApiError でない失敗(網断など)は「読めなかった・通信を確かめて」の文にする
+ */
+export function loadFailure(what: string, e: unknown): Error {
+  if (e instanceof ApiError) {
+    return /^\d+$/.test(e.message) ? new ApiError(e.status, `${what}を読めませんでした(${e.status})`, e.errors, e.missing) : e
+  }
+  return new Error(`${what}を読めませんでした。通信を確かめて、もう一度試してください`)
+}
+
 /** 送信する中身(欄と、添付の id の並び)の印。見た目の名前・大きさは含めない */
 export function formSignature(form: object, images: ReadonlyArray<{ id: string }>): string {
   return JSON.stringify({ form, images: images.map((i) => i.id) })
@@ -49,7 +99,7 @@ export function uploadFailureMessage(status: number, retryAfter: string | null, 
   }
   if (status === 401) return 'ログインが切れました。もう一度ログインしてください'
   if (status === 413) return serverError ?? '画像が大きすぎます'
-  return serverError ?? `upload failed: ${status}`
+  return serverError ?? `アップロードに失敗しました(${status})`
 }
 
 /** 依頼の送信が「添付のファイルが失われている」で断られたときの、失われた添付の id。それ以外は空 */
@@ -202,6 +252,31 @@ export function parseCardParam(search: string): string | null {
 /** `card=` が付いているか(値の形が不正でも true)。付いているのに parseCardParam が null なら「カードが見つかりません」を出す */
 export function cardParamRequested(search: string): boolean {
   return new URLSearchParams(search).has('card')
+}
+
+/** `?card=` の次の一手(③-A149)。決める材料だけを受け取る純関数で、BoardPage の DeepLink が effect で使う */
+export type DeepLinkStep = 'idle' | 'select' | 'archived' | 'missing' | 'wait'
+export function deepLinkStep(a: {
+  requested: boolean
+  /** 接続が済み、最初の同期(provider.synced)も終わっている。この前に「見つかりません」は言わない */
+  online: boolean
+  cardId: string | null
+  /** ボードにある依頼カード(無ければ null) */
+  card: { archived: boolean } | null
+  /** もう結論を出した(選んだ・外されていると言った・見つからないと言った) */
+  settled: boolean
+  notice: 'none' | 'missing' | 'archived'
+  /** 「見つかりません」を出してから、利用者が選んだ・触った・動かした(遅れて届いたカードで選択や表示位置を奪わない) */
+  acted: boolean
+}): DeepLinkStep {
+  if (!a.requested || !a.online) return 'idle'
+  if (a.card) {
+    // 「見つかりません」と言ったあとでカードが届いたら、選び直す(ほかの人が作った・遅れて届いた)。それ以外は 1 回だけ
+    if (a.settled && (a.notice !== 'missing' || a.acted)) return 'idle'
+    return a.card.archived ? 'archived' : 'select'
+  }
+  if (a.settled) return 'idle'
+  return a.cardId === null ? 'missing' : 'wait'
 }
 
 // ---- 番号待ちの読み取り(依頼フォームの完了画面) --------------------------------------

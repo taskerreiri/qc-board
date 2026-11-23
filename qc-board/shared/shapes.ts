@@ -582,6 +582,8 @@ export interface VersionInfo {
   by: string
   ts: number
   shapes: number
+  /** 復元の前にサーバーが自動で残した版(上限を超えたときに先に消える)。名前を付けて残した版には無い */
+  auto?: boolean
 }
 
 /** 表の寸法をセルの幅・高さから求める */

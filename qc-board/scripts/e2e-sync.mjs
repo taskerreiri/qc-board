@@ -5,7 +5,7 @@
 // 依頼者の経路(部屋の一覧が出ない・部屋を開く入口の 403・フォームの一巡・自分のカードと添付だけ読める)は、「依頼者(B2)」の節で別に検査する。
 // 本物の Cognito・gembase には触れない。一時フォルダ(データ・設定・バックアップ)は終了時に消える(画面の写真は SHOT_DIR を指定したときだけ残る)。
 // 時間: gembase からの読み戻しと送り直しは QC_GEMBASE_PULL_SEC / QC_GEMBASE_RETRY_SEC で 2 秒に縮める(変更の送信の 2 秒のまとめ待ちは固定)。
-// ポート: ボードの公開 URL(Origin の検査に使う)を決めるため、ボードは固定の 3123(使用中なら OS の空きポート)。作り物は OS の空きポート。
+// ポート: ボードも作り物も OS が選んだ空きポート(固定の値は台帳に無く、ほかのサーバーや同時に流した E2E と取り合う)。ボードの公開 URL(Origin の検査に使う)は、起動前に決めたそのポートから作る。
 import { spawn, spawnSync } from 'node:child_process'
 import { createHmac } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -17,7 +17,6 @@ import { WebSocket } from 'ws'
 import { startFakeCognito } from './fake-cognito.mjs'
 import { startFakeGembase } from './fake-gembase.mjs'
 
-const FIXED_PORT = 3123
 const PW = 'e2e-pw-0001'
 // ボード用トークンと依頼用トークン(見せかけ。作り物の gembase がこの 2 つだけを受ける)
 const INTAKE_TOKEN = 'e2e-intake-token-not-real'
@@ -25,13 +24,6 @@ const REQUEST_TOKEN = 'e2e-request-token-not-real'
 const NO_RE = /^\d{8}-\d{3}$/
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-/** そのポートで待ち受けられるか(ボード本体と同じく全アドレスで試す) */
-const listenable = (port) =>
-  new Promise((resolve) => {
-    const s = createServer()
-    s.once('error', () => resolve(false))
-    s.listen(port, () => s.close(() => resolve(true)))
-  })
 const osPort = () =>
   new Promise((resolve, reject) => {
     const s = createServer()
@@ -41,7 +33,7 @@ const osPort = () =>
       s.close(() => resolve(port))
     })
   })
-const PORT = (await listenable(FIXED_PORT)) ? FIXED_PORT : await osPort()
+const PORT = await osPort()
 const BASE = `http://127.0.0.1:${PORT}`
 
 const root = mkdtempSync(join(process.env.SCRATCH_DIR ?? tmpdir(), 'qc-e2e-'))
@@ -65,6 +57,35 @@ const waitFor = async (fn, ms = 20000, what = '') => {
     if (Date.now() - t0 > ms) throw new Error(`timeout${what ? `: ${what}` : ''} (最後の値: ${last instanceof Error ? last.message : JSON.stringify(last)})`)
     await sleep(150)
   }
+}
+
+/**
+ * 「起きないこと」を確かめる。ok() が window ms の間ずっと成り立つ(途中で一度でも崩れたら false)。
+ * 固定の待ちのあとに 1 回だけ数えると、途中で起きて戻った物を見落とす。window は、見張る相手の固定の待ち(送信の 2 秒のまとめ)より長く取る
+ */
+const holds = async (ok, ms) => {
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    if (!(await ok())) return false
+    await sleep(100)
+  }
+  return ok()
+}
+
+/**
+ * 「起きないこと」を確かめる。gembase からの読み戻し(GET)が n 回届く間(= 巡回が回ってサーバーが動いた間)、ok() が成り立ち続ける。
+ * 固定の待ちではなく、サーバーの動きを条件にする。途中で崩れたら false、n 回届かなければ落ちる
+ */
+const holdsAcrossPulls = async (g, ok, n = 4) => {
+  const gets = () => g.calls.filter((x) => x.method === 'GET').length
+  const base = gets()
+  const t0 = Date.now()
+  while (gets() < base + n) {
+    if (!(await ok())) return false
+    if (Date.now() - t0 > 20000) throw new Error(`timeout: 読み戻しが ${n} 回届かない`)
+    await sleep(100)
+  }
+  return ok()
 }
 // Konva の当たり判定用キャンバスは次の描画フレームで更新されるので、evaluate で図形を変えた直後のマウス操作の前に待つ
 const settle = (page) => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
@@ -191,6 +212,10 @@ try {
     const ctx = await browser.newContext({ viewport, hasTouch })
     const page = await ctx.newPage()
     page.on('pageerror', (e) => console.log(`[${username}] pageerror`, e.message))
+    // CSP で止められた接続・読み込みは、ブラウザが「Content Security Policy」を含む文をコンソールに出す(connect-src が WebSocket を止めていないことの証拠)
+    page.on('console', (m) => {
+      if (/Content Security Policy/i.test(m.text())) cspViolations.push(m.text())
+    })
     livePages.push(page)
     await signIn(page, username)
     await page.waitForSelector('.rooms button')
@@ -230,6 +255,7 @@ try {
     ok(`グループから役割が決まる(requester=member で管理者ではない / inspection-admin・gembase-admin=admin): ${roles}`, roles.join() === 'member,admin,admin,admin' && roles[0] !== 'admin')
   }
 
+  const cspViolations = []
   const a = await open('admin1')
   const b = await open('admin2')
   const roomId = (await (await api('/api/rooms', { cookie: await cookieOf(a) })).json())[0].id
@@ -241,6 +267,7 @@ try {
     window.__qcEditor.createShape({ type: 'request-card', x: 100, y: 100, partNo: 'Z9-M0001', lot: 'L1', qty: '3' })
   })
   ok('A→B カード同期', await waitFor(() => b.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.partNo === 'Z9-M0001'))))
+  ok("CSP の connect-src は 'self' だけ(ws: wss: を単独で許さない)でも、Chromium で WebSocket が繋がり同期する(CSP 違反の表示も無い)", /connect-src 'self'(;|$)/.test((await api('/')).headers.get('content-security-policy') ?? '') && cspViolations.length === 0)
   const c1 = await a.evaluate(() => window.__qcEditor.getShapes().find((s) => s.type === 'request-card').id)
   ok('項目が足りないカードは 下書き になり、番号は付かず gembase にも送られない', await waitFor(() => b.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.syncState === '下書き' && k.no === '' && /工事名/.test(k.syncError) }, c1)) && g.intakes().length === 0)
 
@@ -265,8 +292,8 @@ try {
   await a.selectOption(field('inspMethod'), '外観') // 最後の必須項目
   // ボードで作ったカードは、そろっても送らずに止まる(「gembase へ送る」を押すまで)
   ok('そろってもボードで作ったカードは 下書き のまま止まり、「gembase へ送る」の案内が出る', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.syncState === '下書き' && k.sendHeld === true && /gembase へ送る/.test(k.syncError) }, c1)))
-  await a.waitForTimeout(2600)
-  ok('押すまでは gembase に受付ができない(送信の POST も出ない)', g.intakes().length === 0 && !g.calls.some((x) => x.method === 'POST'))
+  // 受付に紐付いたカードがまだ無く、読み戻しも動かないので、サーバーの動きでは測れない。送信のまとめ待ち(2 秒)を越えて、途中も見張る
+  ok('押すまでは gembase に受付ができない(送信の POST も出ない)', await holds(() => g.intakes().length === 0 && !g.calls.some((x) => x.method === 'POST'), 2600))
   await b.evaluate((id) => window.__qcEditor.select(id), c1)
   ok('B(管理者)の画面にも「gembase へ送る」が出る(選んだとき)', await waitFor(async () => (await b.locator('[data-testid="send-gembase"]').count()) === 1))
   await b.evaluate(() => window.__qcEditor.selectNone())
@@ -305,8 +332,8 @@ try {
   ok('机の URL が机の形でなければ(http(s) でも)リンクにせず、その旨を出す', await waitFor(async () => (await a.locator('[data-testid="desk-url-invalid"]').count()) === 1 && (await a.locator('[data-testid="open-desk"]').count()) === 0))
   await a.fill(field('deskUrl'), deskGood)
   ok('机の形の URL なら「机で開く」のリンクになる(href はそのまま、新しい頁は開かない)', await waitFor(async () => (await a.locator('[data-testid="open-desk"]').getAttribute('href')) === deskGood && (await a.locator('[data-testid="open-desk"]').getAttribute('target')) === null && (await a.locator('[data-testid="desk-url-invalid"]').count()) === 0))
-  await a.waitForTimeout(2600) // 送る前の 2 秒まとめを越えて、ボードだけの欄は gembase に送られないことを見る
-  ok('机の URL(ボードだけの欄)を直しても、カードは 更新待ち にならず、gembase の受付の版も進まない', (await a.evaluate((id) => window.__qcEditor.getShape(id).syncState, c1)) === '' && intakeOf(in1.id).revision === '1')
+  // 送る前の 2 秒まとめと巡回が過ぎる間、ボードだけの欄は gembase に送られず、更新待ち にもならないことを見張る
+  ok('机の URL(ボードだけの欄)を直しても、カードは 更新待ち にならず、gembase の受付の版も進まない', await holdsAcrossPulls(g, async () => (await a.evaluate((id) => window.__qcEditor.getShape(id).syncState, c1)) === '' && intakeOf(in1.id).revision === '1'))
 
   // 直した欄が gembase の受付に届く(2 秒まとめて、本人のトークンで)
   await a.waitForTimeout(400) // 取り消し単位(300ms)を分けるため
@@ -421,9 +448,13 @@ try {
     await a.click('[data-testid="lock"]')
     ok('ロックが相手に同期', await waitFor(() => b.evaluate(() => window.__qcEditor.getShape('s_rectC').locked === true)))
     await a.evaluate(() => { const ed = window.__qcEditor; ed.updateShape('s_rectC', { x: 999 }); ed.deleteShapes(['s_rectC']) })
-    await a.waitForTimeout(300)
+    // 目印の図形が B に届けば、その前に出した移動・削除の更新も(出ていれば)B に届いている
+    await a.evaluate(() => window.__qcEditor.createShape({ id: 's_barrierC', type: 'rect', x: 1400, y: 1400, w: 20, h: 20 }))
+    await waitFor(() => b.evaluate(() => !!window.__qcEditor.getShape('s_barrierC')), 20000, '目印の図形が B に届く')
     const lockedC = await a.evaluate(() => window.__qcEditor.getShape('s_rectC'))
-    ok('ロック中は移動も削除もされない', lockedC && lockedC.x === 400)
+    const lockedCB = await b.evaluate(() => window.__qcEditor.getShape('s_rectC'))
+    await a.evaluate(() => window.__qcEditor.deleteShapes(['s_barrierC']))
+    ok('ロック中は移動も削除もされない', lockedC && lockedC.x === 400 && lockedCB && lockedCB.x === 400)
     await a.evaluate(() => window.__qcEditor.select('s_rectC'))
     await a.keyboard.press('Control+l')
     ok('Ctrl+L でロック解除', await waitFor(() => a.evaluate(() => window.__qcEditor.getShape('s_rectC').locked === false)))
@@ -939,7 +970,8 @@ try {
   {
     await signIn(rq, 'requester2')
     await rq.waitForSelector('.who')
-    await rq.waitForTimeout(800) // 部屋の一覧を(誤って)読みに行くなら、ここまでに読む
+    await rq.waitForSelector('.landing__lead') // 依頼者の入り口が描かれ、通信が静まるまで待つ。部屋の一覧を(誤って)読みに行くなら、ここまでに読む
+    await rq.waitForLoadState('networkidle')
     ok('依頼者がログインすると、部屋の一覧も「依頼を出す」も、ボードを作る欄も出ない', (await rq.locator('.rooms li').count()) === 0 && (await rq.locator('[data-testid^="form-link-"]').count()) === 0 && (await rq.locator('input[placeholder="新しいボード名"]').count()) === 0)
     ok('依頼者の画面には「統括から受け取った依頼フォームのリンクから出します」と出る', /依頼フォームのリンク/.test(await rq.textContent('.landing__lead')))
     ok('依頼者の画面は部屋の一覧(/api/rooms)を読みに行かない', roomListReads.length === 0)
@@ -1106,7 +1138,8 @@ try {
     // 画面: 依頼者が /b/<ボード> を開いても、ボードにならない(オンライン表示も図形も来ない)
     const bp = await rqCtx.newPage()
     await bp.goto(`${BASE}/b/${roomId}`)
-    await bp.waitForTimeout(3000)
+    await bp.getByText('依頼フォームから出してください').waitFor() // 依頼者向けの案内が出て、通信が静まるまで待つ。接続を始めるなら、ここまでに始まる
+    await bp.waitForLoadState('networkidle')
     ok('依頼者が /b/<ボード> を開いても、オンラインにならず、ボードの図形も来ない', (await bp.locator('.dot--online').count()) === 0 && (await bp.evaluate(() => window.__qcEditor?.getShapes?.().length ?? 0)) === 0)
     await bp.close()
 
@@ -1353,8 +1386,7 @@ try {
     const intakesBefore = g.intakes().length
     const dupId = await a.evaluate((id) => window.__qcEditor.duplicate([id])[0], c1)
     ok('複製したカードは番号・受付・仕分けの印を持たず、下書き で止まる', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return !!k && k.no === '' && k.gembaseId === '' && k.sortedAt === '' && k.sendHeld === true && k.syncState === '下書き' }, dupId)))
-    await a.waitForTimeout(2600)
-    ok('複製しただけでは gembase に受付は増えない', g.intakes().length === intakesBefore)
+    ok('複製しただけでは gembase に受付は増えない', await holdsAcrossPulls(g, () => g.intakes().length === intakesBefore))
     await a.evaluate((id) => window.__qcEditor.deleteShapes([id]), dupId) // 依頼カードは消さずにボードから外す
     ok('複製したカードを外しても、受付は増えない', await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id)?.archived === true, dupId)) && g.intakes().length === intakesBefore)
 
@@ -1481,6 +1513,140 @@ trailer << /Root 1 0 R >>
     }
     await page.screenshot({ path: join(shotDir, 'e2e-phone.png') })
     await page.context().close()
+  }
+
+  // 読み込みの失敗を「何も無い」と読み違えない(③-A141)・入り口の失敗(③-A142)・指での操作(③-A144・A145)・入り口のスクロール(③-A146)。幅 390×844
+  {
+    const page = await open('admin1', { viewport: { width: 390, height: 844 }, hasTouch: true })
+    ok('指の操作の画面は (pointer: coarse) になる', await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches))
+    // ③-A144: 押す所は 44px 以上(ボード画面で見えているボタン・リンク・チップ)
+    const smallTaps = await page.evaluate(() =>
+      [...document.querySelectorAll('.btn, .link, .chip')]
+        .filter((e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility !== 'hidden')
+        .filter((e) => e.getBoundingClientRect().height < 43.5 || e.getBoundingClientRect().width < 43.5)
+        .map((e) => `${(e.textContent || e.dataset.testid || '').trim().slice(0, 10)}: ${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)}`)
+    )
+    ok(`指の操作では .btn・.link・.chip が 44px 以上${smallTaps.length ? ': ' + smallTaps.join(' / ') : ''}`, smallTaps.length === 0)
+    // ③-A145: つまみは touch-action:none と広い当たり。pointercancel のあとに動かしても高さは変わらない
+    // 当たりの大きさは getBoundingClientRect の幅でなく、外縁の点を elementFromPoint で引いて確かめる(親の overflow で切られた半分は、描かれず当たりにもならない)
+    const handle = await page.evaluate(() => {
+      const h = document.querySelector('[data-testid="drawer-handle"]')
+      const d = document.querySelector('.app__drawer').getBoundingClientRect()
+      const r = h.getBoundingClientRect()
+      const x = r.left + r.width / 2
+      return {
+        touchAction: getComputedStyle(h).touchAction,
+        height: r.height,
+        insideDrawer: r.top >= d.top - 0.5,
+        topEdge: document.elementFromPoint(x, r.top + 2) === h,
+        bottomEdge: document.elementFromPoint(x, r.bottom - 2) === h
+      }
+    })
+    ok(`ドロワーのつまみは touch-action:none で、上端・下端の点とも当たり(24px 以上: ${handle.height}px)`, handle.touchAction === 'none' && handle.height >= 24 && handle.topEdge && handle.bottomEdge)
+    ok('ドロワーのつまみはドロワーの上端の内側にあり、盤面のツールバーのボタンの上を奪わない', handle.insideDrawer)
+    const resizer = await page.evaluate(() => {
+      const h = document.querySelector('.grid__resizer')
+      if (!h) return null
+      const r = h.getBoundingClientRect()
+      const y = r.top + r.height / 2
+      return { touchAction: getComputedStyle(h).touchAction, width: r.width, leftEdge: document.elementFromPoint(r.left + 2, y) === h, rightEdge: document.elementFromPoint(r.right - 2, y) === h }
+    })
+    ok(`列幅のつまみも touch-action:none で、左端・右端の点とも当たり(24px 以上: ${resizer?.width}px)`, !!resizer && resizer.touchAction === 'none' && resizer.width >= 24 && resizer.leftEdge && resizer.rightEdge)
+    // ③-A144: 一括バーとその知らせが出ても、一覧の行が残る
+    await page.locator('[data-testid="row-check"]').first().check()
+    await page.waitForSelector('[data-testid="bulk-bar"]')
+    const scrollH = await page.evaluate(() => Math.round(document.querySelector('.sheet__scroll').getBoundingClientRect().height))
+    await page.screenshot({ path: join(shotDir, 'e2e-phone-bulk.png') })
+    ok(`一括バーが出ても、一覧の行が残る(.sheet__scroll ${scrollH}px)`, scrollH >= 110)
+    await page.locator('[data-testid="bulk-clear"]').click()
+    const drawerH = () => page.evaluate(() => Math.round(document.querySelector('.app__drawer').getBoundingClientRect().height))
+    const h0 = await drawerH()
+    await page.evaluate(() => {
+      const h = document.querySelector('[data-testid="drawer-handle"]')
+      const r = h.getBoundingClientRect()
+      const at = (y) => ({ pointerId: 7, pointerType: 'touch', clientX: r.left + 100, clientY: y, bubbles: true, isPrimary: true })
+      h.dispatchEvent(new PointerEvent('pointerdown', at(r.top + 10)))
+      window.dispatchEvent(new PointerEvent('pointermove', at(r.top - 40)))
+      window.dispatchEvent(new PointerEvent('pointercancel', at(r.top - 40)))
+    })
+    const h1 = await drawerH()
+    await page.evaluate(() => {
+      const r = document.querySelector('[data-testid="drawer-handle"]').getBoundingClientRect()
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 7, pointerType: 'touch', clientX: r.left + 100, clientY: r.top - 200, bubbles: true, isPrimary: true }))
+    })
+    const h2 = await drawerH()
+    ok(`ドロワーは縦ドラッグで高さが変わり(${h0} → ${h1})、pointercancel のあとは指が動いても変わらない(${h2})`, h1 > h0 && h2 === h1)
+
+    // ③-A141: 履歴・版・雛形の取得が 401 のとき、「まだありません」でなく理由とログインのリンクが出る
+    const lost = { status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'ログインが必要です' }) }
+    await page.route(/\/api\/rooms\/[^/]+\/history/, (r) => r.fulfill(lost))
+    await page.route(/\/api\/rooms\/[^/]+\/versions/, (r) => r.fulfill(lost))
+    await page.route(/\/api\/templates$/, (r) => r.fulfill(lost))
+    await page.evaluate((id) => window.__qcEditor.select(id), c1)
+    await page.click('[data-testid="toggle-sidebar"]') // 狭い画面ではサイドバー(編集欄・履歴)はシート
+    await page.waitForSelector('.app[data-sidebar="true"]')
+    await page.click('[data-testid="toggle-history"]')
+    await page.waitForSelector('[data-testid="history-error"]')
+    ok('変更履歴が 401 で読めないと「もう一度ログイン」が出て、「履歴はまだありません」とは言わない', (await page.locator('[data-testid="history"] [data-testid="login-again"]').count()) === 1 && !/履歴はまだありません/.test(await page.textContent('[data-testid="history"]')))
+    await page.click('[data-testid="toggle-sidebar"]') // シートを閉じてから、ヘッダーの版を開く
+    await page.waitForSelector('.app[data-sidebar="false"]')
+    await page.click('[data-testid="versions-btn"]')
+    await page.waitForSelector('[data-testid="versions-error"]')
+    ok('版の一覧が 401 で読めないと「もう一度ログイン」が出て、「保存した版はまだありません」とは言わない', (await page.locator('[data-testid="versions-pop"] [data-testid="login-again"]').count()) === 1 && !/保存した版はまだありません/.test(await page.textContent('[data-testid="versions-pop"]')))
+    await page.click('[data-testid="versions-btn"]')
+    await page.click('[data-testid="tpl-btn"]')
+    await page.waitForSelector('[data-testid="tpl-error"]')
+    ok('自作の雛形が 401 で読めないと「もう一度ログイン」が出る', (await page.locator('[data-testid="tpl-pop"] [data-testid="login-again"]').count()) === 1)
+    await page.screenshot({ path: join(shotDir, 'e2e-phone-errors.png') })
+    await page.context().close()
+  }
+  // 入り口: 状態を確かめられない・一覧が読めないときの出方、画面が低いときのスクロール(③-A142・A146)
+  {
+    const adminCk = await loginCookie('admin1')
+    const [ckName, ckValue] = [adminCk.slice(0, adminCk.indexOf('=')), adminCk.slice(adminCk.indexOf('=') + 1)]
+    const withCookie = async (viewport) => {
+      const ctx = await browser.newContext({ viewport, hasTouch: true })
+      await ctx.addCookies([{ name: ckName, value: ckValue, url: BASE }])
+      return ctx
+    }
+    // me() が 500: ログインの欄に落とさず、理由と再読み込みを出す
+    {
+      const ctx = await withCookie({ width: 390, height: 844 })
+      await ctx.route(/\/api\/auth\/me$/, (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{}' }))
+      const p = await ctx.newPage()
+      await p.goto(`${BASE}/`)
+      await p.waitForSelector('[data-testid="error-note"]')
+      ok('/api/auth/me が 500 のとき、ログインの欄に落とさず、理由と「再読み込み」を出す', (await p.locator('input[type="password"]').count()) === 0 && (await p.locator('[data-testid="reload"]').count()) === 1 && /ログインの状態を読めませんでした/.test(await p.textContent('[data-testid="error-note"]')))
+      await ctx.close()
+    }
+    // 一覧が 401: 生の英語でなく、ErrorNote とログインのリンク
+    {
+      const ctx = await withCookie({ width: 390, height: 844 })
+      await ctx.route(/\/api\/rooms$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'ログインが必要です' }) }) : r.continue()))
+      const p = await ctx.newPage()
+      await p.goto(`${BASE}/`)
+      await p.waitForSelector('[data-testid="error-note"]')
+      ok('ボード一覧が 401 のとき、ErrorNote(role=alert)に「もう一度ログイン」が付く', (await p.locator('[data-testid="error-note"][role="alert"] [data-testid="login-again"]').count()) === 1 && !/rooms: 401/.test(await p.textContent('.landing')))
+      await ctx.close()
+    }
+    // ③-A146: 低い画面(390×500)で、ボードが 40 並んでも最後まで届く。上端も切れない
+    {
+      const ctx = await withCookie({ width: 390, height: 500 })
+      const many = Array.from({ length: 40 }, (_, i) => ({ id: `b_fake${i}`, name: `並びの試験${i + 1}`, createdAt: '2026-01-01T00:00:00.000Z' }))
+      await ctx.route(/\/api\/rooms$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(many) }) : r.continue()))
+      const p = await ctx.newPage()
+      await p.goto(`${BASE}/`)
+      await p.waitForFunction(() => document.querySelectorAll('.rooms li').length === 40)
+      const top = await p.evaluate(() => ({ cardTop: document.querySelector('.landing__card').getBoundingClientRect().top, scrollable: document.querySelector('.landing').scrollHeight > document.querySelector('.landing').clientHeight }))
+      ok(`低い画面でも入り口の上端が切れず(${Math.round(top.cardTop)}px)、.landing がスクロールできる`, top.cardTop >= -0.5 && top.scrollable)
+      const last = p.locator('.rooms li >> nth=39 >> button >> nth=0')
+      await last.scrollIntoViewIfNeeded()
+      const box = await last.boundingBox()
+      ok(`40 番目のボードに scrollIntoView で届き、画面の中に入る(y ${Math.round(box.y)}..${Math.round(box.y + box.height)} / 500)`, box.y >= 0 && box.y + box.height <= 500)
+      ok('ページ全体は横にも縦にもはみ出さない(中でスクロールする)', await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && document.documentElement.scrollHeight <= window.innerHeight))
+      await p.screenshot({ path: join(shotDir, 'e2e-landing-low.png') })
+      await ctx.close()
+    }
   }
 
   for (const p of [a, b]) {

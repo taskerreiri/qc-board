@@ -24,7 +24,7 @@ import { intakeStateRoutes } from '../src/routes/intake-state'
 import { roomRoutes } from '../src/routes/rooms'
 import { templateRoutes } from '../src/routes/templates'
 import { versionRoutes } from '../src/routes/versions'
-import { defaultsFor } from '../../shared/shapes'
+import { defaultsFor, type RequestCardShape } from '../../shared/shapes'
 import { CLIENT_ID, POOL_ID, REGION, createFakeCognito } from './cognito-fake'
 import { call, close, listen, type Reply } from './http-helper'
 import { Client, FakeClock, FakeGembase, PUBLIC_URL, REQUEST_TOKEN, SECRET, TOKEN, user } from './sync-harness'
@@ -61,8 +61,11 @@ interface Fixture {
   gembase: FakeGembase
   clock: FakeClock
   room: Room
-  /** 添付の置き場(フォームが、添付の id のファイルがあるかを見る) */
+  /** 添付の置き場(フォームが、添付の id のファイルがあるかを見る)と、上げた人の覚えの置き場(自分が上げた物だけ紐付ける) */
   uploadDir: string
+  ownerDir: string
+  /** 雛形の保存先(data/templates.json の代わり) */
+  templatesFile: string
   /** 標準出力・標準エラーに出た物(トークンが無いことを見る) */
   logs: string[]
   admin: string
@@ -76,7 +79,10 @@ interface Fixture {
 async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQuota } = {}): Promise<Fixture> {
   const dir = await mkdtemp(join(tmpdir(), 'qc-routes-'))
   const uploadDir = join(dir, 'uploads-x')
+  const ownerDir = join(dir, 'owners-x')
+  const templatesFile = join(dir, 'templates-x.json')
   await mkdir(uploadDir, { recursive: true })
+  await mkdir(ownerDir, { recursive: true })
   const logs: string[] = []
   const restores = (['log', 'error', 'warn', 'info'] as const).map((k) => mock.method(console, k, (...args: unknown[]) => void logs.push(args.map(String).join(' '))))
   const cognito = createFakeCognito()
@@ -119,11 +125,11 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
     }
   }
   app.use(healthRoutes(routeAuth, { rooms, sync, version: 'test' }))
-  app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock, uploadDir, ...(over.requestQuota ? { requestQuota: over.requestQuota } : {}) }))
+  app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock, uploadDir, ownerDir, ...(over.requestQuota ? { requestQuota: over.requestQuota } : {}) }))
   app.use(intakeStateRoutes(routeAuth, rooms, { gembase, sync }))
   app.use(adminRoutes(routeAuth, rooms, async () => null))
   app.use(versionRoutes(routeAuth, rooms))
-  app.use(templateRoutes(routeAuth))
+  app.use(templateRoutes(routeAuth, templatesFile))
   server.on('request', app)
 
   const cookieFor = async (name: string): Promise<string> => (await auth.login(name, PW)).cookie.split(';')[0]!
@@ -139,6 +145,8 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
     clock,
     room,
     uploadDir,
+    ownerDir,
+    templatesFile,
     logs,
     admin: await cookieFor('admin1'),
     member: await cookieFor('member1'),
@@ -155,6 +163,12 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
     }
   }
   return f
+}
+
+/** 添付のファイルと、上げた人の覚えを置く(owner が null なら覚え無し = 上げた人が分からない昔のファイル) */
+async function putUpload(f: Fixture, id: string, owner: string | null = 'member1'): Promise<void> {
+  await writeFile(join(f.uploadDir, id), 'x')
+  if (owner !== null) await writeFile(join(f.ownerDir, id), owner)
 }
 
 async function withFixture(fn: (f: Fixture) => Promise<void>, over: Parameters<typeof fixture>[0] = {}): Promise<void> {
@@ -378,7 +392,7 @@ test('フォーム: 添付の画像は安全な id だけを最大 20 枚まで�
   await withFixture(async (f) => {
     const images = [{ id: '../x' }, { id: 'a b' }, { id: 'ok1.png', name: '図面', w: 600, h: 300 }, ...Array.from({ length: 30 }, (_, i) => ({ id: `img${i}.png`, w: 10, h: 10 }))]
     // 添付のファイルが無い id は断られる(③-A51 follow-up)ので、有る物として置いておく
-    for (const i of images) if (i.id !== '../x' && i.id !== 'a b') await writeFile(join(f.uploadDir, i.id), 'x')
+    for (const i of images) if (i.id !== '../x' && i.id !== 'a b') await putUpload(f, i.id)
     const r = await f.post(formPath(f), f.member, { ...FORM, images, no: 'R-9999', status: '完了', intakeState: '取消', gembaseId: '77', syncState: 'エラー' })
     assert.equal(r.status, 201, r.text)
     const card = f.room.getCard((r.json() as { id: string }).id)!
@@ -390,6 +404,118 @@ test('フォーム: 添付の画像は安全な id だけを最大 20 枚まで�
     assert.equal(card.status, '受付')
     assert.equal(card.gembaseId, '1')
     assert.equal(card.intakeState, '確定')
+  })
+})
+
+// ---- 版の復元(③-A136 follow-up) ----
+test('版の復元: 無い版 id の復元は 404 で、復元前の自動保存も作らず、古い版も消さない(何度繰り返しても)', async () => {
+  await withFixture(async (f) => {
+    const named = await Promise.all([1, 2, 3].map((i) => f.post(roomPath(f, '/versions'), f.admin, { name: `節目${i}` })))
+    for (const r of named) assert.equal(r.status, 201, r.text)
+    const before = ((await f.get(roomPath(f, '/versions'), f.admin)).json() as Array<{ id: string }>).map((v) => v.id).sort()
+    assert.equal(before.length, 3)
+    for (let i = 0; i < 60; i++) {
+      const r = await f.post(roomPath(f, `/versions/v_nothing${i}/restore`), f.admin, {})
+      assert.equal(r.status, 404, r.text)
+    }
+    assert.equal((await f.post(roomPath(f, '/versions/not-a-version/restore'), f.admin, {})).status, 404)
+    const after = ((await f.get(roomPath(f, '/versions'), f.admin)).json() as Array<{ id: string }>).map((v) => v.id).sort()
+    assert.deepEqual(after, before)
+    // 有る版の復元は、復元前の自動保存を 1 つ足す(自動保存の印つき)
+    const ok = await f.post(roomPath(f, `/versions/${before[0]}/restore`, ), f.admin, {})
+    assert.equal(ok.status, 200, ok.text)
+    const list = (await f.get(roomPath(f, '/versions'), f.admin)).json() as Array<{ id: string; name: string; auto?: boolean }>
+    assert.equal(list.length, 4)
+    assert.equal(list.filter((v) => v.auto === true && v.name === '復元前の自動保存').length, 1)
+  })
+})
+
+// ---- 雛形(③-A136) ----
+const tpl = (name: string) => ({ name, shapes: [{ id: 'a', type: 'note' }] })
+
+test('雛形: 同時に登録しても 1 件も落ちない(読んで足して書くを 1 件ずつにする)', async () => {
+  await withFixture(async (f) => {
+    const names = Array.from({ length: 12 }, (_, i) => `雛形${i}`)
+    const replies = await Promise.all(names.map((n) => f.post('/api/templates', f.admin, tpl(n))))
+    for (const r of replies) assert.equal(r.status, 201, r.text)
+    const list = (await f.get('/api/templates', f.admin)).json() as Array<{ name: string }>
+    assert.deepEqual(list.map((t) => t.name).sort(), [...names].sort())
+    // 登録と削除が重なっても、片方を失わない
+    const ids = list.map((t) => (t as unknown as { id: string }).id)
+    const del = await Promise.all([...ids.slice(0, 6).map((id) => call(f.port, { method: 'DELETE', path: `/api/templates/${id}`, headers: { origin: f.publicUrl, cookie: f.admin } })), ...[100, 101, 102].map((i) => f.post('/api/templates', f.admin, tpl(`追加${i}`)))])
+    for (const r of del) assert.ok(r.status === 200 || r.status === 201, r.text)
+    const after = (await f.get('/api/templates', f.admin)).json() as Array<{ name: string }>
+    assert.equal(after.length, 12 - 6 + 3)
+  })
+})
+
+test('雛形: templates.json が壊れていたら、登録は全雛形を空の一覧で上書きせず失敗し、ファイルはそのまま。一覧も 500(空の一覧に見せない)。無ければ空', async () => {
+  await withFixture(async (f) => {
+    assert.deepEqual((await f.get('/api/templates', f.admin)).json(), [], 'ファイルが無いのは空')
+    assert.equal((await f.post('/api/templates', f.admin, tpl('最初'))).status, 201)
+    const good = readFileSync(f.templatesFile, 'utf8')
+    await writeFile(f.templatesFile, good.slice(0, good.length - 5)) // 書込の途中で切れた・手で壊した
+    const broken = readFileSync(f.templatesFile, 'utf8')
+    const post = await f.post('/api/templates', f.admin, tpl('二つ目'))
+    assert.equal(post.status, 500, post.text)
+    assert.equal(readFileSync(f.templatesFile, 'utf8'), broken, '壊れたファイルを上書きした')
+    assert.equal((await f.get('/api/templates', f.admin)).status, 500)
+    const del = await call(f.port, { method: 'DELETE', path: '/api/templates/t_x', headers: { origin: f.publicUrl, cookie: f.admin } })
+    assert.equal(del.status, 500)
+    assert.equal(readFileSync(f.templatesFile, 'utf8'), broken)
+  })
+})
+
+test('フォーム: 添付の w・h は 1〜10000 の整数に丸め、数でなければ既定の大きさにする。画像図形の幅・高さは 1 以上(③-A133)', async () => {
+  await withFixture(async (f) => {
+    const cases: Array<{ id: string; w: unknown; h: unknown }> = [
+      { id: 'sz_neg', w: -5, h: 200 },
+      { id: 'sz_huge', w: 1e9, h: 1e9 },
+      { id: 'sz_text', w: 'abc', h: null },
+      { id: 'sz_frac', w: 12.6, h: 7.4 },
+      { id: 'sz_zero', w: 0, h: 0 }
+    ]
+    for (const c of cases) await putUpload(f, c.id)
+    const r = await f.post(formPath(f), f.member, { ...FORM, images: cases.map((c) => ({ ...c, name: 'a' })) })
+    assert.equal(r.status, 201, r.text)
+    const card = f.room.getCard((r.json() as { id: string }).id)!
+    const dims = card.linkedShapeIds.map((id) => ({ w: f.room.shapes.get(id)!.get('w') as number, h: f.room.shapes.get(id)!.get('h') as number }))
+    assert.equal(dims.length, cases.length)
+    for (const d of dims) {
+      assert.ok(Number.isInteger(d.w) && Number.isInteger(d.h), JSON.stringify(dims))
+      assert.ok(d.w >= 1 && d.h >= 1 && d.w <= 300 && d.h <= 300, JSON.stringify(dims))
+    }
+    // 数でない物は既定の 400×300 を 300 に縮めた大きさ(300×225)
+    assert.deepEqual(dims[2], { w: 300, h: 225 })
+  })
+})
+
+test('フォーム: 添付の id は、自分が上げた物だけ紐付ける(他人の物・上げた人の分からない物は無視)。管理者は在る物なら紐付けられ、無い id は 400(③-A133)', async () => {
+  await withFixture(async (f) => {
+    await putUpload(f, 'own1', 'member1')
+    await putUpload(f, 'theirs1', 'someone-else')
+    await putUpload(f, 'legacy1', null)
+    const img = (id: string) => ({ id, name: 'a', w: 10, h: 10 })
+    // 上げた人の覚えが無い添付(昔のファイル)は、黙って落とさず、付け直しを促す 400(画面は失われた添付と同じく、その添付だけを外す)
+    const legacy = await f.post(formPath(f), f.member, { ...FORM, images: [img('own1'), img('legacy1')] })
+    assert.equal(legacy.status, 400, legacy.text)
+    assert.deepEqual(legacy.json(), { error: 'この添付は引き継げません。もう一度添付してください', missing: ['legacy1'] })
+    assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 0, 'カードができた')
+    const r = await f.post(formPath(f), f.member, { ...FORM, images: [img('theirs1'), img('own1')] })
+    // 在るファイルで他人の物の id は、紐付けずに無視する(400 の失われた id にも出さない)
+    assert.equal(r.status, 201, r.text)
+    const card = f.room.getCard((r.json() as { id: string }).id)!
+    assert.deepEqual(card.linkedShapeIds.map((id) => f.room.shapes.get(id)!.get('src')), ['/api/uploads/own1'])
+    // 自分の物で、ファイルが失われている id は従来どおり 400
+    await writeFile(join(f.ownerDir, 'gone1'), 'member1')
+    const lost = await f.post(formPath(f), f.member, { ...FORM, images: [img('gone1')] })
+    assert.equal(lost.status, 400)
+    assert.deepEqual((lost.json() as { missing: string[] }).missing, ['gone1'])
+    // 管理者は、在るファイルなら持ち主を問わず紐付けられる。無ければ 400
+    const adm = await f.post(formPath(f), f.admin, { ...FORM, images: [img('theirs1'), img('legacy1')] })
+    assert.equal(adm.status, 201, adm.text)
+    assert.equal(f.room.getCard((adm.json() as { id: string }).id)!.linkedShapeIds.length, 2)
+    assert.equal((await f.post(formPath(f), f.admin, { ...FORM, images: [img('nowhere1')] })).status, 400)
   })
 })
 
@@ -456,7 +582,28 @@ test('フォーム: gembase が入力を断ったら、10 秒待たずに エラ
     const body = r.json() as { id: string; no: string; syncState: string }
     assert.deepEqual({ no: body.no, syncState: body.syncState }, { no: '', syncState: 'エラー' })
     assert.ok(f.clock.t - t0 < 1000)
-    assert.equal(((await f.get(cardPath(f, body.id), f.member)).json() as { syncError: string }).syncError, 'project: 登録されていない工事です')
+    // 管理者には gembase が返した理由をそのまま。依頼者には固定の文だけ(gembase の欄コード・内部の言い回しを見せない: ③-A134)
+    assert.equal(((await f.get(cardPath(f, body.id), f.admin)).json() as { syncError: string }).syncError, 'project: 登録されていない工事です')
+    const asRequester = await f.get(cardPath(f, body.id), f.member)
+    assert.equal((asRequester.json() as { syncError: string }).syncError, '確認が必要です。担当にお問い合わせください')
+    assert.equal(asRequester.text.includes('project'), false)
+    assert.equal(asRequester.text.includes('登録されていない工事'), false)
+  })
+})
+
+test('GET カード: gembase の返した FIELD_LOCKED などの文は、依頼者の応答に出ない(要求・応答のどちらにも)。理由が無ければ空のまま(③-A134)', async () => {
+  await withFixture(async (f) => {
+    f.gembase.script = () => new GembaseError('rejected', 400, 'FIELD_LOCKED', 'FIELD_LOCKED: items[0].x', [])
+    const r = await f.post(formPath(f), f.member, FORM)
+    assert.equal(r.status, 201, r.text)
+    const id = (r.json() as { id: string }).id
+    assert.equal(r.text.includes('FIELD_LOCKED'), false)
+    const own = await f.get(cardPath(f, id), f.member)
+    assert.equal(own.text.includes('FIELD_LOCKED'), false, own.text)
+    assert.equal((own.json() as { syncState: string }).syncState, 'エラー')
+    assert.equal((own.json() as { syncError: string }).syncError, '確認が必要です。担当にお問い合わせください')
+    // 管理者の画面には詳細
+    assert.ok((await f.get(cardPath(f, id), f.admin)).text.includes('FIELD_LOCKED'))
   })
 })
 
@@ -808,8 +955,10 @@ test('PUT が成功したあとのカードへの写しで例外が出ても、P
 
 test('cardView は routes/card-view.ts にあり、フォームの道と受付の操作の道の両方がそこから読む(道どうしで読み合わない)', async () => {
   const { cardView } = await import('../src/routes/card-view')
-  const card = { ...defaultsFor('request-card'), id: 's_v', no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定', note: '出さない' } as never
-  assert.deepEqual(cardView(card), { no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定' })
+  const card = { ...defaultsFor('request-card'), id: 's_v', no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定', note: '出さない' } as RequestCardShape
+  assert.deepEqual(cardView(card, 'admin'), { no: 'R-0009', syncState: '更新待ち', syncError: 'e', status: '完了', intakeState: '確定' })
+  assert.deepEqual(cardView(card, 'requester'), { no: 'R-0009', syncState: '更新待ち', syncError: '確認が必要です。担当にお問い合わせください', status: '完了', intakeState: '確定' })
+  assert.equal(cardView({ ...card, syncError: '' }, 'requester').syncError, '')
   const read = (rel: string): string => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
   const rooms = read('../src/routes/rooms.ts')
   const intake = read('../src/routes/intake-state.ts')
@@ -893,7 +1042,7 @@ test('依頼フォーム: 依頼者は 1 時間に上限の件数まで。超え
 test('依頼フォーム: 添付のファイルが失われていたら(掃除・消えた)カードを作らず、400 と失われた id を返す。枠も使わない。有る添付なら通る(③-A51 follow-up)', async () => {
   await withFixture(
     async (f) => {
-      await writeFile(join(f.uploadDir, 'u_alive'), 'x')
+      await putUpload(f, 'u_alive')
       const img = (id: string) => ({ id, name: 'a.png', w: 10, h: 10 })
       const before = f.room.listShapes().length
       const r = await f.post(formPath(f), f.member, { ...FORM, images: [img('u_alive'), img('u_gone')] })
@@ -913,7 +1062,7 @@ test('依頼フォーム: 添付のファイルが失われていたら(掃除�
 test('依頼フォーム: 受け付け済みの submissionId の再送は、そのあと添付が掃除されても 400 にならず同じカードを返す。枠も使わない(③-A12 follow-up)', async () => {
   await withFixture(
     async (f) => {
-      await writeFile(join(f.uploadDir, 'u_alive2'), 'x')
+      await putUpload(f, 'u_alive2')
       const body = { ...FORM, submissionId: 'sub_resend_after_sweep', images: [{ id: 'u_alive2', name: 'a.png', w: 10, h: 10 }] }
       const first = await f.post(formPath(f), f.member, body)
       assert.equal(first.status, 201, first.text)

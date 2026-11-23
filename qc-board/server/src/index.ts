@@ -4,11 +4,11 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, REQUESTER_REQUESTS_PER_HOUR, UPLOAD_DIR, UPLOAD_ORPHAN_HOURS, VERSION, checkNumericEnv, resolveHost, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, PORT_GIVEN, PORT_REQUIRED_MESSAGE, REQUESTER_REQUESTS_PER_HOUR, UPLOAD_DIR, UPLOAD_ORPHAN_HOURS, VERSION, checkNumericEnv, resolveHost, resolvePublicUrl } from './config'
 import { sweepTemp } from './atomic-write'
 import { BackupStatus, errorName } from './backup-status'
 import { createGembaseClient } from './gembase/client'
-import { loadClientKey } from './gembase/client-key'
+import { ClientKeyError, loadClientKey } from './gembase/client-key'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { createBoardSync, realSetTimer } from './gembase/sync'
 import { healthRoutes } from './health'
@@ -34,6 +34,7 @@ function refuseToStart(why: string): never {
   console.error(`[qc-board] 起動できません: ${why}`)
   process.exit(2)
 }
+if (!PORT_GIVEN) refuseToStart(PORT_REQUIRED_MESSAGE)
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) refuseToStart('環境変数 PORT が 1〜65535 の整数ではありません')
 const numericProblem = checkNumericEnv(process.env)
 if (numericProblem) refuseToStart(numericProblem)
@@ -57,7 +58,8 @@ const rooms = new RoomManager(join(DATA_DIR, 'rooms'))
 await rooms.init()
 // Cookie の署名鍵(バックアップに入れない)と、clientKey の鍵(バックアップに入る)は別のファイル
 const secret = await loadOrCreateSecret(join(DATA_DIR, 'secret'))
-const clientKey = await loadClientKey(DATA_DIR)
+// 鍵が壊れている・消えていて送信待ちが残っているときは、黙って新しい鍵を作らず止まる(二重の受付を作らない)
+const clientKey = await loadClientKey(DATA_DIR).catch((e: unknown) => refuseToStart(e instanceof ClientKeyError ? e.message : 'data/client-key を読めません'))
 const auth = Auth.init({
   secret,
   cognito: { ...gembase.cognito, endpoint: gembase.cognitoEndpoint, jwksUri: gembase.cognitoJwksUri },
@@ -84,7 +86,8 @@ const backupStatus = new BackupStatus({ enabled: Boolean(BACKUP_DIR) && BACKUP_I
 async function runBackup(): Promise<string | null> {
   if (!BACKUP_DIR) return null
   try {
-    const dest = await backup(DATA_DIR, BACKUP_DIR, BACKUP_KEEP)
+    // 部屋のコピーは、開いている部屋の保存を済ませ、コピーの間は書込を止めて取る
+    const dest = await backup(DATA_DIR, BACKUP_DIR, BACKUP_KEEP, { quiesce: () => rooms.quiesce() })
     backupStatus.recordSuccess()
     console.log(`[backup] ${dest}`)
     return dest

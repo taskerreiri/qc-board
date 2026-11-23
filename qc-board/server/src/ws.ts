@@ -6,6 +6,11 @@ import { checkHost, checkOrigin } from './origin'
 import type { RoomManager } from './rooms'
 import { WS_SESSION_ENDED } from '../../shared/vocab'
 
+/** 生存確認(ping)の間隔。ping に 2 回続けて答えない接続は切る(電源を落とした・スリープした端末の接続が、TCP の時間切れまで残って幽霊のカーソルを出さない) */
+export const HEARTBEAT_MS = 30_000
+/** 1 通の受信の上限。Yjs の更新は小さい(画像は /api/uploads で別に上げる)ので、既定の 100MiB は広すぎる */
+export const WS_MAX_PAYLOAD = 16 * 1024 * 1024
+
 /** upgrade を断る。応答の 1 行を返してから切る(ブラウザの開発者ツールに 403 と出る) */
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
   socket.on('error', () => undefined)
@@ -17,8 +22,33 @@ function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
  * 認証より先に Host と Origin を見る(同じ端末の別の頁から、Cookie 付きで繋がれるのを断つ)。
  * 接続は sid ごとに覚え、そのセッションが終わったら(ログアウト・期限切れ・失効)切る。
  */
-export function attachWebSocket(server: Server, auth: Auth, rooms: RoomManager, guard: { port: number; publicUrl: string }): void {
-  const wss = new WebSocketServer({ noServer: true })
+export function attachWebSocket(
+  server: Server,
+  auth: Auth,
+  rooms: RoomManager,
+  guard: { port: number; publicUrl: string },
+  opts: { heartbeatMs?: number } = {}
+): void {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD })
+  // 生存確認: 間隔ごとに ping を送る。前の間隔の ping に pong が無いまま 2 回続いたら切る(切ると close が出て、在席・名簿から外れる)
+  const unanswered = new WeakMap<WebSocket, number>()
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      const missed = unanswered.get(ws) ?? 0
+      if (missed >= 2) {
+        ws.terminate()
+        continue
+      }
+      unanswered.set(ws, missed + 1)
+      try {
+        ws.ping()
+      } catch {
+        ws.terminate()
+      }
+    }
+  }, opts.heartbeatMs ?? HEARTBEAT_MS)
+  heartbeat.unref()
+  server.on('close', () => clearInterval(heartbeat))
   /** sid → 開いている接続 */
   const sockets = new Map<string, Set<WebSocket>>()
   auth.onSessionEnd((sid) => {
@@ -63,6 +93,9 @@ export function attachWebSocket(server: Server, auth: Auth, rooms: RoomManager, 
       return
     }
     wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+      ws.on('pong', () => unanswered.set(ws, 0))
+      // 上限を超える受信などで ws が error を出す。部屋が開くまでの間に聞き手が居ないとプロセスごと落ちるので、ここで受ける(接続は ws が閉じる)
+      ws.on('error', () => undefined)
       // 部屋を開く前に名簿へ入れる(待っている間にセッションが終わっても、取りこぼさず切れる)
       let mine = sockets.get(user.sid)
       if (!mine) sockets.set(user.sid, (mine = new Set()))

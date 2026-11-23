@@ -5,6 +5,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
 import { GembaseError } from '../src/gembase/client'
 import { PULL_FAIL_GRACE_MS } from '../src/gembase/sync-context'
 import { Client, VALID, linkedCard, user, withHarness, type Harness } from './sync-harness'
@@ -168,6 +170,24 @@ test('受付に紐付いたカードが無くなった部屋の失敗は残ら�
     roomA.shapes.delete('s1') // 紐付いたカードが 1 枚も無くなる
     await h.clock.advance(60_000)
     assert.equal(h.sync.health().pullFailing, false, '古い失敗を出し続けない')
+  })
+})
+
+test('巡回の対象から外れた部屋(メタが消えた)の失敗の印は消える。残っている部屋の印は残る(③-A169)', async () => {
+  await withHarness(async (h) => {
+    const { roomA, roomB } = await setupTwoRooms(h)
+    h.gembase.queryScript = (_n, call) => (call.app === 'intake' ? new GembaseError('rejected', 401, 'UNAUTHORIZED', 'token expired') : 'ok')
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().pullFailing, true)
+    // 部屋 A が一覧から外れる(メタが無くなる)。部屋 B はまだ失敗している
+    await rm(join(h.dir, `${roomA.id}.meta.json`))
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().pullFailing, true, '部屋 B の失敗は残る')
+    // 部屋 B も外れたら、バナーの元の印は何も残らない
+    await rm(join(h.dir, `${roomB.id}.meta.json`))
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().pullFailing, false, '対象外の部屋の古い失敗を出し続けない')
+    assert.equal(h.sync.health().ok, true)
   })
 })
 

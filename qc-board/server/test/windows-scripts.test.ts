@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -20,21 +20,23 @@ function withBoardDir(fn: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), 'qc-win-'))
   try {
     mkdirSync(join(dir, 'scripts', 'windows'), { recursive: true })
-    copyFileSync(join(SCRIPTS, 'run.ps1'), join(dir, 'scripts', 'windows', 'run.ps1'))
+    for (const f of ['run.ps1', 'env-helper.ps1']) if (existsSync(join(SCRIPTS, f))) copyFileSync(join(SCRIPTS, f), join(dir, 'scripts', 'windows', f))
     fn(dir)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
 
-function runPs1(dir: string) {
+function runPs1(dir: string, extraEnv: Record<string, string> = {}) {
   const env: NodeJS.ProcessEnv = { ...process.env }
   delete env['PORT']
+  delete env['QC_DATA_DIR']
+  Object.assign(env, extraEnv)
   return spawnSync('pwsh', ['-NoProfile', '-File', join(dir, 'scripts', 'windows', 'run.ps1')], { cwd: tmpdir(), env, encoding: 'utf8', timeout: 60_000 })
 }
 
-const logsOf = (dir: string): string => {
-  const d = join(dir, 'data', 'logs')
+const logsOf = (dir: string, data = 'data'): string => {
+  const d = join(dir, data, 'logs')
   return existsSync(d) ? readdirSync(d).map((f) => readFileSync(join(d, f), 'utf8')).join('\n') : ''
 }
 
@@ -50,6 +52,89 @@ test('run.ps1: .env に PORT が無ければ、PORTS.md から採番して .env 
       assert.ok(!(r.stdout + r.stderr + logsOf(dir)).includes('SECRET-VALUE'), '.env の中身を出した')
     })
   }
+})
+
+/** tsx の cli.mjs の作り物(受け取った PORT と作業フォルダを JSON で出して、正常終了する)を置く */
+function fakeNode(dir: string): void {
+  mkdirSync(join(dir, 'dist', 'client'), { recursive: true })
+  mkdirSync(join(dir, 'node_modules', 'tsx', 'dist'), { recursive: true })
+  writeFileSync(join(dir, 'node_modules', 'tsx', 'dist', 'cli.mjs'), "console.log(JSON.stringify({ port: process.env.PORT ?? null }))\n")
+}
+
+test('run.ps1(③-A154): .env の PORT は、BOM つき・引用符つき・CRLF でも読む。PORT="" と PORT=\'\' は無いものとして止まる。読んだ PORT は node へも渡す', { skip }, () => {
+  const ok: Array<[string, string]> = [
+    ['BOM つき', '\uFEFFPORT=8123\nQC_X=1\n'],
+    ['二重引用符', 'PORT="8123"\n'],
+    ['一重引用符・前後の空白', "  PORT = '8123'  \n"],
+    ['CRLF', 'QC_X=1\r\nPORT=8123\r\n']
+  ]
+  for (const [label, text] of ok) {
+    withBoardDir((dir) => {
+      fakeNode(dir)
+      writeFileSync(join(dir, '.env'), text)
+      const r = runPs1(dir)
+      assert.equal(r.status, 0, `${label}: ${r.stdout}${r.stderr}`)
+      const started = JSON.parse(logsOf(dir).split('\n').find((l) => l.startsWith('{'))!) as { port: string }
+      assert.equal(started.port, '8123', `${label}: node に PORT が渡っていない`)
+    })
+  }
+  for (const [label, text] of [['空の二重引用符', 'PORT=""\n'], ['空の一重引用符', "PORT=''\n"], ['引用符の中が空白だけ', 'PORT="  "\n']] as const) {
+    withBoardDir((dir) => {
+      fakeNode(dir)
+      writeFileSync(join(dir, '.env'), text)
+      const r = runPs1(dir)
+      assert.equal(r.status, 2, `${label}: ${r.stdout}${r.stderr}`)
+      assert.ok(r.stdout.includes('.env に PORT がありません'), r.stdout)
+    })
+  }
+})
+
+test('run.ps1(③-A153): ログは QC_DATA_DIR(環境変数、無ければ .env)の logs/ へ書く', { skip }, () => {
+  withBoardDir((dir) => {
+    fakeNode(dir)
+    writeFileSync(join(dir, '.env'), 'PORT=8123\n')
+    const r = runPs1(dir, { QC_DATA_DIR: join(dir, 'd-env') })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.ok(logsOf(dir, 'd-env').includes('run start'), '環境変数の QC_DATA_DIR に書いていない')
+    assert.equal(existsSync(join(dir, 'data', 'logs')), false, '既定の data/logs にも書いた')
+  })
+  withBoardDir((dir) => {
+    fakeNode(dir)
+    writeFileSync(join(dir, '.env'), `PORT=8123\nQC_DATA_DIR="${join(dir, 'd-file').split('\\').join('/')}"\n`)
+    assert.equal(runPs1(dir).status, 0)
+    assert.ok(logsOf(dir, 'd-file').includes('run start'), '.env の QC_DATA_DIR に書いていない')
+  })
+  withBoardDir((dir) => {
+    fakeNode(dir)
+    writeFileSync(join(dir, '.env'), 'PORT=8123\nQC_DATA_DIR=rel-data\n')
+    assert.equal(runPs1(dir).status, 0)
+    assert.ok(logsOf(dir, 'rel-data').includes('run start'), '相対の QC_DATA_DIR は qc-board/ からの相対')
+  })
+})
+
+test('run.ps1(③-A153): 起動のたびに、30 日より古い board-*.log を消す。新しいログ・ほかの名前のファイルは消さない', { skip }, () => {
+  withBoardDir((dir) => {
+    fakeNode(dir)
+    writeFileSync(join(dir, '.env'), 'PORT=8123\n')
+    const logs = join(dir, 'data', 'logs')
+    mkdirSync(logs, { recursive: true })
+    const day = 24 * 3600
+    const touch = (name: string, ageDays: number): void => {
+      writeFileSync(join(logs, name), 'x')
+      const t = Date.now() / 1000 - ageDays * day
+      utimesSync(join(logs, name), t, t)
+    }
+    touch('board-20200101.log', 400)
+    touch('board-20201201.log', 31)
+    touch('board-20201202.log', 29)
+    touch('other.log', 400)
+    touch('board-20200101.txt', 400)
+    const r = runPs1(dir)
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    const left = readdirSync(logs).filter((f) => !/^board-\d{8}\.log$/.test(f) || ['board-20201202.log'].includes(f)).sort()
+    assert.deepEqual(left, ['board-20200101.txt', 'board-20201202.log', 'other.log'])
+    assert.ok(!existsSync(join(logs, 'board-20200101.log')) && !existsSync(join(logs, 'board-20201201.log')))
+  })
 })
 
 test('run.ps1: dist/client が無ければ「npm run build を先に」を出して終了コード 2', { skip }, () => {
@@ -112,7 +197,8 @@ test('install-task.ps1 -WhatIf: タスク QcBoard の部品を作って引数を
 test('install-task.ps1・uninstall-task.ps1 の中身: タスク名 QcBoard・ログオン時と起動時・1 分後に 3 回まで再起動・作業フォルダ・時間切れ無し・pwsh で起動', () => {
   const install = readFileSync(join(SCRIPTS, 'install-task.ps1'), 'utf8')
   const uninstall = readFileSync(join(SCRIPTS, 'uninstall-task.ps1'), 'utf8')
-  for (const [name, text] of [['install', install], ['uninstall', uninstall]] as const) assert.ok(text.includes("$taskName = 'QcBoard'"), name)
+  assert.ok(install.includes("$taskName = 'QcBoard'"), 'install')
+  assert.ok(uninstall.includes("@('QcBoardMonitor', 'QcBoard')"), 'uninstall(監視のタスクを先に、次にボード)')
   assert.ok(/ValidateSet\('LoggedOn', 'Always'\)/.test(install))
   assert.ok(install.includes('-AtLogOn') && install.includes('-AtStartup'))
   assert.ok(/-RestartCount 3\b/.test(install) && /-RestartInterval \(New-TimeSpan -Minutes 1\)/.test(install))

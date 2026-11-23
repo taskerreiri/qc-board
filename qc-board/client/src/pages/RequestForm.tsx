@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
 import { UploadAbortedError, fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
-import { attachProgressLabel, formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, pollCardNumber, syncBadge, type AttachProgress } from '../cardView'
+import { attachProgressLabel, formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, clearSubmissionMemo, loadSubmissionMemo, saveSubmissionMemo, pollCardNumber, syncBadge, type AttachProgress } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
 import { ErrorNote } from '../ErrorNote'
@@ -30,6 +30,15 @@ const EMPTY_FORM: FormValues = {
  * 依頼フォーム(/form/:roomId)。依頼者はボードを開かずにここから依頼を出す。
  * スマホ・タブレットでも使えるよう 1 カラムの縦並び。送信するとボードにカードと図面が現れる。
  */
+/** sessionStorage は、無効・プライベート窓で触るだけで投げることがある。投げたら無し */
+function sessionStore(): Storage | null {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
 export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const [user, setUser] = useState<Me | null | undefined>(undefined)
   const [boardName, setBoardName] = useState('')
@@ -43,9 +52,11 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const attachAbort = useRef<AbortController | null>(null)
   const [error, setError] = useState<unknown>('')
   // 提出の印。成功するまで(失敗しても)同じ物で送る: 応答だけ途中で切れて「もう一度」を押しても、サーバーが同じ依頼を返し、二重に受け付けない
-  const submission = useRef(newSubmissionId())
+  // 再読み込みの前に送っていた印が sessionStorage に残っていれば、それを引き継ぐ(③-A168。同じ中身で送れば同じ印)
+  const [initial] = useState(() => loadSubmissionMemo(sessionStore(), roomId))
+  const submission = useRef(initial?.id ?? newSubmissionId())
   // 直前の送信が失敗したときの中身。そのあと欄や添付を直して送るなら新しい印にする(同じ印だと、前のカードの返事で済んでしまい、直しが届かない)
-  const failedSig = useRef<string | null>(null)
+  const failedSig = useRef<string | null>(initial?.sig ?? null)
   const [done, setDone] = useState<{ id: string; no: string; syncState: string } | null>(null)
   // 完了画面: 番号がまだ付いていないときの、カードの今の状態と、読み取りの終わり方
   const [live, setLive] = useState<CardState | null>(null)
@@ -177,9 +188,11 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     setError('')
     const sig = formSignature(form, images)
     submission.current = pickSubmissionId(submission.current, failedSig.current, sig)
+    saveSubmissionMemo(sessionStore(), roomId, { id: submission.current, sig })
     try {
       const r = await submitRequest(roomId, { ...form, images: images.map(({ id, name, w, h }) => ({ id, name, w, h })), submissionId: submission.current })
       failedSig.current = null
+      clearSubmissionMemo(sessionStore(), roomId)
       setDone({ id: r.id, no: r.no, syncState: r.syncState })
     } catch (e) {
       failedSig.current = sig
@@ -199,6 +212,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     setDone(null)
     submission.current = newSubmissionId()
     failedSig.current = null
+    clearSubmissionMemo(sessionStore(), roomId)
   }
 
   if (!user) return <p className="muted center">読み込み中…</p>
@@ -374,7 +388,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
           <textarea rows={4} value={form.note} onChange={(e) => set('note', e.target.value)} placeholder="測ってほしい箇所、判定基準、気になる点など" data-field="note" />
         </label>
         <label className="field">
-          <span>図面・写真(画像・PDF、複数可)</span>
+          <span>図面・写真(PNG・JPEG・GIF・WebP の画像か PDF、複数可)</span>
           <input type="file" accept="image/*,application/pdf" multiple disabled={attaching !== null} onChange={(e) => void attach(e.target.files)} data-testid="form-files" />
         </label>
         {images.length > 0 && (
