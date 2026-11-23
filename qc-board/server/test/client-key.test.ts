@@ -177,3 +177,80 @@ test('data/secret と data/client-key の初回作成は、一時ファイルへ
     if (process.platform !== 'win32') for (const n of ['secret', CLIENT_KEY_FILE]) assert.equal(statSync(join(data, n)).mode & 0o777, 0o600)
   })
 })
+
+// ---- ③-A126 follow-up: 止まったあとの抜け道(QC_ALLOW_NEW_CLIENT_KEY=1)と、文に載せる情報 ----
+test('client-key: 止まる文は、送れていないカードの数と id、戻し方(バックアップ・QC_ALLOW_NEW_CLIENT_KEY・先にアーカイブ)を載せる', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await putRoomWithCard(data, 'b_x', { gembaseId: '', syncState: '送信待ち' })
+    await assert.rejects(loadClientKey(data, {}), (e: unknown) => {
+      assert.ok(e instanceof ClientKeyError)
+      assert.ok(e.message.includes('b_x/s_1'), e.message)
+      assert.ok(e.message.includes('バックアップ'), e.message)
+      assert.ok(e.message.includes('QC_ALLOW_NEW_CLIENT_KEY=1'), e.message)
+      assert.ok(e.message.includes('二重'), e.message)
+      return true
+    })
+    // 壊れた鍵 + 送信待ちでも、同じ情報(消しても「鍵が無い + 送信待ち」で止まる堂々巡りにならない出口を示す)
+    await mkdir(data, { recursive: true })
+    await writeFile(join(data, CLIENT_KEY_FILE), 'abcd')
+    await assert.rejects(loadClientKey(data, {}), (e: unknown) => e instanceof ClientKeyError && e.message.includes('b_x/s_1') && e.message.includes('QC_ALLOW_NEW_CLIENT_KEY=1'))
+  })
+})
+
+test('client-key: QC_ALLOW_NEW_CLIENT_KEY=1 なら、鍵が無い・壊れていて送信待ちがあっても新しい鍵を 1 回作って進み、大きく警告する。作ったあとは普通に読む(変数が残っていても作り直さない)', async () => {
+  for (const state of ['missing', 'broken'] as const) {
+    await withDir(async (dir) => {
+      const data = join(dir, 'data')
+      await putRoomWithCard(data, 'b_x', { gembaseId: '', syncState: '送信待ち' })
+      if (state === 'broken') {
+        await mkdir(data, { recursive: true })
+        await writeFile(join(data, CLIENT_KEY_FILE), '')
+      }
+      const warns: string[] = []
+      const m = mock.method(console, 'warn', (...a: unknown[]) => void warns.push(a.map(String).join(' ')))
+      try {
+        const key = await loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' })
+        assert.match(key.toString('utf8'), /^[0-9a-f]{64}$/)
+        assert.equal(readFileSync(join(data, CLIENT_KEY_FILE), 'utf8'), key.toString('utf8'))
+        const text = warns.join('\n')
+        assert.ok(text.includes('QC_ALLOW_NEW_CLIENT_KEY') && text.includes('b_x/s_1') && text.includes('二重'), text)
+        assert.equal(text.includes(key.toString('utf8')), false, '鍵を出さない')
+        // 次の起動(変数が残っている)は、作った鍵をそのまま読む
+        const again = await loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' })
+        assert.deepEqual(again, key)
+      } finally {
+        m.mock.restore()
+      }
+    })
+  }
+})
+
+test('client-key: QC_ALLOW_NEW_CLIENT_KEY は 1 のときだけ効く(true・空・0 は効かない)。正しい鍵があれば何もしない', async () => {
+  for (const v of ['true', '', '0', 'yes']) {
+    await withDir(async (dir) => {
+      const data = join(dir, 'data')
+      await putRoomWithCard(data, 'b_x', { gembaseId: '', syncState: '送信待ち' })
+      await assert.rejects(loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: v }), ClientKeyError, v)
+      assert.equal(existsSync(join(data, CLIENT_KEY_FILE)), false)
+    })
+  }
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await mkdir(data, { recursive: true })
+    await writeFile(join(data, CLIENT_KEY_FILE), 'cd34'.repeat(16))
+    assert.equal((await loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' })).toString('utf8'), 'cd34'.repeat(16))
+  })
+})
+
+test('バックアップの世代に data/client-key が入る(data/secret だけが入らない)', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await mkdir(join(data, 'rooms'), { recursive: true })
+    await writeFile(join(data, 'secret'), 'cookie')
+    const key = await loadClientKey(data, {})
+    const dest = await backup(data, join(dir, 'bk'), 3)
+    assert.equal(readFileSync(join(dest, CLIENT_KEY_FILE), 'utf8'), key.toString('utf8'))
+    assert.equal(existsSync(join(dest, 'secret')), false)
+  })
+})
