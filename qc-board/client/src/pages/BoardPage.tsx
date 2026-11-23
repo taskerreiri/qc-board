@@ -16,6 +16,15 @@ import { VersionsMenu } from '../canvas/VersionsMenu'
 const DRAWER_KEY = 'qc.drawerOpen'
 const DRAWER_H_KEY = 'qc.drawerHeight'
 const DRAWER_MIN = 160
+// 指の操作では、ボタンが 44px・つまみが 24px あるので、一覧の行が残る高さまで下げさせない(③-A144 follow-up)
+const DRAWER_MIN_COARSE = 400
+const drawerMin = (): number => {
+  try {
+    return window.matchMedia('(pointer: coarse)').matches ? DRAWER_MIN_COARSE : DRAWER_MIN
+  } catch {
+    return DRAWER_MIN
+  }
+}
 
 export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   const [user, setUser] = useState<Me | null | undefined>(undefined)
@@ -31,7 +40,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   const [drawerH, setDrawerH] = useState(() => {
     try {
       const v = Number(localStorage.getItem(DRAWER_H_KEY))
-      return v >= DRAWER_MIN ? v : 260
+      return v >= drawerMin() ? v : Math.max(260, drawerMin())
     } catch {
       return 260
     }
@@ -42,7 +51,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
     const startY = e.clientY
     const startH = drawerH
     const max = Math.round(window.innerHeight * 0.75)
-    const move = (ev: PointerEvent) => setDrawerH(Math.min(max, Math.max(DRAWER_MIN, startH + (startY - ev.clientY))))
+    const move = (ev: PointerEvent) => setDrawerH(Math.min(max, Math.max(drawerMin(), startH + (startY - ev.clientY))))
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)

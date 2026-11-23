@@ -237,8 +237,8 @@ test('CSS(③-A144): 指での操作(pointer: coarse)では .btn・.link・.chip
 test('CSS・ソース(③-A145): つまみに touch-action:none と広い当たり。ドロワー・列幅の両方が pointercancel でも監視を外す', async () => {
   const css = await readClient('styles.css')
   assert.match(css, /\.app__drawer-handle, \.grid__resizer \{ touch-action: none; \}/)
-  assert.match(css, /\(pointer: coarse\)[\s\S]*\.app__drawer-handle \{ top: -12px; height: 24px; \}/)
-  assert.match(css, /\(pointer: coarse\)[\s\S]*\.grid__resizer \{ right: -12px; width: 24px; \}/)
+  assert.match(css, /\(pointer: coarse\)[\s\S]*\.app__drawer-handle \{ top: 0; height: 24px; \}/)
+  assert.match(css, /\(pointer: coarse\)[\s\S]*\.grid__resizer \{ right: 0; width: 24px; \}/)
   for (const f of ['pages/BoardPage.tsx', 'panel/RequestSheet.tsx']) {
     const src = await readClient(f)
     assert.ok(src.includes("window.addEventListener('pointercancel', up)"), `${f}: pointercancel を聞く`)

@@ -336,14 +336,6 @@ export function RequestSheet({
           </button>
         </div>
       )}
-      {bulkMsg && (
-        <div className="sheet__msg sheet__msg--warn" data-testid="bulk-msg">
-          <span>{bulkMsg}</span>
-          <button className="link" onClick={() => setBulkMsg('')}>
-            閉じる
-          </button>
-        </div>
-      )}
 
       {view === 'list' && !readonly && checkedCards.length > 0 && (
         <div className="sheet__bulk" data-testid="bulk-bar">
@@ -386,6 +378,15 @@ export function RequestSheet({
           <button className="link" onClick={() => setChecked(new Set())} data-testid="bulk-clear">
             選択解除
           </button>
+          {/* 飛ばした件数の知らせは、バーの中に畳む(別の行にすると、低い一覧がほとんど残らない) */}
+          {bulkMsg && (
+            <div className="sheet__bulk-msg" data-testid="bulk-msg">
+              <span>{bulkMsg}</span>
+              <button className="link" onClick={() => setBulkMsg('')}>
+                閉じる
+              </button>
+            </div>
+          )}
         </div>
       )}
 

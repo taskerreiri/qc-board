@@ -1528,18 +1528,37 @@ trailer << /Root 1 0 R >>
     )
     ok(`指の操作では .btn・.link・.chip が 44px 以上${smallTaps.length ? ': ' + smallTaps.join(' / ') : ''}`, smallTaps.length === 0)
     // ③-A145: つまみは touch-action:none と広い当たり。pointercancel のあとに動かしても高さは変わらない
+    // 当たりの大きさは getBoundingClientRect の幅でなく、外縁の点を elementFromPoint で引いて確かめる(親の overflow で切られた半分は、描かれず当たりにもならない)
     const handle = await page.evaluate(() => {
       const h = document.querySelector('[data-testid="drawer-handle"]')
+      const d = document.querySelector('.app__drawer').getBoundingClientRect()
       const r = h.getBoundingClientRect()
-      return { touchAction: getComputedStyle(h).touchAction, height: r.height }
+      const x = r.left + r.width / 2
+      return {
+        touchAction: getComputedStyle(h).touchAction,
+        height: r.height,
+        insideDrawer: r.top >= d.top - 0.5,
+        topEdge: document.elementFromPoint(x, r.top + 2) === h,
+        bottomEdge: document.elementFromPoint(x, r.bottom - 2) === h
+      }
     })
-    ok(`ドロワーのつまみは touch-action:none で、当たりが 24px 以上(${handle.height}px)`, handle.touchAction === 'none' && handle.height >= 24)
+    ok(`ドロワーのつまみは touch-action:none で、上端・下端の点とも当たり(24px 以上: ${handle.height}px)`, handle.touchAction === 'none' && handle.height >= 24 && handle.topEdge && handle.bottomEdge)
+    ok('ドロワーのつまみはドロワーの上端の内側にあり、盤面のツールバーのボタンの上を奪わない', handle.insideDrawer)
     const resizer = await page.evaluate(() => {
       const h = document.querySelector('.grid__resizer')
       if (!h) return null
-      return { touchAction: getComputedStyle(h).touchAction, width: h.getBoundingClientRect().width }
+      const r = h.getBoundingClientRect()
+      const y = r.top + r.height / 2
+      return { touchAction: getComputedStyle(h).touchAction, width: r.width, leftEdge: document.elementFromPoint(r.left + 2, y) === h, rightEdge: document.elementFromPoint(r.right - 2, y) === h }
     })
-    ok(`列幅のつまみも touch-action:none で、当たりが 24px 以上(${resizer?.width}px)`, !!resizer && resizer.touchAction === 'none' && resizer.width >= 24)
+    ok(`列幅のつまみも touch-action:none で、左端・右端の点とも当たり(24px 以上: ${resizer?.width}px)`, !!resizer && resizer.touchAction === 'none' && resizer.width >= 24 && resizer.leftEdge && resizer.rightEdge)
+    // ③-A144: 一括バーとその知らせが出ても、一覧の行が残る
+    await page.locator('[data-testid="row-check"]').first().check()
+    await page.waitForSelector('[data-testid="bulk-bar"]')
+    const scrollH = await page.evaluate(() => Math.round(document.querySelector('.sheet__scroll').getBoundingClientRect().height))
+    await page.screenshot({ path: join(shotDir, 'e2e-phone-bulk.png') })
+    ok(`一括バーが出ても、一覧の行が残る(.sheet__scroll ${scrollH}px)`, scrollH >= 110)
+    await page.locator('[data-testid="bulk-clear"]').click()
     const drawerH = () => page.evaluate(() => Math.round(document.querySelector('.app__drawer').getBoundingClientRect().height))
     const h0 = await drawerH()
     await page.evaluate(() => {
