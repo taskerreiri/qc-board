@@ -34,3 +34,11 @@ test('deploy.md(③-A155): バックアップから戻す手順は、先にブ�
   assert.match(broken, /画面を閉じ/)
   assert.match(broken, /ログインから入り直/)
 })
+
+test('deploy.md(③-A72): 監視のタスクの説明に、保守のとき止める方法と、実機での確認がまだであることを書く', () => {
+  const s4 = section('4. 常駐(タスクスケジューラ)')
+  assert.match(s4, /QcBoardMonitor/)
+  assert.match(s4, /MAINTENANCE/)
+  assert.match(s4, /Disable-ScheduledTask -TaskName QcBoardMonitor/)
+  assert.match(s4, /実機での確認はまだ/)
+})

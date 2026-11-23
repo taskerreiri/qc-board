@@ -80,8 +80,10 @@ npm start
 | ファイル | 役目 |
 |---|---|
 | `run.ps1` | `qc-board/` に移って `node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs server/src/index.ts` を流し、出力を `<QC_DATA_DIR>/logs/board-YYYYMMDD.log`(`QC_DATA_DIR` は環境変数、無ければ `.env`、どちらも無ければ `qc-board/data`。相対なら `qc-board/` から)へ追記し、起動のたびに 30 日より古い `board-*.log` を消す。`.env` の読み方は `env-helper.ps1` に 1 つだけ(BOM・引用符・CRLF を許し、`PORT=""` は無いものとして扱う)。`.env` に `PORT` が無い・`dist/client` が無い・`node` が無いときは、理由を出して終了コード 2 |
-| `install-task.ps1` | タスク `QcBoard` を登録する(同名があれば置き換え)。`-Mode LoggedOn`(既定。ログオン時に起動・サインイン中だけ動く)か `-Mode Always`(起動時に開始・サインアウト中も動く)。落ちたら 1 分後に 3 回まで再起動。作業フォルダは `qc-board/` |
-| `uninstall-task.ps1` | タスクを消す(動いていれば止めてから) |
+| `install-task.ps1` | タスク `QcBoard` を登録する(同名があれば置き換え。置き換えの前に今のタスクを XML に退避し(`%TEMP%/QcBoard-task-backup.xml` にも残す)、動いていれば止めてから外す。新しい登録が失敗したら、退避した XML で元のタスクを戻す)。`-Mode LoggedOn`(既定。ログオン時に起動・サインイン中だけ動く)か `-Mode Always`(起動時に開始・サインアウト中も動く)。落ちたら 1 分後に 3 回まで再起動。作業フォルダは `qc-board/`。`-WithMonitor` で監視のタスクも登録する(下) |
+| `monitor.ps1` | 監視のタスク `QcBoardMonitor`(`install-task.ps1 -WithMonitor` が 5 分ごとに起動)が流す。`/api/health` が答えなければ `QcBoard` を起動する(下) |
+| `env-helper.ps1` | `run.ps1`・`monitor.ps1` が読み込む、`.env` の値の読み方と、データフォルダの決め方 |
+| `uninstall-task.ps1` | タスク(`QcBoardMonitor` があれば先に、次に `QcBoard`)を消す(動いていれば止めてから) |
 
 登録と起動はユーザーが自分で流す。
 
@@ -91,6 +93,9 @@ Start-ScheduledTask -TaskName QcBoard
 ```
 
 - 登録せずに引数だけ確かめるときは `-WhatIf` を付ける
+- **起動の監視**: `QcBoard` の再起動は「1 分後に 3 回まで」で、4 回目以降は止まったまま通知も出ない(設定の誤り・ネットワーク断・gembase の障害が続いたときなど)。`-WithMonitor` で登録する `QcBoardMonitor` が、5 分ごとに `http://127.0.0.1:<PORT>/api/health` を読み、答えなければ起動し直す。`QcBoard` が止まっていれば `Start-ScheduledTask`、動いているのに答えないとき(起動中・処理中かもしれない)は 3 回続けて(約 15 分)答えなかったときだけ、止めて起動し直す。無効にしたタスク・未登録のときは何もしない。動いたときだけ `<QC_DATA_DIR>/logs/board-monitor-YYYYMMDD.log` に残す(答えているときは何も書かない)。
+  - **保守で手で止めるとき**(復旧・更新・`Stop-ScheduledTask`)は、監視が起動し直してしまうので、先に `Disable-ScheduledTask -TaskName QcBoardMonitor`(終わったら `Enable-ScheduledTask`)、または `<QC_DATA_DIR>/MAINTENANCE` という空のファイルを置く(終わったら消す)。
+  - **実機での確認はまだ**: 監視タスクの登録・5 分ごとの起動・止めた `QcBoard` を起動し直すことは、試験では `pwsh` の中でタスクスケジューラの命令を差し替えて確かめただけで、実機のタスクスケジューラでは確かめていない。同じく「node を強制終了すると 1 分後に起動し直す(最大 3 回)」の実機確認(受入確認 9)も済んでいない。実機で `node` を 4 回強制終了して、監視が起動し直すまでを確かめ、結果をここに書く
 - 動いているか: `<QC_DATA_DIR>/logs/board-YYYYMMDD.log`(既定は `data/logs/`)に `run start` と起動の表示(`host=`・`port=`)が出る。`http://127.0.0.1:<PORT>/api/health` が `{"ok":true,...}` を返す
 - 終了コード 2 で止まったときは、ログの 1 行目の指示に従う(`.env` に `PORT` を書く・`npm run build` を先に実行する)
 - **止めるとき**: タスクスケジューラの停止は `SIGTERM` を送らずにプロセスを終わらせることがある。保存は編集の約 1 秒後なので、止める直前の約 1 秒の編集は失われうる。先に画面での編集を止めてから、`uninstall-task.ps1` か `Stop-ScheduledTask -TaskName QcBoard` で止める

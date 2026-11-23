@@ -16,13 +16,11 @@ if ($null -eq $envText) { $envText = '' }
 
 # ログの置き場は、サーバーのデータと同じ QC_DATA_DIR の logs/(環境変数が先、無ければ .env、どちらも無ければ qc-board/data)。相対なら qc-board/ から。
 # バックアップ(QC_DATA_DIR を写す)にも入る。古いログ(30 日より前の board-*.log)は、起動のたびに消す
-$dataDirValue = if ($env:QC_DATA_DIR) { $env:QC_DATA_DIR } else { Get-EnvValue $envText 'QC_DATA_DIR' }
-if (-not $dataDirValue) { $dataDirValue = 'data' }
-$dataDir = if ([System.IO.Path]::IsPathRooted($dataDirValue)) { $dataDirValue } else { Join-Path $root $dataDirValue }
+$dataDir = Get-BoardDataDir $root $envText
 $logDir = Join-Path $dataDir 'logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 Get-ChildItem -Path $logDir -Filter 'board-*.log' -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match '^board-\d{8}\.log$' -and $_.LastWriteTime -lt (Get-Date).AddDays(-30) } |
+    Where-Object { $_.Name -match '^board-(monitor-)?\d{8}\.log$' -and $_.LastWriteTime -lt (Get-Date).AddDays(-30) } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 function Get-LogFile { Join-Path $logDir ("board-{0}.log" -f (Get-Date -Format 'yyyyMMdd')) }
 function Write-Log([string]$Line) { Add-Content -Path (Get-LogFile) -Encoding utf8 -Value $Line }

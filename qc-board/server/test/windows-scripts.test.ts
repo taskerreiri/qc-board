@@ -197,7 +197,8 @@ test('install-task.ps1 -WhatIf: タスク QcBoard の部品を作って引数を
 test('install-task.ps1・uninstall-task.ps1 の中身: タスク名 QcBoard・ログオン時と起動時・1 分後に 3 回まで再起動・作業フォルダ・時間切れ無し・pwsh で起動', () => {
   const install = readFileSync(join(SCRIPTS, 'install-task.ps1'), 'utf8')
   const uninstall = readFileSync(join(SCRIPTS, 'uninstall-task.ps1'), 'utf8')
-  for (const [name, text] of [['install', install], ['uninstall', uninstall]] as const) assert.ok(text.includes("$taskName = 'QcBoard'"), name)
+  assert.ok(install.includes("$taskName = 'QcBoard'"), 'install')
+  assert.ok(uninstall.includes("@('QcBoardMonitor', 'QcBoard')"), 'uninstall(監視のタスクを先に、次にボード)')
   assert.ok(/ValidateSet\('LoggedOn', 'Always'\)/.test(install))
   assert.ok(install.includes('-AtLogOn') && install.includes('-AtStartup'))
   assert.ok(/-RestartCount 3\b/.test(install) && /-RestartInterval \(New-TimeSpan -Minutes 1\)/.test(install))

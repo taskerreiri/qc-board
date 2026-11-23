@@ -11,3 +11,12 @@ function Get-EnvValue([string]$Text, [string]$Key) {
     }
     return ''
 }
+
+# The data folder: QC_DATA_DIR from the environment, else from .env, else <root>/data. A relative value is relative to the qc-board folder.
+# Logs (board-*.log, board-monitor-*.log) live in its logs/ folder, next to what the server writes.
+function Get-BoardDataDir([string]$Root, [string]$EnvText) {
+    $value = if ($env:QC_DATA_DIR) { $env:QC_DATA_DIR } else { Get-EnvValue $EnvText 'QC_DATA_DIR' }
+    if (-not $value) { $value = 'data' }
+    if ([System.IO.Path]::IsPathRooted($value)) { return $value }
+    return (Join-Path $Root $value)
+}
