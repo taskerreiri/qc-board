@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, REQUESTER_REQUESTS_PER_HOUR, UPLOAD_DIR, UPLOAD_ORPHAN_HOURS, VERSION, checkNumericEnv, resolveHost, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, PORT_GIVEN, PORT_REQUIRED_MESSAGE, REQUESTER_REQUESTS_PER_HOUR, UPLOAD_DIR, UPLOAD_ORPHAN_HOURS, VERSION, checkNumericEnv, resolveHost, resolvePublicUrl } from './config'
 import { sweepTemp } from './atomic-write'
 import { BackupStatus, errorName } from './backup-status'
 import { createGembaseClient } from './gembase/client'
@@ -34,6 +34,7 @@ function refuseToStart(why: string): never {
   console.error(`[qc-board] 起動できません: ${why}`)
   process.exit(2)
 }
+if (!PORT_GIVEN) refuseToStart(PORT_REQUIRED_MESSAGE)
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) refuseToStart('環境変数 PORT が 1〜65535 の整数ではありません')
 const numericProblem = checkNumericEnv(process.env)
 if (numericProblem) refuseToStart(numericProblem)

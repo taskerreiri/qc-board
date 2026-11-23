@@ -436,3 +436,21 @@ test('起動: data/client-key が壊れている(空)と、鍵の値を出さず
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
+
+test('起動: PORT が無い(未設定・空)と、既定のポートで動かさず、run.ps1 と同じ文で終了コード 2(③-A139)', () => {
+  const dir = workDir()
+  try {
+    const config = writeConfig(dir, GOOD_JSON)
+    const base = { QC_DATA_DIR: join(dir, 'data'), QC_GEMBASE_CONFIG: config, QC_GEMBASE_INTAKE_TOKEN: 'a', QC_GEMBASE_REQUEST_TOKEN: 'b' }
+    const ps1 = readFileSync(join(ROOT, 'scripts', 'windows', 'run.ps1'), 'utf8')
+    const sentence = ps1.match(/Stop-Setup '([^']+)'/)![1]!
+    for (const env of [cleanEnv(base), cleanEnv({ ...base, PORT: '  ' })]) {
+      const r = runToExit(env)
+      assert.equal(r.status, 2, r.stderr)
+      assert.ok(r.stderr.includes(sentence), `run.ps1 と同じ文が無い: ${r.stderr}`)
+      assert.equal(r.stdout.includes('3000') || r.stderr.includes('port=3000'), false, '既定の 3000 で待ち受けた')
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})

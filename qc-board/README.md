@@ -122,7 +122,7 @@ npm run backup       # data/ を <QC_BACKUP_DIR か backups>/<日時>/ にコピ
 
 | 変数 | 既定 | 意味 |
 |---|---|---|
-| `PORT` | 3000 | 待ち受けポート。常駐(`run.ps1`)は `.env` に無ければ止まる。`~/.claude/PORTS.md` から採番する |
+| `PORT` | (必須。既定なし) | 待ち受けポート。無ければ、`npm start`・`npm run dev`・常駐(`run.ps1`)のどれも「`.env` に PORT がありません」と出して終了コード 2 で止まる。`~/.claude/PORTS.md` から採番する |
 | `QC_HOST` | 127.0.0.1 | 待ち受け先。既定では、この端末の外から繋がらない |
 | `QC_PUBLIC_URL` | http://127.0.0.1:<PORT> | この図面ボードの公開 URL。書込の `Origin` 検査と、gembase へ書く `board_url` の元 |
 | `QC_GEMBASE_CONFIG` | config/gembase.json | gembase の接続先の設定ファイル |
