@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, checkNumericEnv, resolveHost, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, REQUESTER_REQUESTS_PER_HOUR, UPLOAD_DIR, UPLOAD_ORPHAN_HOURS, VERSION, checkNumericEnv, resolveHost, resolvePublicUrl } from './config'
 import { sweepTemp } from './atomic-write'
 import { BackupStatus, errorName } from './backup-status'
 import { createGembaseClient } from './gembase/client'
@@ -14,8 +14,10 @@ import { createBoardSync, realSetTimer } from './gembase/sync'
 import { healthRoutes } from './health'
 import { backup } from './maintenance'
 import { originGuard } from './origin'
+import { HourlyQuota } from './quota'
 import { RoomManager } from './rooms'
 import { securityHeaders } from './security'
+import { sweepOrphanUploads } from './upload-sweep'
 import { adminRoutes } from './routes/admin'
 import { authRoutes } from './routes/auth'
 import { errorHandler } from './routes/error'
@@ -97,6 +99,20 @@ if (BACKUP_DIR && BACKUP_INTERVAL_H > 0) {
   setInterval(() => runBackup().catch(onBackupFailed), BACKUP_INTERVAL_H * 3600_000).unref()
   setTimeout(() => runBackup().catch(onBackupFailed), 5000).unref()
 }
+// どのボードにも結びつかない添付(依頼者が上げたまま、依頼を出さなかった物)を、一定時間のあとに掃除する。1 時間ごと
+{
+  const tick = (): void => {
+    sweepOrphanUploads(
+      { uploadDir: UPLOAD_DIR, ownerDir: join(DATA_DIR, 'upload-owners'), roomsDir: join(DATA_DIR, 'rooms'), templatesFile: join(DATA_DIR, 'templates.json') },
+      UPLOAD_ORPHAN_HOURS * 3600_000
+    )
+      .then((n) => n && console.log(`[uploads] 結びつかない添付を ${n} 件消しました`))
+      // 参照の元を読めなければ何も消さない。文(絶対パス入り)は出さず種類だけ
+      .catch((err) => console.error('[uploads] sweep failed', errorName(err)))
+  }
+  setInterval(tick, 3600_000).unref()
+  setTimeout(tick, 60_000).unref()
+}
 if (AUTO_ARCHIVE_DAYS > 0) {
   const tick = () =>
     rooms
@@ -120,7 +136,7 @@ app.use(securityHeaders(BEHIND_HTTPS_PROXY))
 // 壊れた部屋・gembase の不調は degraded と件数で知らせ、ok は落とさない。詳細は管理者だけの /api/health/detail)
 app.use(healthRoutes(auth, { rooms, sync, backup: backupStatus, version: VERSION }))
 app.use(authRoutes(auth))
-app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl }))
+app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl, requestQuota: new HourlyQuota(REQUESTER_REQUESTS_PER_HOUR) }))
 app.use(intakeStateRoutes(auth, rooms, { gembase: gembaseClient, sync }))
 app.use(templateRoutes(auth))
 app.use(versionRoutes(auth, rooms))

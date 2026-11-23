@@ -6,7 +6,7 @@ import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import { mkdtemp, mkdir, rm } from 'node:fs/promises'
-import { createServer, type Server } from 'node:http'
+import { Agent, createServer, request, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Auth } from '../src/auth'
@@ -92,10 +92,25 @@ test('エラー: 壊れた JSON は、JSON を読む全部の道で 400 の固�
 
 test('エラー: 50MB を超えるアップロードは 413 の固定の文で、本体は残らない', async () => {
   await withApp(async (f) => {
-    const big = JSON.stringify({ pad: 'a'.repeat(51 * 1024 * 1024) })
-    const r = await call(f.port, { method: 'PUT', path: '/api/uploads/u_big', rawJson: big, headers: { cookie: f.cookie, origin: f.origin } })
+    // 本体の送り切りを待たずに断られる。ブラウザと同じ keep-alive の接続で送る(Connection: close だと、残りを読み捨てる前に接続が閉じて、応答が届かないことがある)
+    const agent = new Agent({ keepAlive: true })
+    const big = Buffer.from('a'.repeat(51 * 1024 * 1024))
+    const r = await new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const req = request(
+        { host: '127.0.0.1', port: f.port, method: 'PUT', path: '/api/uploads/u_big', agent, headers: { cookie: f.cookie, origin: f.origin, 'content-type': 'application/octet-stream', 'content-length': String(big.length) } },
+        (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (c: Buffer) => chunks.push(c))
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }))
+        }
+      )
+      req.on('error', () => undefined)
+      setTimeout(() => reject(new Error('応答が届かない')), 10_000).unref()
+      req.end(big)
+    })
+    agent.destroy()
     assert.equal(r.status, 413)
-    assert.deepEqual(r.json(), { error: '送られた内容が大きすぎます' })
+    assert.deepEqual(JSON.parse(r.text), { error: '送られた内容が大きすぎます' })
     assert.doesNotMatch(r.text, LEAK)
   })
 })

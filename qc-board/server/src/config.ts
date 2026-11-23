@@ -21,6 +21,12 @@ export const GEMBASE_RETRY_SEC = Number(process.env['QC_GEMBASE_RETRY_SEC'] ?? 3
 /** gembase の受付・依頼の状態をカードへ読み戻す間隔(秒) */
 export const GEMBASE_PULL_SEC = Number(process.env['QC_GEMBASE_PULL_SEC'] ?? 60)
 export const AUTO_ARCHIVE_DAYS = numEnv(process.env, 'QC_AUTO_ARCHIVE_DAYS', 0)
+/** 依頼者(管理者でない人)1 人あたり、1 時間に上げてよい添付の回数と合計の大きさ(MB)、出してよい依頼フォームの件数 */
+export const REQUESTER_UPLOADS_PER_HOUR = numEnv(process.env, 'QC_REQUESTER_UPLOADS_PER_HOUR', 60)
+export const REQUESTER_UPLOAD_MB_PER_HOUR = numEnv(process.env, 'QC_REQUESTER_UPLOAD_MB_PER_HOUR', 100)
+export const REQUESTER_REQUESTS_PER_HOUR = numEnv(process.env, 'QC_REQUESTER_REQUESTS_PER_HOUR', 30)
+/** どのボードにも結びつかない添付を消すまでの時間(時間)。既定 24 */
+export const UPLOAD_ORPHAN_HOURS = numEnv(process.env, 'QC_UPLOAD_ORPHAN_HOURS', 24)
 /** HTTPS の前段(Caddy / ALB など)の後ろで動かすとき 1。Cookie に Secure を付け、X-Forwarded-* を信用する */
 export const BEHIND_HTTPS_PROXY = process.env['QC_BEHIND_HTTPS_PROXY'] === '1'
 export const VERSION = (() => {
@@ -42,6 +48,14 @@ export function checkNumericEnv(env: Record<string, string | undefined>): string
   if (!Number.isFinite(interval) || interval < 0) return '環境変数 QC_BACKUP_INTERVAL_HOURS が 0 以上の数ではありません'
   const days = numEnv(env, 'QC_AUTO_ARCHIVE_DAYS', 0)
   if (!Number.isFinite(days) || days < 0) return '環境変数 QC_AUTO_ARCHIVE_DAYS が 0 以上の数ではありません'
+  const uploads = numEnv(env, 'QC_REQUESTER_UPLOADS_PER_HOUR', 60)
+  if (!Number.isInteger(uploads) || uploads < 1) return '環境変数 QC_REQUESTER_UPLOADS_PER_HOUR が 1 以上の整数ではありません'
+  const uploadMb = numEnv(env, 'QC_REQUESTER_UPLOAD_MB_PER_HOUR', 100)
+  if (!Number.isFinite(uploadMb) || uploadMb <= 0) return '環境変数 QC_REQUESTER_UPLOAD_MB_PER_HOUR が 0 より大きい数ではありません'
+  const requests = numEnv(env, 'QC_REQUESTER_REQUESTS_PER_HOUR', 30)
+  if (!Number.isInteger(requests) || requests < 1) return '環境変数 QC_REQUESTER_REQUESTS_PER_HOUR が 1 以上の整数ではありません'
+  const orphan = numEnv(env, 'QC_UPLOAD_ORPHAN_HOURS', 24)
+  if (!Number.isFinite(orphan) || orphan < 1) return '環境変数 QC_UPLOAD_ORPHAN_HOURS が 1 以上の数ではありません'
   return null
 }
 

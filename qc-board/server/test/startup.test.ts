@@ -355,7 +355,9 @@ test('起動: 数の環境変数(QC_BACKUP_KEEP・QC_BACKUP_INTERVAL_HOURS・QC_
       ['QC_BACKUP_KEEP', '-3'],
       ['QC_BACKUP_KEEP', 'many'],
       ['QC_BACKUP_INTERVAL_HOURS', 'daily'],
-      ['QC_AUTO_ARCHIVE_DAYS', 'x14']
+      ['QC_AUTO_ARCHIVE_DAYS', 'x14'],
+      ['QC_REQUESTER_UPLOADS_PER_HOUR', '0'],
+      ['QC_UPLOAD_ORPHAN_HOURS', 'day']
     ] as const) {
       const r = runToExit(cleanEnv({ ...base, [name]: bad }))
       assert.equal(r.status, 2, `${name}=${bad}: ${r.stderr}`)

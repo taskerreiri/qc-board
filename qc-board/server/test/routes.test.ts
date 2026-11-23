@@ -17,6 +17,7 @@ import { GembaseError } from '../src/gembase/client'
 import { healthRoutes } from '../src/health'
 import { createBoardSync, type BoardSync } from '../src/gembase/sync'
 import { originGuard } from '../src/origin'
+import { HourlyQuota } from '../src/quota'
 import { RoomManager, type Room } from '../src/rooms'
 import { adminRoutes } from '../src/routes/admin'
 import { intakeStateRoutes } from '../src/routes/intake-state'
@@ -70,7 +71,7 @@ interface Fixture {
   dispose(): Promise<void>
 }
 
-async function fixture(over: { auth?: (a: Auth) => Auth } = {}): Promise<Fixture> {
+async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQuota } = {}): Promise<Fixture> {
   const dir = await mkdtemp(join(tmpdir(), 'qc-routes-'))
   const logs: string[] = []
   const restores = (['log', 'error', 'warn', 'info'] as const).map((k) => mock.method(console, k, (...args: unknown[]) => void logs.push(args.map(String).join(' '))))
@@ -114,7 +115,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth } = {}): Promise<Fixture
     }
   }
   app.use(healthRoutes(routeAuth, { rooms, sync, version: 'test' }))
-  app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock }))
+  app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock, ...(over.requestQuota ? { requestQuota: over.requestQuota } : {}) }))
   app.use(intakeStateRoutes(routeAuth, rooms, { gembase, sync }))
   app.use(adminRoutes(routeAuth, rooms, async () => null))
   app.use(versionRoutes(routeAuth, rooms))
@@ -861,6 +862,25 @@ test('自動アーカイブの days は数だけ受ける。空の文字列・fa
     assert.equal((await f.post('/api/admin/archive', f.admin, { days: 0 })).status, 200)
     assert.equal((await f.post('/api/admin/archive', f.admin, {})).status, 200)
   })
+})
+
+test('依頼フォーム: 依頼者は 1 時間に上限の件数まで。超えたら 429 と Retry-After でカードも受付も作らない。形の誤りは数えず、管理者には掛からない(③-A51)', async () => {
+  await withFixture(
+    async (f) => {
+      assert.equal((await f.post(formPath(f), f.member, { ...FORM, project: '' })).status, 400, '形の誤りは数えない')
+      for (let i = 0; i < 2; i++) assert.equal((await f.post(formPath(f), f.member, FORM)).status, 201, `${i}`)
+      const before = f.room.listShapes().filter((s) => s.type === 'request-card').length
+      const calls = f.gembase.calls.length
+      const over = await f.post(formPath(f), f.member, FORM)
+      assert.equal(over.status, 429)
+      assert.ok(Number(over.headers['retry-after']) >= 1)
+      assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, before, '上限を超えたのにカードができた')
+      assert.equal(f.gembase.calls.length, calls, '上限を超えたのに gembase へ送った')
+      // 管理者は掛からない
+      for (let i = 0; i < 3; i++) assert.equal((await f.post(formPath(f), f.admin, FORM)).status, 201, `admin ${i}`)
+    },
+    { requestQuota: new HourlyQuota(2) }
+  )
 })
 
 // ---- 「gembase へ送る」(ボードで作ったカード) -----------------------------------------

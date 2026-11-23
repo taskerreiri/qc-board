@@ -58,3 +58,23 @@ test('数の環境変数: 無い・空・正しい値は通す。QC_BACKUP_KEEP 
     assert.ok(msg !== null && msg.includes(name) && !msg.includes(bad), `${name}=${bad}: ${msg}`)
   }
 })
+
+test('依頼者の上限・孤児の掃除の環境変数: 無い・空は既定値で通す。回数は 1 以上の整数、容量は 0 より大きい数、掃除は 1 以上(③-A51)', () => {
+  assert.equal(checkNumericEnv({ QC_REQUESTER_UPLOADS_PER_HOUR: '5', QC_REQUESTER_UPLOAD_MB_PER_HOUR: '0.5', QC_REQUESTER_REQUESTS_PER_HOUR: '1', QC_UPLOAD_ORPHAN_HOURS: '1.5' }), null)
+  assert.equal(checkNumericEnv({ QC_REQUESTER_UPLOADS_PER_HOUR: '', QC_UPLOAD_ORPHAN_HOURS: ' ' }), null)
+  for (const [name, bad] of [
+    ['QC_REQUESTER_UPLOADS_PER_HOUR', '0'],
+    ['QC_REQUESTER_UPLOADS_PER_HOUR', '1.5'],
+    ['QC_REQUESTER_UPLOADS_PER_HOUR', 'lots'],
+    ['QC_REQUESTER_UPLOAD_MB_PER_HOUR', '0'],
+    ['QC_REQUESTER_UPLOAD_MB_PER_HOUR', '-5'],
+    ['QC_REQUESTER_UPLOAD_MB_PER_HOUR', 'Infinity'],
+    ['QC_REQUESTER_REQUESTS_PER_HOUR', '0'],
+    ['QC_REQUESTER_REQUESTS_PER_HOUR', 'x'],
+    ['QC_UPLOAD_ORPHAN_HOURS', '0'],
+    ['QC_UPLOAD_ORPHAN_HOURS', 'day']
+  ] as const) {
+    const msg = checkNumericEnv({ [name]: bad })
+    assert.ok(msg !== null && msg.includes(name), `${name}=${bad}: ${msg}`)
+  }
+})

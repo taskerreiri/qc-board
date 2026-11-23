@@ -3,7 +3,8 @@ import { canOpenRooms, type Auth } from '../auth'
 import type { BoardSync } from '../gembase/sync'
 import { validateCard } from '../gembase/mapping'
 import type { Room, RoomManager } from '../rooms'
-import { SAFE_ID } from '../config'
+import { REQUESTER_REQUESTS_PER_HOUR, SAFE_ID } from '../config'
+import { HourlyQuota } from '../quota'
 import { defaultsFor, type RequestCardShape } from '../../../shared/shapes'
 import { badBody } from './body'
 import { cardView } from './card-view'
@@ -25,7 +26,11 @@ export interface RoomRouteDeps {
   /** gembase の画面の URL(`{id}` を受付の $id に置き換えて使う)。カードから受付を開くため画面に渡す */
   recordUrl: string
   clock?: WaitClock
+  /** 依頼者(管理者でない人)ごとの、1 時間あたりの依頼フォームの件数の上限(③-A51)。無ければ環境変数の既定 */
+  requestQuota?: HourlyQuota
 }
+
+const MSG_REQUEST_QUOTA = '1 時間に出せる依頼の件数の上限を超えました。しばらくしてからやり直してください'
 
 export const MSG_SEND_LINKED = 'このカードは gembase に送ってあります'
 export const MSG_SEND_LEGACY = '古い番号のカードは gembase へ送りません'
@@ -58,6 +63,7 @@ async function waitForNumber(room: Room, shapeId: string, clock: WaitClock): Pro
 export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps): Router {
   const r = Router()
   const clock = deps.clock ?? realWaitClock
+  const requestQuota = deps.requestQuota ?? new HourlyQuota(REQUESTER_REQUESTS_PER_HOUR)
 
   // 部屋を開くものは、依頼者(requester)には断る(論点 B2。依頼者は /form/:roomId だけ)。部屋の一覧・カードの一覧・履歴・部屋の作成は管理者だけ
   r.get('/api/rooms', auth.require('admin'), async (_req, res) => {
@@ -144,6 +150,16 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     }
     const submissionId = typeof b.submissionId === 'string' ? b.submissionId : undefined
     const roomId = String(req.params['id'])
+    // 依頼者の件数の上限。1 回ごとにボードのカードと gembase の受付が 1 件でき、応答は最大 10 秒接続を握るので、出し続けられないようにする
+    // (形の誤りで断った分は数えない)。管理者には掛けない
+    if (!canOpenRooms(req.user!)) {
+      const reservation = requestQuota.reserve(req.user!.name)
+      if (!reservation.ok) {
+        res.setHeader('Retry-After', String(reservation.retryAfterSec))
+        res.status(429).json({ error: MSG_REQUEST_QUOTA })
+        return
+      }
+    }
     // カードを置くと、置いた人のセッションでの gembase への送信が始まる。下の kick は、その巡回に合流する(二重には送らない)
     const card = await rooms.createRequest(roomId, req.user!, input, images, submissionId)
     const room = card ? await rooms.get(roomId) : null
