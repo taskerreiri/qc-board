@@ -114,12 +114,10 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const attach = async (files: FileList | null) => {
     if (!files) return
     setError('')
-    let expanded: File[] = []
-    try {
-      expanded = await expandFiles(Array.from(files))
-    } catch (e) {
-      setError(`PDF の変換に失敗しました: ${e instanceof Error ? e.message : String(e)}`)
-      return
+    const { files: expanded, skipped, failed } = await expandFiles(Array.from(files))
+    if (failed.length > 0 || skipped.length > 0) {
+      setError([...failed.map((f) => `「${f.name}」: ${f.reason}`), ...(skipped.length > 0 ? [`画像・PDF 以外は添付できません: ${skipped.map((n) => `「${n}」`).join('、')}`] : [])].join(' / '))
+      if (expanded.length === 0) return
     }
     for (const file of expanded) {
       try {

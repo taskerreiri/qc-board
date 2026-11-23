@@ -4,7 +4,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { OFFLINE_NOTE, removeCardsMessage, requestCardsToRemove, sessionCheckDue } from '../../client/src/cardView'
+import { OFFLINE_NOTE, removeCardsMessage, requestCardsToRemove, sessionCheckDue, uploadFailureMessage } from '../../client/src/cardView'
+import { emptyReport, importNoteLines, needsLogin } from '../../client/src/canvas/importReport'
 import { WS_SESSION_ENDED } from '../../shared/vocab'
 
 test('sessionCheckDue: 4001 以外で 2 回続けて切れたら確かめる。1 回の瞬断・4001(別経路)では確かめない(③-A58)', () => {
@@ -28,4 +29,34 @@ test('requestCardsToRemove: 依頼カードで、ロックされていない物�
   assert.equal(requestCardsToRemove(['a', 'b', 'c', 'd', 'zz'], byId), 2)
   assert.equal(requestCardsToRemove(['c'], byId), 0)
   assert.match(removeCardsMessage(3), /^3 枚の依頼カード/)
+})
+
+test('importNoteLines: 取り込めなかったファイルと理由・飛ばしたファイル名を出す。何も無ければ空(③-A64)', () => {
+  assert.deepEqual(importNoteLines(emptyReport()), [])
+  assert.deepEqual(importNoteLines({ placed: 3, skipped: [], failures: [] }), [], '全部取り込めたなら何も言わない')
+  const lines = importNoteLines({
+    placed: 1,
+    skipped: ['a.txt', 'b.docx'],
+    failures: [{ name: 'x.svg', reason: 'この形式は受け付けません(png/jpeg/gif/webp のみ)', status: 415 }]
+  })
+  assert.deepEqual(lines, ['1 件のファイルを取り込めませんでした(1 件は取り込めました)', '「x.svg」: この形式は受け付けません(png/jpeg/gif/webp のみ)', '画像・PDF 以外は取り込めません: 「a.txt」、「b.docx」'])
+  assert.equal(importNoteLines({ placed: 0, skipped: [], failures: [{ name: 'y.png', reason: '通信に失敗しました' }] })[0], '1 件のファイルを取り込めませんでした', '1 件も置けなければ「N 件は取り込めました」は付けない')
+})
+
+test('importNoteLines: 多いときは 5 件まで並べて「ほか N 件」(③-A64)', () => {
+  const failures = Array.from({ length: 7 }, (_, i) => ({ name: `f${i}.png`, reason: 'r' }))
+  const lines = importNoteLines({ placed: 0, skipped: [], failures })
+  assert.equal(lines.length, 1 + 5 + 1)
+  assert.equal(lines.at(-1), 'ほか 2 件')
+  const skipped = importNoteLines({ placed: 0, skipped: Array.from({ length: 8 }, (_, i) => `s${i}.txt`), failures: [] })
+  assert.match(skipped[0]!, /ほか 3 件$/)
+})
+
+test('needsLogin: 401 の失敗があるときだけ、入り直しの案内を出す(③-A64)', () => {
+  assert.equal(needsLogin({ placed: 0, skipped: [], failures: [{ name: 'a', reason: 'r', status: 401 }] }), true)
+  assert.equal(needsLogin({ placed: 0, skipped: [], failures: [{ name: 'a', reason: 'r', status: 415 }] }), false)
+})
+
+test('uploadFailureMessage: 401 はログインが切れたと伝える(③-A64)', () => {
+  assert.match(uploadFailureMessage(401, null, null), /ログイン/)
 })

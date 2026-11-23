@@ -47,6 +47,7 @@ export function uploadFailureMessage(status: number, retryAfter: string | null, 
     const wait = retryAfter !== null && Number.isFinite(sec) && sec > 0 ? (sec < 60 ? `${Math.ceil(sec)} 秒` : sec < 3600 ? `${Math.ceil(sec / 60)} 分` : `${Math.ceil(sec / 3600)} 時間`) : ''
     return `${serverError ?? 'アップロードの上限を超えました'}${wait ? `(あと約 ${wait}で再開できます)` : ''}`
   }
+  if (status === 401) return 'ログインが切れました。もう一度ログインしてください'
   if (status === 413) return serverError ?? '画像が大きすぎます'
   return serverError ?? `upload failed: ${status}`
 }

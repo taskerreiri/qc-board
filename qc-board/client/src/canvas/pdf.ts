@@ -38,12 +38,20 @@ export async function pdfToImages(file: File): Promise<File[]> {
   return out
 }
 
-/** 画像はそのまま、PDF はページ画像に展開して返す */
-export async function expandFiles(files: File[]): Promise<File[]> {
+/** 画像はそのまま、PDF はページ画像に展開して返す。画像でも PDF でもない物(skipped)・変換できなかった PDF(failed)は、黙って捨てず返す */
+export async function expandFiles(files: File[]): Promise<{ files: File[]; skipped: string[]; failed: Array<{ name: string; reason: string }> }> {
   const out: File[] = []
+  const skipped: string[] = []
+  const failed: Array<{ name: string; reason: string }> = []
   for (const f of files) {
-    if (isPdf(f)) out.push(...(await pdfToImages(f)))
-    else if (f.type.startsWith('image/')) out.push(f)
+    if (isPdf(f)) {
+      try {
+        out.push(...(await pdfToImages(f)))
+      } catch (e) {
+        failed.push({ name: f.name, reason: `PDF を画像に変換できませんでした(${e instanceof Error ? e.message : String(e)})` })
+      }
+    } else if (f.type.startsWith('image/')) out.push(f)
+    else skipped.push(f.name)
   }
-  return out
+  return { files: out, skipped, failed }
 }

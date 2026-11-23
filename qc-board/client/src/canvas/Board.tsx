@@ -27,8 +27,9 @@ import { exportPng } from './exportPng'
 import { useKeyboardShortcuts } from './useKeyboardShortcuts'
 import { OFFLINE_NOTE } from '../cardView'
 import { useImageImport } from './useImageImport'
+import { importNoteLines, needsLogin, type ImportReport } from './importReport'
 import { usePinchZoom } from './usePinchZoom'
-import { saveTemplate } from '../api'
+import { loginPath, saveTemplate } from '../api'
 
 export type BoardStatus = 'connecting' | 'online' | 'offline'
 
@@ -99,7 +100,8 @@ function Canvas({ editor, demo, readonly: baseReadonly, onStatus, onPeers }: Boa
 
   const openFind = useCallback(() => setFindOpen(true), [])
   const spaceDown = useKeyboardShortcuts(editor, openFind)
-  const { onDrop } = useImageImport(editor, containerRef, size)
+  const [importReport, setImportReport] = useState<ImportReport | null>(null)
+  const { onDrop } = useImageImport(editor, containerRef, size, setImportReport)
   const touch = usePinchZoom(editor, containerRef, () => {
     gesture.current = null
     setDraft(null)
@@ -615,6 +617,21 @@ function Canvas({ editor, demo, readonly: baseReadonly, onStatus, onPeers }: Boa
       <PageBar />
       <Minimap editor={editor} />
       <ZoomBar />
+      {importReport && importNoteLines(importReport).length > 0 && (
+        <div className="import-note" role="alert" data-testid="import-note">
+          {importNoteLines(importReport).map((t, i) => (
+            <div key={i}>{t}</div>
+          ))}
+          {needsLogin(importReport) && (
+            <a className="link" href={loginPath()} data-testid="login-again">
+              もう一度ログイン
+            </a>
+          )}{' '}
+          <button className="link" onClick={() => setImportReport(null)} data-testid="import-note-close">
+            閉じる
+          </button>
+        </div>
+      )}
       {snap.status !== 'online' && (
         <div className="board-banner" data-status={snap.status}>
           {snap.status === 'connecting' && snap.readonly === baseReadonly ? 'サーバーに接続中…' : OFFLINE_NOTE}

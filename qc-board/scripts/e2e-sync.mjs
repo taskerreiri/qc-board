@@ -1361,6 +1361,23 @@ trailer << /Root 1 0 R >>
     ok(`PDF がページ画像として取り込まれる (${img.w}x${img.h})`, img.w === 600 && img.h === 300)
   }
 
+  // 取り込めなかったファイルは、黙らず理由を出す(③-A64): SVG はサーバーが断る(415)、txt は画像でも PDF でもない
+  {
+    const before = await b.evaluate(() => window.__qcEditor.getShapes().filter((s) => s.type === 'image').length)
+    await b.evaluate(async () => {
+      const dt = new DataTransfer()
+      dt.items.add(new File(['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>'], 'drop-test.svg', { type: 'image/svg+xml' }))
+      dt.items.add(new File(['memo'], 'memo-test.txt', { type: 'text/plain' }))
+      document.querySelector('.board').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true, clientX: 500, clientY: 300 }))
+    })
+    const note = await waitFor(() => b.evaluate(() => document.querySelector('[data-testid="import-note"]')?.textContent ?? ''), 20000, '取り込めなかった知らせ')
+    ok(`SVG のドロップは「この形式は受け付けません」と、取り込めなかったファイル名を出す(${note.slice(0, 40)}…)`, /drop-test\.svg/.test(note) && /この形式は受け付けません/.test(note))
+    ok('画像・PDF 以外(txt)は、飛ばしたファイル名を出す', /画像・PDF 以外は取り込めません/.test(note) && /memo-test\.txt/.test(note))
+    ok('取り込めなかった物は盤面に画像として置かれない', (await b.evaluate(() => window.__qcEditor.getShapes().filter((s) => s.type === 'image').length)) === before)
+    await b.click('[data-testid="import-note-close"]')
+    ok('知らせは「閉じる」で消える', (await b.locator('[data-testid="import-note"]').count()) === 0)
+  }
+
   // タブレット幅: サイドバーが折りたたまれ、2 本指でピンチズームできる
   {
     const page = await open('admin1', { viewport: { width: 800, height: 700 }, hasTouch: true })

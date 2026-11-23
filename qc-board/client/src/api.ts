@@ -171,7 +171,7 @@ export async function uploadImage(file: File): Promise<{ id: string; src: string
   const r = await fetch(`/api/uploads/${id}`, { method: 'PUT', body: file })
   if (!r.ok) {
     const body = (await r.json().catch(() => ({}))) as { error?: unknown }
-    throw new Error(uploadFailureMessage(r.status, r.headers.get('retry-after'), typeof body.error === 'string' ? body.error : null))
+    throw new ApiError(r.status, uploadFailureMessage(r.status, r.headers.get('retry-after'), typeof body.error === 'string' ? body.error : null))
   }
   return { id, src: `/api/uploads/${id}` }
 }
