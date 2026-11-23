@@ -5,11 +5,11 @@ import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { WebSocket } from 'ws'
 import { appendFile } from 'node:fs/promises'
-import { atomicCopy, atomicWrite, retryTransient, sweepTemp } from './atomic-write'
+import { atomicCopy, atomicWrite, readFileIfExists, sweepTemp } from './atomic-write'
 import type { SessionUser } from './auth'
 import { rotateLog, rotatedName } from './maintenance'
 import {
@@ -47,6 +47,8 @@ export interface RoomIssue {
   at: string
   reason: string
   quarantine: string
+  /** corrupt = 読めたが壊れていた(再起動まで閉じたまま)/ unreadable = 読めなかっただけ(あとで自動でやり直す) */
+  kind: 'corrupt' | 'unreadable'
 }
 
 /** 読込に失敗し、控えからも戻せなかった(部屋を開いてはいけない)。unreadable = ファイルを読めなかっただけ(壊れとは言えない。あとでやり直す) */
@@ -238,16 +240,17 @@ export class Room {
    * 返り値は、控えから戻したときだけその印
    */
   async load(): Promise<{ reason: string; quarantine: string } | null> {
-    if (!existsSync(this.file)) return null
     // 読めない(使用中・権限)ことと、読めたが壊れていることを分ける。読めないだけなら、壊れた扱い(写し・控えからの復旧)にはしない:
-    // 一時の失敗で、良い .yjs を古い控えで置き換えてしまわないため。使用中の一時の失敗は短く待って再試行する
-    let bytes: Uint8Array
+    // 一時の失敗で、良い .yjs を古い控えで置き換えてしまわないため。使用中の一時の失敗は短く待って再試行する。
+    // 「まだ無い」は ENOENT のときだけ(existsSync は EPERM などでも false になり、空の部屋で開いて良い .yjs を上書きしてしまう)
+    let bytes: Uint8Array | null
     try {
-      bytes = new Uint8Array(await retryTransient(() => readFile(this.file)))
+      bytes = await readFileIfExists(this.file)
     } catch (err) {
       console.error(`[room] unreadable ${this.id}`, err)
       throw new RoomLoadError(errKind(err), '', true)
     }
+    if (bytes === null) return null
     let reason: string
     try {
       checkUpdate(bytes)
@@ -263,22 +266,30 @@ export class Room {
       // 写しの名前は中身の印(同じ壊れたファイルなら再起動しても同じ名前 = 増やさない)
       quarantine = `${this.id}.yjs.corrupt-${createHash('sha1').update(bytes).digest('hex').slice(0, 12)}`
       const copy = join(dirname(this.file), quarantine)
-      if (!existsSync(copy)) await copyFile(this.file, copy)
+      // すでにある写しは、大きさが合うときだけ受け入れる(前回、写しの途中で止まった物を完全な写しとして扱わない)
+      const have = await stat(copy).then((s) => s.size, () => -1)
+      if (have !== bytes.length) await atomicWrite(copy, bytes)
     } catch (err) {
       quarantine = ''
       console.error(`[room] quarantine failed ${this.id}`, err)
     }
-    const bak = `${this.file}.bak`
-    if (existsSync(bak)) {
+    let bak: Uint8Array | null
+    try {
+      bak = await readFileIfExists(`${this.file}.bak`)
+    } catch (err) {
+      // 控えを読めなかっただけ(一時の失敗が続く)。控えが無いと決めつけず、あとでやり直す
+      console.error(`[room] backup unreadable ${this.id}`, err)
+      throw new RoomLoadError(`${reason} / 控えを読めません: ${errKind(err)}`, quarantine, true)
+    }
+    if (bak !== null) {
       try {
-        const bytes = new Uint8Array(await readFile(bak))
-        checkUpdate(bytes)
-        Y.applyUpdate(this.doc, bytes, 'load')
+        checkUpdate(bak)
+        Y.applyUpdate(this.doc, bak, 'load')
         console.error(`[room] recovered ${this.id} from backup`)
         return { reason, quarantine }
       } catch (err) {
-        reason += ` / 控えも読めません: ${errKind(err)}`
-        console.error(`[room] backup unreadable ${this.id}`, err)
+        reason += ` / 控えも壊れています: ${errKind(err)}`
+        console.error(`[room] backup corrupt ${this.id}`, err)
       }
     }
     throw new RoomLoadError(reason, quarantine)
@@ -821,13 +832,14 @@ export class RoomManager {
     room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)
     try {
       const recovered = await room.load()
-      if (recovered) this.recovered.set(id, { id, at: new Date().toISOString(), ...recovered })
+      if (recovered) this.recovered.set(id, { id, at: new Date().toISOString(), kind: 'corrupt', ...recovered })
     } catch (err) {
       // 空の部屋として開かない(最初の編集で、壊れた物が空の状態に置き換わってしまう)。ファイルはそのまま残す
       room.destroy()
       const quarantine = err instanceof RoomLoadError ? err.quarantine : ''
-      this.failed.set(id, { id, at: new Date().toISOString(), reason: err instanceof RoomLoadError ? err.message : errKind(err), quarantine })
-      if (err instanceof RoomLoadError && err.unreadable) this.retryAt.set(id, Date.now() + this.retryAfterMs)
+      const unreadable = err instanceof RoomLoadError && err.unreadable
+      this.failed.set(id, { id, at: new Date().toISOString(), reason: err instanceof RoomLoadError ? err.message : errKind(err), quarantine, kind: unreadable ? 'unreadable' : 'corrupt' })
+      if (unreadable) this.retryAt.set(id, Date.now() + this.retryAfterMs)
       return null
     }
     this.live.set(id, room)
@@ -960,12 +972,15 @@ export class RoomManager {
     return this.live.size
   }
 
+  /** 全部屋を保存して閉じる。部屋ごとに並行して保存する(一時の失敗の再試行が部屋の数だけ続いて、停止の猶予を超えないように) */
   async closeAll(): Promise<void> {
-    for (const r of this.live.values()) {
-      await r.flushLog()
-      await r.persist()
-      r.destroy()
-    }
+    await Promise.all(
+      [...this.live.values()].map(async (r) => {
+        await r.flushLog()
+        await r.persist()
+        r.destroy()
+      })
+    )
     this.live.clear()
   }
 }

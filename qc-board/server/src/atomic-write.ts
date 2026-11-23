@@ -1,4 +1,4 @@
-import { copyFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { copyFile, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 let seq = 0
@@ -25,6 +25,19 @@ export async function retryTransient<T>(fn: () => Promise<T>): Promise<T> {
       if (wait === undefined || !isTransientFsError(err)) throw err
       await new Promise((r) => setTimeout(r, wait))
     }
+  }
+}
+
+/**
+ * ファイルの中身を読む(一時の失敗は再試行)。ファイルが無い(ENOENT)ときだけ null。
+ * 存在確認(existsSync)は使わない: EPERM・EACCES などの stat の失敗でも false を返すので、「無い」と取り違えてしまう
+ */
+export async function readFileIfExists(file: string): Promise<Uint8Array | null> {
+  try {
+    return new Uint8Array(await retryTransient(() => readFile(file)))
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw err
   }
 }
 

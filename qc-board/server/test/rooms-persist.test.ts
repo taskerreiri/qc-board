@@ -7,7 +7,8 @@ import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
-import { existsSync } from 'node:fs'
+import fs, { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -338,5 +339,132 @@ test('同じ壊れたファイルの写しは 1 つだけ(再起動のたびに�
     assert.equal(await rooms.get(id), null)
     await rooms.closeAll()
     assert.equal((await readdir(dir)).filter((f) => f.includes('.corrupt-')).length, 2)
+  })
+})
+
+// ---- 再レビューの指摘(③-A08 follow-up 2) ----------------------------------------------------
+test('existsSync が false を返す(stat が EPERM など)でも、空の部屋として開かない: 存在確認に頼らず読む', async () => {
+  await withDir(async (dir) => {
+    const { id } = await seed(dir)
+    const m = mock.method(fs, 'existsSync', () => false)
+    syncBuiltinESMExports()
+    const rooms = new RoomManager(dir)
+    try {
+      const room = await rooms.get(id)
+      assert.equal(room?.shapes.size, 3, '良い .yjs の中身で開く(空ではない)')
+    } finally {
+      m.mock.restore()
+      syncBuiltinESMExports()
+    }
+    await rooms.closeAll()
+  })
+})
+
+test('ファイルが本当に無い(ENOENT)ときだけ「まだ無い」: 空の部屋として開く。EPERM が続くときは開かない', async () => {
+  await withDir(async (dir) => {
+    const rooms = new RoomManager(dir)
+    await rooms.init()
+    const [meta] = await rooms.list()
+    assert.equal((await rooms.get(meta!.id))?.shapes.size, 0, '保存前の新しい部屋')
+    await rooms.closeAll()
+
+    const { id, file } = await seed(dir)
+    const realRead = fsp.readFile
+    transient.delaysMs = [1]
+    const undo = patchFs('readFile', (async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === file) throw errno('EPERM')
+      return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
+    }) as never)
+    const again = new RoomManager(dir)
+    try {
+      assert.equal(await again.get(id), null)
+      assert.match(again.health().failed[0]!.reason, /EPERM/)
+    } finally {
+      undo()
+      transient.delaysMs = [20, 50, 100, 200, 400]
+    }
+    await again.closeAll()
+  })
+})
+
+test('控え(.bak)の読込も一時の失敗は再試行する。続けて読めないときは壊れ扱いにせず、あとでやり直す', async () => {
+  await withDir(async (dir) => {
+    const { id, file } = await seed(dir)
+    const first = new RoomManager(dir)
+    await first.get(id) // 読めた .yjs を控えにする
+    await first.closeAll()
+    await writeFile(file, new Uint8Array([1, 2, 3, 4, 5])) // .yjs は壊れ
+
+    const realRead = fsp.readFile
+    let busy = 2
+    transient.delaysMs = [1, 1, 1]
+    let undo = patchFs('readFile', (async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === `${file}.bak` && busy-- > 0) throw errno('EBUSY')
+      return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
+    }) as never)
+    const rooms = new RoomManager(dir)
+    try {
+      assert.equal((await rooms.get(id))?.shapes.size, 3, '再試行して控えから開く')
+    } finally {
+      undo()
+    }
+    await rooms.closeAll()
+
+    // 控えが読めないまま(EBUSY が続く): 開かない。壊れ扱いで固定せず、待ちのあとでやり直せる
+    await writeFile(file, new Uint8Array([1, 2, 3, 4, 5]))
+    undo = patchFs('readFile', (async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === `${file}.bak`) throw errno('EBUSY')
+      return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
+    }) as never)
+    const stuck = new RoomManager(dir)
+    stuck.retryAfterMs = 0
+    try {
+      assert.equal(await stuck.get(id), null)
+      undo()
+      undo = () => undefined
+      assert.equal((await stuck.get(id))?.shapes.size, 3, '控えが読めるようになったら開く(再起動不要)')
+    } finally {
+      undo()
+      transient.delaysMs = [20, 50, 100, 200, 400]
+    }
+    await stuck.closeAll()
+  })
+})
+
+test('壊れた物の写し: 途中までしか無い .corrupt-<印> は受け入れず、完全に書き直す', async () => {
+  await withDir(async (dir) => {
+    const { id, file } = await seed(dir)
+    await rm(`${file}.bak`, { force: true })
+    await truncate(file, 30)
+    const bytes = await readFile(file)
+    const copy = join(dir, `${id}.yjs.corrupt-${createHash('sha1').update(bytes).digest('hex').slice(0, 12)}`)
+    await writeFile(copy, bytes.subarray(0, 10)) // 前回、写しの途中で止まった
+    const rooms = new RoomManager(dir)
+    assert.equal(await rooms.get(id), null)
+    assert.deepEqual(await readFile(copy), bytes, '写しは完全')
+    assert.deepEqual((await readdir(dir)).filter((f) => f.includes('.tmp-')), [])
+    await rooms.closeAll()
+  })
+})
+
+test('closeAll: 保存の一時の失敗が続いても、部屋の数に比例して長くならない(並行して保存する)', async () => {
+  await withDir(async (dir) => {
+    const rooms = new RoomManager(dir)
+    await rooms.init()
+    for (let i = 0; i < 5; i++) await rooms.create(`部屋${i}`)
+    for (const meta of await rooms.list()) (await rooms.get(meta.id))!.putShape(card('s_a', 'a'), 'x')
+    transient.delaysMs = [100, 100, 100] // 保存 1 回の再試行で 300ms
+    const undo = patchFs('rename', (async () => {
+      throw errno('EPERM')
+    }) as never)
+    const t0 = Date.now()
+    try {
+      await rooms.closeAll()
+    } finally {
+      undo()
+      transient.delaysMs = [20, 50, 100, 200, 400]
+    }
+    const took = Date.now() - t0
+    assert.ok(took < 1000, `6 部屋で ${took}ms(順に保存すると 1800ms 以上)`)
   })
 })
