@@ -118,7 +118,8 @@ app.use(uploadRoutes(auth))
 if (existsSync(CLIENT_DIR)) {
   app.use(express.static(CLIENT_DIR))
   app.get(/^\/(?!api\/).*/, (_req, res) => {
-    res.sendFile(join(CLIENT_DIR, 'index.html'))
+    // root を分けて渡す(置き場の絶対パスに「.」で始まるフォルダがあると、絶対パスのままでは 404 になる)
+    res.sendFile('index.html', { root: CLIENT_DIR })
   })
 } else {
   app.get('/', (_req, res) => {

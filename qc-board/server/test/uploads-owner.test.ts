@@ -50,10 +50,11 @@ async function withUploads(fn: (f: {
   bob: string
   uploadDir: string
   ownerDir: string
-}) => Promise<void>): Promise<void> {
+}) => Promise<void>, under = ''): Promise<void> {
   const dir = await mkdtemp(join(tmpdir(), 'qc-uploads-'))
-  const uploadDir = join(dir, 'uploads')
-  const ownerDir = join(dir, 'owners')
+  // under: 置き場の途中に入れるフォルダ名(例 '.hid' = 名前が . で始まるフォルダの下に置く)
+  const uploadDir = join(dir, under, 'uploads')
+  const ownerDir = join(dir, under, 'owners')
   await mkdir(uploadDir, { recursive: true })
   const cognito = createFakeCognito()
   cognito.users.set('admin1', { password: PW, groups: ['inspection-admin'] })
@@ -150,4 +151,16 @@ test('添付: 画像でない中身・空・変な id は今までどおり断�
     assert.equal((await f.put('u_x', undefined, PNG('xx'))).status, 401)
     assert.equal((await f.get('u_x')).status, 401)
   })
+})
+
+test('添付: 置き場の絶対パスに「.」で始まるフォルダがあっても、上げた画像を読める(③-A55)', async () => {
+  await withUploads(async (f) => {
+    assert.equal((await f.put('u_hid1', f.alice, PNG('h1'))).status, 200)
+    const got = await f.get('u_hid1', f.alice)
+    assert.equal(got.status, 200)
+    assert.deepEqual(got.body, PNG('h1'))
+    // 「.」で始まる id(SAFE_ID が許す)の添付も読める
+    assert.equal((await f.put('.dot1', f.admin, PNG('d1'))).status, 200)
+    assert.equal((await f.get('.dot1', f.admin)).status, 200)
+  }, '.hid')
 })

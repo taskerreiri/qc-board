@@ -11,6 +11,7 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { createFakeCognito } from './cognito-fake'
 import { call, close, listen, wsAttempt } from './http-helper'
 
@@ -309,6 +310,37 @@ test('起動: 設定が揃えば立ち上がり、Cognito でログインでき�
     child.kill()
     await new Promise((r) => setTimeout(r, 200))
     await close(fake.server)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('起動: 作業フォルダの絶対パスに「.」で始まるフォルダがあっても、/ も /form/<id> の直リンクも画面を返す(③-A55)', async () => {
+  const dir = workDir()
+  const port = await freePort()
+  const config = writeConfig(dir, GOOD_JSON)
+  // 作業フォルダ(cwd)= <dir>/.hid/work。ここに画面のビルド(dist/client)の代わりを置く
+  const work = join(dir, '.hid', 'work')
+  mkdirSync(join(work, 'dist', 'client'), { recursive: true })
+  writeFileSync(join(work, 'dist', 'client', 'index.html'), '<!doctype html><title>qc-board-test-page</title>')
+  mkdirSync(join(dir, 'data'), { recursive: true })
+  const logs: string[] = []
+  const child = spawn(process.execPath, ['--import', pathToFileURL(join(ROOT, 'node_modules/tsx/dist/esm/index.mjs')).href, join(ROOT, 'server/src/index.ts')], {
+    cwd: work,
+    env: cleanEnv({ PORT: String(port), QC_DATA_DIR: join(dir, 'data'), QC_GEMBASE_CONFIG: config, QC_GEMBASE_INTAKE_TOKEN: 'a', QC_GEMBASE_REQUEST_TOKEN: 'b' }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  child.stdout!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+  child.stderr!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+  try {
+    await waitFor(child, logs, 'auth=cognito')
+    for (const path of ['/', '/form/b_x', '/b/b_x?card=s_1']) {
+      const r = await call(port, { path })
+      assert.equal(r.status, 200, `${path}: ${r.text}`)
+      assert.ok(r.text.includes('qc-board-test-page'), path)
+    }
+  } finally {
+    child.kill()
+    await new Promise((r) => setTimeout(r, 200))
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })

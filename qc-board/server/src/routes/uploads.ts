@@ -126,7 +126,9 @@ export function uploadRoutes(auth: Auth, dirs: UploadDirs = { uploadDir: UPLOAD_
     res.setHeader('Content-Security-Policy', UPLOAD_CSP)
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
     // sendFile が拡張子から Content-Type を上書きしないよう、明示した型を渡す
-    res.sendFile(file, { headers: { 'Content-Type': mime } })
+    // 絶対パスで渡すと、置き場のどこかに「.」で始まるフォルダがあるだけで 404 になる(sendFile は絶対パス全体を dotfiles の判定にかける)。
+    // root を分けて id だけを渡し、「.」で始まる id(SAFE_ID が許す)も配信できるよう dotfiles を許す(id に / は入らない)
+    res.sendFile(id, { root: uploadDir, dotfiles: 'allow', headers: { 'Content-Type': mime } })
   })
   return r
 }
