@@ -324,3 +324,85 @@ test('BoardPage(③-A149): DeepLink は deepLinkStep で決める(online は最�
   const editorSrc = await readClient('canvas/editor.ts')
   assert.match(editorSrc, /status === 'connected' && this\.provider\.synced\) this\.setLink\('online'\)/)
 })
+
+test('loadImageWithRetry(③-A150): 1 回目が失敗しても次で読めれば表示される。3 回再試行して駄目なら onFail。中止すると以後何もしない', async () => {
+  const { loadImageWithRetry, IMAGE_RETRY_DELAYS_MS } = await import('../../client/src/canvas/useImage')
+  type Img = { onload: (() => void) | null; onerror: (() => void) | null; src: string }
+  const make = (outcomes: Array<'ok' | 'err'>) => {
+    const timers: Array<{ fn: () => void; ms: number; alive: boolean }> = []
+    const created: Img[] = []
+    const deps = {
+      create: () => {
+        const el: Img = { onload: null, onerror: null, src: '' }
+        const i = created.length
+        created.push(el)
+        Object.defineProperty(el, 'src', {
+          set() {
+            queueMicrotask(() => (outcomes[i] === 'ok' ? el.onload?.() : el.onerror?.()))
+          }
+        })
+        return el
+      },
+      setTimeout: (fn: () => void, ms: number) => {
+        const t = { fn, ms, alive: true }
+        timers.push(t)
+        return t
+      },
+      clearTimeout: (h: unknown) => void ((h as { alive: boolean }).alive = false)
+    }
+    const run = async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      for (;;) {
+        const t = timers.find((x) => x.alive)
+        if (!t) return
+        t.alive = false
+        t.fn()
+        await Promise.resolve()
+        await Promise.resolve()
+      }
+    }
+    return { deps, timers, created, run }
+  }
+  // 1 回目 503 → 2 回目 200
+  let loaded = 0
+  let failed = 0
+  const a = make(['err', 'ok'])
+  loadImageWithRetry('/api/uploads/u_1', a.deps, { onLoad: () => void loaded++, onFail: () => void failed++ })
+  await a.run()
+  assert.deepEqual([loaded, failed, a.created.length], [1, 0, 2])
+  assert.equal(a.timers[0]!.ms, IMAGE_RETRY_DELAYS_MS[0])
+  // 全部失敗: 最初 + 3 回の再試行で止まる
+  loaded = 0
+  const b = make(['err', 'err', 'err', 'err', 'ok'])
+  loadImageWithRetry('/api/uploads/u_2', b.deps, { onLoad: () => void loaded++, onFail: () => void failed++ })
+  await b.run()
+  assert.deepEqual([loaded, failed, b.created.length], [0, 1, 4])
+  assert.deepEqual(b.timers.map((t) => t.ms), IMAGE_RETRY_DELAYS_MS)
+  // 中止
+  failed = 0
+  const c = make(['err', 'ok'])
+  const cancel = loadImageWithRetry('/api/uploads/u_3', c.deps, { onLoad: () => void loaded++, onFail: () => void failed++ })
+  await Promise.resolve()
+  await Promise.resolve()
+  cancel()
+  await c.run()
+  assert.deepEqual([loaded, failed, c.created.length], [0, 0, 1])
+})
+
+test('LruCache(③-A150): 上限を超えたら一番古い物を捨てる。読んだ物は新しい扱いになる', async () => {
+  const { LruCache, IMAGE_CACHE_MAX } = await import('../../client/src/canvas/useImage')
+  assert.ok(IMAGE_CACHE_MAX >= 20 && IMAGE_CACHE_MAX <= 200)
+  const c = new LruCache<number>(3)
+  c.set('a', 1)
+  c.set('b', 2)
+  c.set('c', 3)
+  assert.equal(c.get('a'), 1) // a が新しくなる
+  c.set('d', 4) // 一番古い b が捨てられる
+  assert.equal(c.get('b'), undefined)
+  assert.deepEqual(['a', 'c', 'd'].map((k) => c.get(k)), [1, 3, 4])
+  assert.equal(c.size, 3)
+  c.set('a', 10)
+  assert.equal(c.size, 3)
+  assert.equal(c.get('a'), 10)
+})
