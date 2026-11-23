@@ -15,6 +15,14 @@ function section(title: string): string {
   return deploy.slice(start, next < 0 ? undefined : next)
 }
 
+test('deploy.md(③-A156): 更新は inspection-dx の入れ替えスクリプトを使うと書き、常駐の worktree での git pull を手順にしない', () => {
+  const s7 = section('7. 更新(新しい版を入れる)')
+  assert.match(s7, /tools\/rollout\/qc-board-upgrade\.ps1/)
+  assert.match(s7, /git pull. はしない/)
+  // コードブロックに git pull を置かない(手順として流せる形で残さない)
+  assert.equal(/```[^`]*git pull[^`]*```/.test(s7), false)
+})
+
 test('deploy.md(③-A155): バックアップから戻す手順は、先にブラウザの画面を全部閉じ、戻したあとはログインから入り直すと書く(2 か所: §6 の復旧と、壊れたボードの手順 2)', () => {
   const s6 = section('6. バックアップと復旧')
   const restore = s6.split('\n').find((l) => l.startsWith('- 復旧:'))

@@ -182,16 +182,9 @@ sudo systemctl enable --now qc-board
 
 ## 7. 更新(新しい版を入れる)
 
-```powershell
-Stop-ScheduledTask -TaskName QcBoard
-cd C:/qc-board
-git pull
-npm ci
-npm run build
-Start-ScheduledTask -TaskName QcBoard
-```
+常駐している作業フォルダは、版の tag に `detach` した worktree で、ブランチを追っていない。**ここで `git pull` はしない**(pull できず、バックアップも戻しも無いまま入れ替わる)。
 
-`data/` は触らないので、ボードの内容は引き継がれる。
+更新は、inspection-dx リポジトリの入れ替えスクリプト `tools/rollout/qc-board-upgrade.ps1` で行う(バックアップを取り、入れ替え、失敗したら戻す。使い方はスクリプト冒頭と inspection-dx 側の手順書 plan11 を見る)。手で `git switch`・`npm ci`・`npm run build` をしない。スクリプトは `data/` を触らないので、ボードの内容は引き継がれる。
 
 ## 8. 動作確認のチェックリスト
 
