@@ -5,7 +5,7 @@ import { deskHref } from '@shared/links'
 import { INSP_METHODS, type IntakeAction } from '@shared/vocab'
 import { fetchHistory, sendCard, setIntakeState, type HistoryEntry, type Role } from '../api'
 import type { BoardEditor as Editor } from '../canvas/editor'
-import { intakeActions, recordHref, syncBadge, syncNote } from '../cardView'
+import { intakeActions, loadFailure, recordHref, syncBadge, syncNote } from '../cardView'
 import { ErrorNote } from '../ErrorNote'
 import { focusShape, updateCard } from './useCards'
 
@@ -47,9 +47,16 @@ export function CardEditor({
   const update = (patch: Partial<RequestCardShape>) => updateCard(editor, card.id, patch)
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
   const [showHistory, setShowHistory] = useState(false)
+  // 読めなかったことは、「履歴はまだありません」と区別して出す(③-A141)
+  const [historyError, setHistoryError] = useState<unknown>(null)
   useEffect(() => {
     if (!showHistory) return
-    fetchHistory(roomId, card.id).then(setHistory).catch(() => setHistory([]))
+    fetchHistory(roomId, card.id)
+      .then((h) => {
+        setHistory(h)
+        setHistoryError(null)
+      })
+      .catch((e) => setHistoryError(loadFailure('変更履歴', e)))
   }, [showHistory, roomId, card.id, card.updatedAt])
 
   // 受付の操作(差戻し・取消は理由の欄を開いてから送る)
@@ -352,8 +359,13 @@ export function CardEditor({
       </div>
       {showHistory && (
         <ul className="history" data-testid="history">
-          {history === null && <li className="muted">読み込み中…</li>}
-          {history?.length === 0 && <li className="muted">履歴はまだありません</li>}
+          {historyError !== null && (
+            <li>
+              <ErrorNote error={historyError} testId="history-error" />
+            </li>
+          )}
+          {history === null && historyError === null && <li className="muted">読み込み中…</li>}
+          {history?.length === 0 && historyError === null && <li className="muted">履歴はまだありません</li>}
           {history?.map((h, i) => (
             <li key={i}>
               <span className="history__when">{new Date(h.ts).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>

@@ -617,7 +617,7 @@ test('uploadFailureMessage: 429 はサーバーの文に待ち時間(Retry-After
   assert.equal(uploadFailureMessage(429, 'abc', null), 'アップロードの上限を超えました')
   assert.equal(uploadFailureMessage(413, null, null), '画像が大きすぎます')
   assert.equal(uploadFailureMessage(415, null, 'この形式は受け付けません'), 'この形式は受け付けません')
-  assert.equal(uploadFailureMessage(500, null, null), 'upload failed: 500')
+  assert.equal(uploadFailureMessage(500, null, null), 'アップロードに失敗しました(500)')
 })
 
 test('missingAttachmentIds: 添付が失われたという断り(ApiError.missing)の id だけを返す。それ以外の失敗は空', () => {

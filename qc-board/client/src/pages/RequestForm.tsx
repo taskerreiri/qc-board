@@ -388,7 +388,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
           <textarea rows={4} value={form.note} onChange={(e) => set('note', e.target.value)} placeholder="測ってほしい箇所、判定基準、気になる点など" data-field="note" />
         </label>
         <label className="field">
-          <span>図面・写真(画像・PDF、複数可)</span>
+          <span>図面・写真(PNG・JPEG・GIF・WebP の画像か PDF、複数可)</span>
           <input type="file" accept="image/*,application/pdf" multiple disabled={attaching !== null} onChange={(e) => void attach(e.target.files)} data-testid="form-files" />
         </label>
         {images.length > 0 && (

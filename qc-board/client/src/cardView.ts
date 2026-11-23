@@ -56,6 +56,18 @@ export function clearSubmissionMemo(storage: Pick<Storage, 'removeItem'> | null,
   }
 }
 
+// ---- 読み込みの失敗を「何も無い」と読み違えない(③-A141・③-A142) ----------------------------
+/**
+ * 一覧・状態の読み込みが失敗したときに ErrorNote へ渡す物。status を持つ ApiError はそのまま(401 は入り直すリンクが付く)で、
+ * 文が状態番号だけ(サーバーの文が無い)なら what を添えた文にする。ApiError でない失敗(網断など)は「読めなかった・通信を確かめて」の文にする
+ */
+export function loadFailure(what: string, e: unknown): Error {
+  if (e instanceof ApiError) {
+    return /^\d+$/.test(e.message) ? new ApiError(e.status, `${what}を読めませんでした(${e.status})`, e.errors, e.missing) : e
+  }
+  return new Error(`${what}を読めませんでした。通信を確かめて、もう一度試してください`)
+}
+
 /** 送信する中身(欄と、添付の id の並び)の印。見た目の名前・大きさは含めない */
 export function formSignature(form: object, images: ReadonlyArray<{ id: string }>): string {
   return JSON.stringify({ form, images: images.map((i) => i.id) })
@@ -87,7 +99,7 @@ export function uploadFailureMessage(status: number, retryAfter: string | null, 
   }
   if (status === 401) return 'ログインが切れました。もう一度ログインしてください'
   if (status === 413) return serverError ?? '画像が大きすぎます'
-  return serverError ?? `upload failed: ${status}`
+  return serverError ?? `アップロードに失敗しました(${status})`
 }
 
 /** 依頼の送信が「添付のファイルが失われている」で断られたときの、失われた添付の id。それ以外は空 */

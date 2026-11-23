@@ -155,3 +155,67 @@ test('uploadImage: 止まった PUT は timeoutMs で切って失敗にする。
     globalThis.fetch = real
   }
 })
+
+/** fetch を差し替えて fn を走らせる(応答は状態と本文) */
+async function withFetch<T>(reply: (url: string) => { status: number; body?: unknown } | Error, fn: () => Promise<T>): Promise<T> {
+  const real = globalThis.fetch
+  globalThis.fetch = (async (url: unknown) => {
+    const r = reply(String(url))
+    if (r instanceof Error) throw r
+    return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status, headers: { 'content-type': 'application/json' } })
+  }) as typeof fetch
+  try {
+    return await fn()
+  } finally {
+    globalThis.fetch = real
+  }
+}
+
+test('loadFailure: ApiError は status ごと渡し(401 はログインのリンクが付く)、文が状態番号だけなら何を読めなかったかを添える。網断は日本語の文(③-A141)', async () => {
+  const { ApiError } = await import('../../client/src/api')
+  const { loadFailure } = await import('../../client/src/cardView')
+  const e401 = new ApiError(401, 'ログインが必要です')
+  assert.equal(loadFailure('変更履歴', e401), e401)
+  const e500 = loadFailure('変更履歴', new ApiError(500, '500'))
+  assert.ok(e500 instanceof ApiError && e500.status === 500)
+  assert.equal(e500.message, '変更履歴を読めませんでした(500)')
+  const net = loadFailure('版の一覧', new TypeError('Failed to fetch'))
+  assert.match(net.message, /^版の一覧を読めませんでした/)
+  assert.doesNotMatch(net.message, /fetch/i)
+})
+
+test('履歴・版・雛形・ボード一覧・ログアウトの失敗は握りつぶさず、ApiError(status つき)で届く(③-A141・A142)', async () => {
+  const api = await import('../../client/src/api')
+  await withFetch(() => ({ status: 401, body: { error: 'ログインが必要です' } }), async () => {
+    for (const call of [() => api.fetchHistory('b_x', 's_1'), () => api.listVersions('b_x'), () => api.listTemplates(), () => api.listRooms(), () => api.logout()]) {
+      await assert.rejects(call(), (e) => e instanceof api.ApiError && e.status === 401 && e.message === 'ログインが必要です')
+    }
+  })
+  await withFetch(() => ({ status: 500 }), async () => {
+    await assert.rejects(api.listRooms(), (e) => e instanceof api.ApiError && e.status === 500)
+  })
+})
+
+test('ソース(③-A141・A142): 履歴・版・雛形の取得失敗を空の一覧にしない。入り口の画面は ErrorNote を使い、ログアウトの失敗を握る', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const read = (p: string) => readFileSync(fileURLToPath(new URL(`../../client/src/${p}`, import.meta.url)), 'utf8')
+  assert.equal(/catch\(\(\) => set(History|List|Custom)\(\[\]\)\)/.test(read('panel/CardEditor.tsx') + read('canvas/VersionsMenu.tsx') + read('canvas/TemplateMenu.tsx')), false)
+  for (const f of ['panel/CardEditor.tsx', 'canvas/VersionsMenu.tsx', 'canvas/TemplateMenu.tsx']) assert.ok(read(f).includes('<ErrorNote'), f)
+  const landing = read('pages/Landing.tsx')
+  assert.ok(landing.includes('<ErrorNote error={error} />'))
+  assert.equal(landing.includes('<p className="error">'), false)
+  assert.match(landing, /try \{\s*await logout\(\)/)
+  assert.equal(/\.catch\(\(\) => undefined\)\s*\.finally\(\(\) => setChecked/.test(landing), false, 'me() の失敗を握りつぶさない')
+})
+
+test('uploadImage: 失敗はサーバーの文をそのまま使う(415 の「この形式は受け付けません」)。文が無ければ状態つきの日本語(③-A143)', async () => {
+  const { uploadImage, ApiError } = await import('../../client/src/api')
+  const file = new File(['x'], 'a.heic', { type: 'image/heic' })
+  await withFetch(() => ({ status: 415, body: { error: 'この形式は受け付けません(PNG/JPEG/GIF/WebP のみ)' } }), async () => {
+    await assert.rejects(uploadImage(file), (e) => e instanceof ApiError && e.status === 415 && e.message === 'この形式は受け付けません(PNG/JPEG/GIF/WebP のみ)')
+  })
+  await withFetch(() => ({ status: 502 }), async () => {
+    await assert.rejects(uploadImage(file), (e) => e instanceof ApiError && e.status === 502 && e.message === 'アップロードに失敗しました(502)')
+  })
+})
