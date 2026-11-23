@@ -100,7 +100,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
 
   // ログインの期限が切れるとサーバーが接続を WS_SESSION_ENDED で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す。
   // サーバーを再起動するとセッションが消え、再接続の upgrade は応答も close コードも無く捨てられる(ブラウザには 1006)。
-  // つながらないまま 4001 以外で 2 回以上閉じられたら、ログインが生きているかを読み、401 ならログイン画面へ送る(③-A58)
+  // つながらないまま WS_SESSION_ENDED 以外で 2 回以上閉じられたら、ログインが生きているかを読み、401 ならログイン画面へ送る(③-A58)
   useEffect(() => {
     if (!editor) return
     let streak = 0
