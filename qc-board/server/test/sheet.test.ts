@@ -188,18 +188,29 @@ test('summaryStats: 対応中は完了・取消を除く。納期超過・至急
   assert.deepEqual(s.urgent.map((c) => c.id), ['s1'])
 })
 
-test('summaryStats: 平均リードタイムは完了だけを、依頼日から判定日(無ければ更新日)で測る', () => {
+test('summaryStats: 平均リードタイムは完了だけを、依頼日から完了になった日(closedAt のローカル日付)で測る。完了後に直しても延びない(③-A62)', () => {
   const day = 86400_000
-  const t = Date.parse('2026-01-11T12:00:00Z')
+  // ローカル時刻の正午(どのタイムゾーンでも日付が動かない)
+  const at = (y: number, m: number, d: number): number => new Date(y, m - 1, d, 12).getTime()
   const cards = [
-    card('s1', { status: '完了', requestedAt: '2026-01-01', judgedAt: '2026-01-05' }),
-    card('s2', { status: '完了', requestedAt: '2026-01-01', updatedAt: t }),
-    card('s3', { status: '実施中', requestedAt: '2026-01-01', updatedAt: t + 10 * day }),
-    card('s4', { status: '完了', requestedAt: '', judgedAt: '2026-01-05' })
+    card('s1', { status: '完了', requestedAt: '2026-01-01', closedAt: at(2026, 1, 5), updatedAt: at(2026, 1, 5) }),
+    // 完了のあとに担当などを直した(updatedAt だけ進む): 日数は変わらない
+    card('s2', { status: '完了', requestedAt: '2026-01-01', closedAt: at(2026, 1, 11), updatedAt: at(2026, 1, 11) + 30 * day }),
+    card('s3', { status: '実施中', requestedAt: '2026-01-01', updatedAt: at(2026, 1, 21), closedAt: 0 }),
+    card('s4', { status: '完了', requestedAt: '', closedAt: at(2026, 1, 5) }),
+    // judgedAt は見ない。完了の時刻が分からない(closedAt が 0)完了は、測れないので入れない
+    card('s5', { status: '完了', requestedAt: '2026-01-01', judgedAt: '2026-01-05', closedAt: 0, updatedAt: at(2026, 1, 9) })
   ]
   const s = summaryStats(cards, '2026-02-01')
-  assert.equal(s.leadDays.length, 2)
-  assert.equal(s.avgLead, (4 + 10) / 2)
+  assert.deepEqual(s.leadDays, [4, 10])
+  assert.equal(s.avgLead, 7)
+})
+
+test('summaryStats: 完了の日はローカルの日付で数える(日本時間の早朝に完了しても UTC の前日にならない)(③-A62)', () => {
+  // ローカル 00:30 は、日本時間(UTC+9)では UTC の前日になる時刻。new Date(y, m, d, 0, 30) はローカルで組むので、どの環境でもローカル日付は 1/05
+  const early = new Date(2026, 0, 5, 0, 30).getTime()
+  const s = summaryStats([card('s1', { status: '完了', requestedAt: '2026-01-05', closedAt: early })], '2026-02-01')
+  assert.deepEqual(s.leadDays, [0], '同じ日に完了 = 0 日(UTC 日付だと負になって除外される)')
 })
 
 test('summaryStats: 完了が無ければ平均リードタイムは null', () => {

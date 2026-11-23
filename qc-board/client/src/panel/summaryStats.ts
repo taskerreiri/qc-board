@@ -1,4 +1,4 @@
-import { CLOSED_STATUSES, type RequestCardShape } from '@shared/shapes'
+import { CLOSED_STATUSES, todayString, type RequestCardShape } from '@shared/shapes'
 import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
 import { DAY, dueState } from './sheetColumns'
 
@@ -10,7 +10,7 @@ export interface SummaryStats {
   /** 納期まで 2 日以内の対応中のカード */
   soon: RequestCardShape[]
   urgent: RequestCardShape[]
-  /** 完了したカードの、依頼日から終わりまでの日数(依頼日が読めないものは入れない) */
+  /** 完了したカードの、依頼日から完了になった日までの日数(依頼日・完了の時刻が読めないものは入れない) */
   leadDays: number[]
   avgLead: number | null
   /** 7 つの表示ごとの件数。0 件も含め、DISPLAY_STATES の順 */
@@ -23,8 +23,9 @@ export function summaryStats(cards: RequestCardShape[], today: string): SummaryS
   const leadDays = cards
     .filter((c) => c.status === '完了')
     .map((c) => {
-      const end = c.judgedAt || new Date(c.updatedAt).toISOString().slice(0, 10)
-      return c.requestedAt ? (Date.parse(end) - Date.parse(c.requestedAt)) / DAY : NaN
+      // 終わりの日は、完了になった時刻(closedAt)のローカル日付。最後の編集(updatedAt)は完了後の直しでも進むので使わない。
+      // closedAt が 0(古い保存データなど)の完了は、いつ終わったか分からないので測らない
+      return c.requestedAt && c.closedAt > 0 ? (Date.parse(todayString(new Date(c.closedAt))) - Date.parse(c.requestedAt)) / DAY : NaN
     })
     .filter((d) => Number.isFinite(d) && d >= 0)
   return {
