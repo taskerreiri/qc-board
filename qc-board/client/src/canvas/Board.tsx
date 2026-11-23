@@ -25,6 +25,7 @@ import { LaserTrails } from './LaserOverlay'
 import { CropOverlay } from './CropOverlay'
 import { exportPng } from './exportPng'
 import { useKeyboardShortcuts } from './useKeyboardShortcuts'
+import { OFFLINE_NOTE } from '../cardView'
 import { useImageImport } from './useImageImport'
 import { usePinchZoom } from './usePinchZoom'
 import { saveTemplate } from '../api'
@@ -77,7 +78,7 @@ type Gesture =
   | { kind: 'laser' }
 
 /** Konva ステージと周辺 UI。ポインタ操作を図形の作成・選択・移動に変換する */
-function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: BoardEditor }): JSX.Element {
+function Canvas({ editor, demo, readonly: baseReadonly, onStatus, onPeers }: BoardProps & { editor: BoardEditor }): JSX.Element {
   const snap = useEditorSnapshot(editor)
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
@@ -614,7 +615,7 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
       <ZoomBar />
       {snap.status !== 'online' && (
         <div className="board-banner" data-status={snap.status}>
-          {snap.status === 'connecting' ? 'サーバーに接続中…' : 'サーバーとの接続が切れました。再接続を試みています'}
+          {snap.status === 'connecting' && snap.readonly === baseReadonly ? 'サーバーに接続中…' : OFFLINE_NOTE}
         </div>
       )}
     </div>

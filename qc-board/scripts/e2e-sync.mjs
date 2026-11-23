@@ -129,38 +129,41 @@ try {
   // 周りの環境(QC_*・PORT)に左右されない起動用の環境
   const env = { ...process.env }
   for (const k of Object.keys(env)) if (k.startsWith('QC_') || k === 'PORT') delete env[k]
-  server = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], {
-    env: {
-      ...env,
-      PORT: String(PORT),
-      QC_PUBLIC_URL: BASE,
-      QC_DATA_DIR: dataDir,
-      QC_GEMBASE_CONFIG: configPath,
-      QC_GEMBASE_INTAKE_TOKEN: INTAKE_TOKEN,
-      QC_GEMBASE_REQUEST_TOKEN: REQUEST_TOKEN,
-      QC_COGNITO_ENDPOINT: c.url,
-      QC_COGNITO_JWKS_URI: c.jwksUri,
-      QC_GEMBASE_PULL_SEC: '2',
-      QC_GEMBASE_RETRY_SEC: '2',
-      QC_BACKUP_DIR: join(root, 'backups'),
-      QC_BACKUP_INTERVAL_HOURS: '0'
-    },
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
-  const onServerOutput = (d) => {
-    serverLog += d
-    process.stdout.write(`[server] ${d}`)
+  const startServer = async () => {
+    server = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], {
+      env: {
+        ...env,
+        PORT: String(PORT),
+        QC_PUBLIC_URL: BASE,
+        QC_DATA_DIR: dataDir,
+        QC_GEMBASE_CONFIG: configPath,
+        QC_GEMBASE_INTAKE_TOKEN: INTAKE_TOKEN,
+        QC_GEMBASE_REQUEST_TOKEN: REQUEST_TOKEN,
+        QC_COGNITO_ENDPOINT: c.url,
+        QC_COGNITO_JWKS_URI: c.jwksUri,
+        QC_GEMBASE_PULL_SEC: '2',
+        QC_GEMBASE_RETRY_SEC: '2',
+        QC_BACKUP_DIR: join(root, 'backups'),
+        QC_BACKUP_INTERVAL_HOURS: '0'
+      },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    const onServerOutput = (d) => {
+      serverLog += d
+      process.stdout.write(`[server] ${d}`)
+    }
+    server.stdout.on('data', onServerOutput)
+    server.stderr.on('data', onServerOutput)
+    for (let i = 0; ; i++) {
+      if (server.exitCode !== null) throw new Error(`サーバーが先に終了した(code ${server.exitCode})`)
+      if (i > 160) throw new Error('サーバーが起動しない')
+      try {
+        if ((await fetch(`${BASE}/api/health`)).ok) break
+      } catch {}
+      await sleep(250)
+    }
   }
-  server.stdout.on('data', onServerOutput)
-  server.stderr.on('data', onServerOutput)
-  for (let i = 0; ; i++) {
-    if (server.exitCode !== null) throw new Error(`サーバーが先に終了した(code ${server.exitCode})`)
-    if (i > 160) throw new Error('サーバーが起動しない')
-    try {
-      if ((await fetch(`${BASE}/api/health`)).ok) break
-    } catch {}
-    await sleep(250)
-  }
+  await startServer()
 
   // 書込は Origin が公開 URL と同じときだけ通るので、ふつうの利用者の画面と同じ Origin を付ける
   const api = (path, { method = 'GET', cookie, body } = {}) =>
@@ -1404,6 +1407,22 @@ trailer << /Root 1 0 R >>
     const saved = walk(dataDir)
     ok(`保存したデータ(${saved.length} ファイル: ボード・履歴・版・アップロード)にトークン・パスワードが入っていない`, saved.length > 0 && saved.every((f) => secrets.every((s) => !readFileSync(f).includes(s))))
   }
+  // ---- サーバーを再起動したあと、開きっぱなしの画面はログインへ戻る(③-A58) ----------------------
+  // 最後に置く(サーバーを止めて起こし直すので、ここから先のログ・保存データの検査はしない)
+  {
+    const page = await open('admin1')
+    killServer()
+    await waitFor(() => server.exitCode !== null || server.signalCode !== null, 15000, 'サーバーが止まる')
+    const bannerText = () => page.evaluate(() => document.querySelector('.board-banner')?.textContent ?? '')
+    ok('サーバーが止まると、帯に「この間の変更は保存されません」と出る', await waitFor(async () => /保存されません/.test(await bannerText()), 20000, '帯の文'))
+    ok('切れている間は編集ツールが使えない(描画ツールを選べず、選択に戻る)', await page.evaluate(() => { const ed = window.__qcEditor; ed.setTool('draw'); return ed.getSnapshot().readonly === true && ed.getSnapshot().tool === 'select' }))
+    await startServer()
+    // セッションはメモリ上なので、起き直したサーバーは古い Cookie を知らない。再接続が捨てられ続けたら、ログイン画面へ(?next= つき)
+    await page.waitForURL(/\/\?next=/, { timeout: 30000 })
+    ok('サーバーを起こし直すと、開いたままの画面は数秒でログイン画面へ戻る(?next= つき)', /\/\?next=%2Fb%2F/.test(page.url()))
+    await page.context().close()
+  }
+
   exitCode = 0
   console.log(`[e2e] OK  ${checks.length} checks  ${process.env.SHOT_DIR ? `screenshots in ${shotDir}` : '(SHOT_DIR 未指定のため画像は終了時に消えます)'}`)
 } catch (e) {

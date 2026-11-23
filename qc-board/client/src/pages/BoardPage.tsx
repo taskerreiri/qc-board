@@ -5,7 +5,7 @@ import { WS_SESSION_ENDED } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { navigate } from '../App'
 import { fetchAdminHealth, fetchBoardConfig, listRooms, loginPath, me, type Me } from '../api'
-import { adminBannerLines, cardParamRequested, parseCardParam } from '../cardView'
+import { adminBannerLines, cardParamRequested, parseCardParam, sessionCheckDue } from '../cardView'
 import { Board, type BoardStatus } from '../canvas/Board'
 import { Sidebar } from '../panel/Sidebar'
 import { RequestSheet } from '../panel/RequestSheet'
@@ -98,14 +98,39 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
     }
   }, [user])
 
-  // ログインの期限が切れるとサーバーが接続を WS_SESSION_ENDED で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す
+  // ログインの期限が切れるとサーバーが接続を WS_SESSION_ENDED で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す。
+  // サーバーを再起動するとセッションが消え、再接続の upgrade は応答も close コードも無く捨てられる(ブラウザには 1006)。
+  // つながらないまま 4001 以外で 2 回以上閉じられたら、ログインが生きているかを読み、401 ならログイン画面へ送る(③-A58)
   useEffect(() => {
     if (!editor) return
+    let streak = 0
+    let checking = false
     const onClose = (ev: CloseEvent | null) => {
-      if (ev?.code === WS_SESSION_ENDED) navigate(loginPath())
+      if (ev?.code === WS_SESSION_ENDED) {
+        navigate(loginPath())
+        return
+      }
+      streak++
+      if (!sessionCheckDue(ev?.code, streak) || checking) return
+      checking = true
+      me()
+        .then((u) => {
+          if (!u) navigate(loginPath())
+        })
+        .catch(() => undefined) // サーバーがまだ起きていない: 次の切れでもう一度見る
+        .finally(() => {
+          checking = false
+        })
+    }
+    const onStatus = ({ status }: { status: string }) => {
+      if (status === 'connected') streak = 0
     }
     editor.provider.on('connection-close', onClose)
-    return () => editor.provider.off('connection-close', onClose)
+    editor.provider.on('status', onStatus)
+    return () => {
+      editor.provider.off('connection-close', onClose)
+      editor.provider.off('status', onStatus)
+    }
   }, [editor])
 
   useEffect(() => {

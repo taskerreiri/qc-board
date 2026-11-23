@@ -94,7 +94,7 @@ Start-ScheduledTask -TaskName QcBoard
 - 動いているか: `data/logs/board-YYYYMMDD.log` に `run start` と起動の表示(`host=`・`port=`)が出る。`http://127.0.0.1:<PORT>/api/health` が `{"ok":true,...}` を返す
 - 終了コード 2 で止まったときは、ログの 1 行目の指示に従う(`.env` に `PORT` を書く・`npm run build` を先に実行する)
 - **止めるとき**: タスクスケジューラの停止は `SIGTERM` を送らずにプロセスを終わらせることがある。保存は編集の約 1 秒後なので、止める直前の約 1 秒の編集は失われうる。先に画面での編集を止めてから、`uninstall-task.ps1` か `Stop-ScheduledTask -TaskName QcBoard` で止める
-- 再起動するとセッションは消える(メモリ上のため)。画面は自動でログインへ戻る
+- 再起動するとセッションは消える(メモリ上のため)。開きっぱなしの画面は、再接続が 2 回続けて切れた時点でログインの有無を確かめ、無ければログイン画面へ戻る(数秒)。つながらない間は編集を止め、帯に「この間の変更は保存されません」と出す
 
 ### 代案: NSSM(Windows サービス)
 

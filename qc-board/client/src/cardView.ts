@@ -5,7 +5,7 @@
 import type { RequestCardShape } from '../../shared/shapes'
 import { webHref } from '../../shared/links'
 import { ApiError } from './api'
-import { INTAKE_ACTIONS, type IntakeAction, type IntakeState } from '../../shared/vocab'
+import { INTAKE_ACTIONS, WS_SESSION_ENDED, type IntakeAction, type IntakeState } from '../../shared/vocab'
 
 // ---- 依頼フォームの提出の印 ------------------------------------------------------------
 /** 提出ごとの印。サーバーが受け付ける形(英数・_・-、8〜64 文字)。フォームを開いたときに作り、成功するまで同じ物で送る */
@@ -314,4 +314,17 @@ export function pollCardNumber<T extends { no: string }>(opts: PollOptions<T>): 
 
   schedule()
   return stop
+}
+
+// ---- 接続が切れたとき(③-A58) ------------------------------------------------------------
+/** 切れている間の帯の文。編集は止めてあり、切れている間の変更は保存されない(再読込で消える) */
+export const OFFLINE_NOTE = 'サーバーとの接続が切れました。再接続を試みています。切れている間は編集できません(この間の変更は保存されません)'
+
+/**
+ * 接続の切れが続いたとき、ログインが生きているか(/api/auth/me)を確かめに行くか。
+ * サーバーを再起動するとセッションが消え、再接続は応答も close コードも無く捨てられる(ブラウザには 1006 などで見える)ので、
+ * 4001 以外で 2 回続いて切れたら確かめる(1 回の瞬断では確かめない)。4001 は別の経路(すぐログインへ)
+ */
+export function sessionCheckDue(closeCode: number | undefined, consecutiveCloses: number): boolean {
+  return closeCode !== WS_SESSION_ENDED && consecutiveCloses >= 2
 }

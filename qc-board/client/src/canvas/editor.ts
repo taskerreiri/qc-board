@@ -29,7 +29,7 @@ import {
  * - 在席: awareness(名前・色・カーソル・選択)
  */
 
-import type { Camera, Collaborator, EditorOptions, EditorSnapshot, Point, Style, ToolId } from './types'
+import type { Camera, Collaborator, ConnectionStatus, EditorOptions, EditorSnapshot, Point, Style, ToolId } from './types'
 import { boundsOf, resolveArrow, shapeBounds, type Rect } from './geometry'
 import { deleteColPatch, deleteRowPatch, insertColPatch, insertRowPatch, setCellPatch } from './tableOps'
 import { cropPatch, uncropPatch } from './imageCrop'
@@ -67,9 +67,13 @@ export class BoardEditor {
   private viewport = { w: 1000, h: 700 }
   private cursorTimer: number | null = null
   private pendingCursor: Point | null | undefined
+  /** 一度つながったあとで切れている間 true。この間は読み取り専用にする(再読込で消える編集を描かせない: ③-A58) */
+  private lost = false
+  private readonly baseReadonly: boolean
 
   constructor(opts: EditorOptions) {
     this.userName = opts.userName
+    this.baseReadonly = opts.readonly
     this.userColor = userColor(opts.userName)
     this.shapesMap = this.doc.getMap('shapes') as Y.Map<Y.Map<unknown>>
     this.pagesMap = this.doc.getMap('pages') as Y.Map<{ name: string; order: number }>
@@ -116,17 +120,26 @@ export class BoardEditor {
     this.provider.awareness.setLocalStateField('page', DEFAULT_PAGE)
     this.provider.awareness.on('change', () => this.rebuildCollaborators())
     this.provider.on('status', ({ status }: { status: string }) => {
-      if (status === 'disconnected') this.patch({ status: 'offline' })
-      else if (status === 'connecting') this.patch({ status: 'connecting' })
-      else if (status === 'connected' && this.provider.synced) this.patch({ status: 'online' })
+      if (status === 'disconnected') this.setLink('offline')
+      else if (status === 'connecting') this.setLink('connecting')
+      else if (status === 'connected' && this.provider.synced) this.setLink('online')
     })
     this.provider.on('sync', (synced: boolean) => {
       if (synced) {
-        this.patch({ status: 'online' })
+        this.setLink('online')
         this.rebuildShapes()
         this.rebuildComments()
       }
     })
+  }
+
+  /** 接続の状態を反映する。つながったことがあり、いま切れているなら読み取り専用(戻れば元に戻る) */
+  private setLink(status: ConnectionStatus): void {
+    if (status === 'online') this.lost = false
+    else if (this.snapshot.status === 'online' || this.lost) this.lost = true
+    // 切れたら、編集中の欄・トリミング・描画ツールをやめて選択に戻す
+    const stop = this.lost ? { editingId: null, editingCell: null, cropping: null, tool: 'select' as const } : {}
+    this.patch({ status, readonly: this.baseReadonly || this.lost, ...stop })
   }
 
   destroy(): void {
