@@ -42,3 +42,10 @@ test('deploy.md(③-A72): 監視のタスクの説明に、保守のとき止め
   assert.match(s4, /Disable-ScheduledTask -TaskName QcBoardMonitor/)
   assert.match(s4, /実機での確認はまだ/)
 })
+
+test('deploy.md(③-A126): QC_ALLOW_NEW_CLIENT_KEY は 1 回限りで、印のファイル名と消し方を書く', () => {
+  const s6 = section('6. バックアップと復旧')
+  assert.match(s6, /1 回限り/)
+  assert.match(s6, /client-key\.minted-by-override/)
+  assert.match(s6, /自分で消して/)
+})

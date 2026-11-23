@@ -28,7 +28,7 @@ export class ClientKeyError extends Error {}
 const WAYS_OUT =
   '戻し方: (1) バックアップの世代にある data/client-key を戻す(世代には data/client-key が入る。data/ ごと戻すのが確実)。' +
   '(2) 世代が無い・古くて鍵が無いときの最後の手段: 先に上のカードをボードでアーカイブする(または gembase に受付ができていないことを確かめて消す)と、鍵を消して新しく作らせられる。' +
-  'それをしないで進むなら、.env に QC_ALLOW_NEW_CLIENT_KEY=1 を書いて 1 回だけ起動する(新しい鍵を作る。上のカードは同じ受付が gembase に二重にできうるので、起動後に gembase で確かめて消す)。起動したら QC_ALLOW_NEW_CLIENT_KEY を .env から外す'
+  'それをしないで進むなら、.env に QC_ALLOW_NEW_CLIENT_KEY=1 を書いて起動する(新しい鍵を作る。上のカードは同じ受付が gembase に二重にできうるので、起動後に gembase で確かめて消す)。これは 1 回限りで、使うと data/client-key.minted-by-override に日時が残り、以後は変数が残っていても使えない(もう 1 回使うには、その印のファイルを自分で消す)。起動したら QC_ALLOW_NEW_CLIENT_KEY を .env から外す'
 
 const MAX_LISTED = 20
 function describePending(pending: PendingCard[]): string {
@@ -37,6 +37,9 @@ function describePending(pending: PendingCard[]): string {
   const more = pending.length > MAX_LISTED ? ` ほか ${pending.length - MAX_LISTED} 枚` : ''
   return `gembase へまだ送れていないカード(送信待ち・更新待ち)が ${pending.length} 枚ある(部屋/カード: ${ids.join(', ')}${more})`
 }
+
+/** QC_ALLOW_NEW_CLIENT_KEY を使った印(日時)。あるあいだ、変数が .env に残っていても 2 回目は使わせない。消せるのは人だけ */
+export const MINTED_MARKER_FILE = 'client-key.minted-by-override'
 
 /** 新しい鍵を作って置く(書き切ってから置く) */
 async function mint(file: string): Promise<Buffer> {
@@ -48,7 +51,9 @@ async function mint(file: string): Promise<Buffer> {
 
 export async function loadClientKey(dataDir: string, env: Record<string, string | undefined> = process.env): Promise<Buffer> {
   const file = join(dataDir, CLIENT_KEY_FILE)
-  const allowNew = env['QC_ALLOW_NEW_CLIENT_KEY'] === '1'
+  const marker = join(dataDir, MINTED_MARKER_FILE)
+  const overrideUsed = existsSync(marker)
+  const allowNew = env['QC_ALLOW_NEW_CLIENT_KEY'] === '1' && !overrideUsed
   let broken = false
   if (existsSync(file)) {
     const key = (await readFile(file, 'utf8')).trim()
@@ -60,13 +65,22 @@ export async function loadClientKey(dataDir: string, env: Record<string, string 
   const what = broken ? 'data/client-key が 64 文字の 16 進ではありません(空・短い・編集された)' : 'data/client-key がありません'
   if (pending.length > 0 || (broken && !allowNew)) {
     if (pending.length > 0 && allowNew) {
+      // 1 回限り: 先に印を置いてから鍵を作る(途中で止まっても、印が残る側に倒す)
+      await mkdir(dirname(marker), { recursive: true })
+      await atomicWrite(marker, `${new Date().toISOString()}\n`)
       const key = await mint(file)
       console.warn(
-        `[qc-board] 警告: QC_ALLOW_NEW_CLIENT_KEY=1 により、${what}ので新しい clientKey の鍵を作りました。${describePending(pending)}。これらは同じ受付が gembase に二重にできうるので、起動後に gembase で確かめてください。QC_ALLOW_NEW_CLIENT_KEY を .env から外してください`
+        `[qc-board] 警告: QC_ALLOW_NEW_CLIENT_KEY=1 により、${what}ので新しい clientKey の鍵を作りました(1 回限り。${MINTED_MARKER_FILE} に日時を残しました)。${describePending(pending)}。これらは同じ受付が gembase に二重にできうるので、起動後に gembase で確かめてください。QC_ALLOW_NEW_CLIENT_KEY を .env から外してください。残っていても、もう使えません`
       )
       return key
     }
-    if (pending.length > 0) throw new ClientKeyError(`${what}が、${describePending(pending)}。新しい鍵を作ると同じ受付が二重にできるため、起動を止めました。${WAYS_OUT}`)
+    if (pending.length > 0) {
+      const used =
+        env['QC_ALLOW_NEW_CLIENT_KEY'] === '1' && overrideUsed
+          ? ` QC_ALLOW_NEW_CLIENT_KEY=1 は 1 回限りで、すでに使われています(${MINTED_MARKER_FILE}: ${(await readFile(marker, 'utf8').catch(() => '')).trim() || '日時不明'})。もう 1 回使うなら、そのファイルを自分で消してください。`
+          : ''
+      throw new ClientKeyError(`${what}が、${describePending(pending)}。新しい鍵を作ると同じ受付が二重にできるため、起動を止めました。${used}${WAYS_OUT}`)
+    }
     // 壊れた鍵で、送れていないカードは無い: 鍵を消せば新しく作る(「無い + 送信待ち無し」)。急ぐなら環境変数でもよい
     throw new ClientKeyError(`${what}。${describePending(pending)}ので、data/client-key を消せば新しい鍵を作ります。バックアップに正しい鍵があれば、それを戻す方がよいです(QC_ALLOW_NEW_CLIENT_KEY=1 でも 1 回だけ新しく作れます)`)
   }

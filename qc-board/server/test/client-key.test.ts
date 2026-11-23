@@ -254,3 +254,53 @@ test('バックアップの世代に data/client-key が入る(data/secret だ�
     assert.equal(existsSync(join(dest, 'secret')), false)
   })
 })
+
+// ---- ③-A126 follow-up 2: QC_ALLOW_NEW_CLIENT_KEY は 1 回限り ----
+test('client-key: QC_ALLOW_NEW_CLIENT_KEY は 1 回限り。使うと data/client-key.minted-by-override(日時)が残り、変数が .env に残っていても、次に鍵が無いときは使わず通常の文で止まる。印を消せばもう 1 回使える', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await putRoomWithCard(data, 'b_x', { gembaseId: '', syncState: '送信待ち' })
+    const m = mock.method(console, 'warn', () => undefined)
+    try {
+      const first = await loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' })
+      const marker = join(data, 'client-key.minted-by-override')
+      assert.ok(existsSync(marker), '使った印が無い')
+      assert.ok(!Number.isNaN(Date.parse(readFileSync(marker, 'utf8').trim())), '印の中身が日時でない')
+      // 復旧のあと、鍵だけが無くなった(変数は .env に残ったまま): 黙って新しい鍵を作らない
+      await rm(join(data, CLIENT_KEY_FILE))
+      await assert.rejects(loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' }), (e: unknown) => {
+        assert.ok(e instanceof ClientKeyError)
+        assert.ok(e.message.includes('minted-by-override'), e.message)
+        assert.ok(e.message.includes('1 回'), e.message)
+        assert.ok(e.message.includes('b_x/s_1'), e.message)
+        return true
+      })
+      assert.equal(existsSync(join(data, CLIENT_KEY_FILE)), false, '鍵を作ってしまった')
+      // 壊れた鍵でも同じ
+      await writeFile(join(data, CLIENT_KEY_FILE), 'abcd')
+      await assert.rejects(loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' }), ClientKeyError)
+      assert.equal(readFileSync(join(data, CLIENT_KEY_FILE), 'utf8'), 'abcd')
+      // 印を消せば、もう 1 回使える(別の鍵ができる)
+      await rm(marker)
+      await rm(join(data, CLIENT_KEY_FILE))
+      const second = await loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' })
+      assert.notDeepEqual(second, first)
+      assert.ok(existsSync(marker))
+    } finally {
+      m.mock.restore()
+    }
+  })
+})
+
+test('client-key: 通常の作成(送れていないカードが無い)では、使った印を作らない。止まる文には 1 回限りの決まりを書く', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await loadClientKey(data, {})
+    assert.equal(existsSync(join(data, 'client-key.minted-by-override')), false)
+  })
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await putRoomWithCard(data, 'b_x', { gembaseId: '', syncState: '更新待ち' })
+    await assert.rejects(loadClientKey(data, {}), (e: unknown) => e instanceof ClientKeyError && /1 回限り/.test(e.message) && e.message.includes('minted-by-override'))
+  })
+})
