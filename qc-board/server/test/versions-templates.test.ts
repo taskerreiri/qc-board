@@ -4,7 +4,7 @@
  */
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -48,18 +48,26 @@ test('版: 壊れた版の JSON が 1 つあっても一覧は返り(壊れた�
   })
 })
 
-test(`版: ${MAX_VERSIONS} 世代を超えたら、古い物から消す(復元前の自動保存も同じ枠)。新しい物は残る`, async () => {
+const tick = (): Promise<unknown> => new Promise((r) => setTimeout(r, 2)) // ts が同じミリ秒にならないよう、古い順を確かにする
+
+test(`版: ${MAX_VERSIONS} 世代を超えたら、古い「自動保存」から消す。名前を付けた版は上限では消さない。いま保存した版は残る`, async () => {
   await withRoom(async (room, dir) => {
-    const ids: string[] = []
-    for (let i = 0; i < MAX_VERSIONS + 5; i++) {
-      ids.push((await room.saveVersion(`版${i}`, 'x')).id)
-      // ts が同じミリ秒にならないよう、古い順を確かにする
-      await new Promise((r) => setTimeout(r, 2))
+    const named: string[] = []
+    for (let i = 0; i < 30; i++) {
+      named.push((await room.saveVersion(`節目${i}`, 'x')).id)
+      await tick()
+    }
+    const autos: string[] = []
+    for (let i = 0; i < 30; i++) {
+      autos.push((await room.saveVersion('復元前の自動保存', 'x', { auto: true })).id)
+      await tick()
     }
     const list = await room.listVersions()
     assert.equal(list.length, MAX_VERSIONS)
-    assert.deepEqual(new Set(list.map((v) => v.id)), new Set(ids.slice(5)))
-    for (const gone of ids.slice(0, 5)) {
+    const ids = new Set(list.map((v) => v.id))
+    for (const id of named) assert.ok(ids.has(id), '名前を付けた版が消えた')
+    assert.deepEqual(new Set(autos.filter((id) => ids.has(id))), new Set(autos.slice(10)), '古い自動保存から消える')
+    for (const gone of autos.slice(0, 10)) {
       assert.equal(existsSync(join(snapDirOf(dir, room), `${gone}.json`)), false)
       assert.equal(existsSync(join(snapDirOf(dir, room), `${gone}.yjs`)), false)
     }
@@ -67,19 +75,56 @@ test(`版: ${MAX_VERSIONS} 世代を超えたら、古い物から消す(復元�
   })
 })
 
-test('版: 上限いっぱいのときの「復元前の自動保存」は、いま復元しようとしている版を消さない(一番古い版も復元できる)', async () => {
+test('版: 名前を付けた版だけで上限を超えても消さない(自動保存が無ければ増えるだけ)。旧形式(auto の印が無く、名前が「復元前の自動保存」)も自動保存として扱う', async () => {
+  await withRoom(async (room, dir) => {
+    const named: string[] = []
+    for (let i = 0; i < MAX_VERSIONS + 3; i++) {
+      named.push((await room.saveVersion(`節目${i}`, 'x')).id)
+      await tick()
+    }
+    assert.equal((await room.listVersions()).length, MAX_VERSIONS + 3)
+    // 旧形式の自動保存(印が無い)を 1 つ置く → 次の保存で、それが先に消える
+    const legacy = await room.saveVersion('復元前の自動保存', 'x')
+    await tick()
+    await room.saveVersion('もう 1 つ', 'x')
+    const ids = new Set((await room.listVersions()).map((v) => v.id))
+    assert.equal(ids.has(legacy.id), false, '旧形式の自動保存が消えない')
+    for (const id of named) assert.ok(ids.has(id))
+    void dir
+  })
+})
+
+test('版: 上限いっぱいのときの「復元前の自動保存」は、いま復元しようとしている自動保存を消さない(一番古い版も復元できる)', async () => {
   await withRoom(async (room) => {
     const ids: string[] = []
     for (let i = 0; i < MAX_VERSIONS; i++) {
-      ids.push((await room.saveVersion(`版${i}`, 'x')).id)
+      ids.push((await room.saveVersion(`版${i}`, 'x', { auto: true })).id)
       await new Promise((r) => setTimeout(r, 2))
     }
     const oldest = ids[0]!
-    await room.saveVersion('復元前の自動保存', 'x', oldest)
+    await room.saveVersion('復元前の自動保存', 'x', { keepId: oldest, auto: true })
     assert.equal(await room.restoreVersion(oldest, 'x'), true, '復元しようとした版が消えた')
     const list = await room.listVersions()
     assert.equal(list.length, MAX_VERSIONS)
     assert.ok(list.some((v) => v.id === oldest))
     assert.equal(list.some((v) => v.id === ids[1]), false, '代わりに 2 番目に古い版が消える')
+  })
+})
+
+test('版: 30 日を過ぎた壊れた版の JSON は、次の保存で(保存データごと)消える。最近の物は残る', async () => {
+  await withRoom(async (room, dir) => {
+    const snap = snapDirOf(dir, room)
+    await room.saveVersion('良い版', 'x')
+    for (const id of ['v_old1', 'v_new1']) {
+      await writeFile(join(snap, `${id}.json`), '{ broken')
+      await writeFile(join(snap, `${id}.yjs`), 'x')
+    }
+    const old = new Date(Date.now() - 31 * 24 * 3600_000)
+    await utimes(join(snap, 'v_old1.json'), old, old)
+    await room.saveVersion('次', 'x')
+    assert.equal(existsSync(join(snap, 'v_old1.json')), false)
+    assert.equal(existsSync(join(snap, 'v_old1.yjs')), false)
+    assert.equal(existsSync(join(snap, 'v_new1.json')), true, '最近の壊れた版は残す')
+    assert.equal((await room.listVersions()).length, 2)
   })
 })

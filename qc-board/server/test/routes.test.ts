@@ -407,6 +407,29 @@ test('フォーム: 添付の画像は安全な id だけを最大 20 枚まで�
   })
 })
 
+// ---- 版の復元(③-A136 follow-up) ----
+test('版の復元: 無い版 id の復元は 404 で、復元前の自動保存も作らず、古い版も消さない(何度繰り返しても)', async () => {
+  await withFixture(async (f) => {
+    const named = await Promise.all([1, 2, 3].map((i) => f.post(roomPath(f, '/versions'), f.admin, { name: `節目${i}` })))
+    for (const r of named) assert.equal(r.status, 201, r.text)
+    const before = ((await f.get(roomPath(f, '/versions'), f.admin)).json() as Array<{ id: string }>).map((v) => v.id).sort()
+    assert.equal(before.length, 3)
+    for (let i = 0; i < 60; i++) {
+      const r = await f.post(roomPath(f, `/versions/v_nothing${i}/restore`), f.admin, {})
+      assert.equal(r.status, 404, r.text)
+    }
+    assert.equal((await f.post(roomPath(f, '/versions/not-a-version/restore'), f.admin, {})).status, 404)
+    const after = ((await f.get(roomPath(f, '/versions'), f.admin)).json() as Array<{ id: string }>).map((v) => v.id).sort()
+    assert.deepEqual(after, before)
+    // 有る版の復元は、復元前の自動保存を 1 つ足す(自動保存の印つき)
+    const ok = await f.post(roomPath(f, `/versions/${before[0]}/restore`, ), f.admin, {})
+    assert.equal(ok.status, 200, ok.text)
+    const list = (await f.get(roomPath(f, '/versions'), f.admin)).json() as Array<{ id: string; name: string; auto?: boolean }>
+    assert.equal(list.length, 4)
+    assert.equal(list.filter((v) => v.auto === true && v.name === '復元前の自動保存').length, 1)
+  })
+})
+
 // ---- 雛形(③-A136) ----
 const tpl = (name: string) => ({ name, shapes: [{ id: 'a', type: 'note' }] })
 

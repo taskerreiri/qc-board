@@ -5,7 +5,7 @@ import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { WebSocket } from 'ws'
 import { appendFile } from 'node:fs/promises'
@@ -38,6 +38,10 @@ export interface RoomMeta {
 const DEFAULT_ROOMS = ['ボード1']
 /** 1 つのボードに残す版(スナップショット。復元前の自動保存も含む)の世代数。超えたら古い物から消す */
 export const MAX_VERSIONS = 50
+/** 読めない版のファイルを、消すまで置いておく日数 */
+const BROKEN_VERSION_KEEP_MS = 30 * 24 * 3600_000
+/** 復元前の自動保存か(印が付く前の旧形式は、名前で見分ける) */
+const isAutoVersion = (v: VersionInfo): boolean => v.auto === true || v.name === '復元前の自動保存'
 /** バックアップの静止(RoomManager.quiesce)を、解き忘れてもここで解く時間(ミリ秒) */
 const MAX_QUIESCE_MS = 60_000
 const PERSIST_DELAY_MS = 1000
@@ -637,23 +641,49 @@ export class Room {
     )
     return read.filter((v): v is VersionInfo => v !== null).sort((a, b) => b.ts - a.ts)
   }
-  /** 版を保存する。keepId の版は、上限を超えたときの掃除で消さない(いま復元しようとしている版) */
-  async saveVersion(name: string, by: string, keepId?: string): Promise<VersionInfo> {
+  /** 版が在るか(id の形が正しく、保存データのファイルがある) */
+  hasVersion(id: string): boolean {
+    return /^v_[a-z0-9]+$/.test(id) && existsSync(join(this.snapDir, `${id}.yjs`))
+  }
+  /**
+   * 版を保存する。auto は復元の前の自動保存。keepId の版は上限の掃除で消さない(いま復元しようとしている版)。
+   * 上限(MAX_VERSIONS)を超えたら、古い自動保存から消す。名前を付けた版は上限では消さない(消すのは利用者の削除だけ)。いま保存した版も消さない
+   */
+  async saveVersion(name: string, by: string, opts: { keepId?: string; auto?: boolean } = {}): Promise<VersionInfo> {
     await mkdir(this.snapDir, { recursive: true })
     const id = `v_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-    const info: VersionInfo = { id, name: name || new Date().toLocaleString('ja-JP'), by, ts: Date.now(), shapes: this.shapes.size }
+    const info: VersionInfo = { id, name: name || new Date().toLocaleString('ja-JP'), by, ts: Date.now(), shapes: this.shapes.size, ...(opts.auto ? { auto: true } : {}) }
     await atomicWrite(join(this.snapDir, `${id}.yjs`), Y.encodeStateAsUpdate(this.doc))
     await atomicWrite(join(this.snapDir, `${id}.json`), JSON.stringify(info))
-    // 上限を超えた古い版は消す(保存のたびに全状態を 2 ファイル書くので、放っておくと増え続ける)
     try {
       const all = await this.listVersions()
-      const kept = all.find((v) => v.id === keepId)
-      const others = all.filter((v) => v !== kept)
-      for (const old of others.slice(MAX_VERSIONS - (kept ? 1 : 0))) await this.deleteVersion(old.id)
+      const excess = all.length - MAX_VERSIONS
+      if (excess > 0) {
+        const autos = all.filter((v) => isAutoVersion(v) && v.id !== opts.keepId && v.id !== id).reverse() // 古い順
+        for (const old of autos.slice(0, excess)) await this.deleteVersion(old.id)
+      }
+      await this.pruneBrokenVersions()
     } catch (err) {
       console.error(`[room] 古い版の削除に失敗 ${this.id}`, err)
     }
     return info
+  }
+  /** 読めない版の JSON(一覧が飛ばす物)は、30 日より古ければ、その版の保存データごと消す(最近の物は、直す余地を残して置く) */
+  private async pruneBrokenVersions(now = Date.now()): Promise<void> {
+    if (!existsSync(this.snapDir)) return
+    for (const f of (await readdir(this.snapDir)).filter((n) => n.endsWith('.json'))) {
+      const path = join(this.snapDir, f)
+      try {
+        const info = JSON.parse(await readFile(path, 'utf8')) as Partial<VersionInfo> | null
+        if (info && typeof info.id === 'string' && typeof info.ts === 'number') continue
+      } catch {
+        /* 壊れている */
+      }
+      if (now - (await stat(path)).mtimeMs <= BROKEN_VERSION_KEEP_MS) continue
+      await rm(path, { force: true })
+      await rm(path.replace(/\.json$/, '.yjs'), { force: true })
+      console.warn(`[room] 30 日を過ぎた壊れた版を消しました ${this.id} ${f}`)
+    }
   }
   /** 版の内容で図形・ページ・コメントを置き換える(全接続者に同期される) */
   async restoreVersion(id: string, by: string): Promise<boolean> {
