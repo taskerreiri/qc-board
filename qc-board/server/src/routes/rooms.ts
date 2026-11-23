@@ -37,6 +37,7 @@ export interface RoomRouteDeps {
   ownerDir?: string
 }
 
+export const MSG_ATTACHMENT_NO_OWNER = 'この添付は引き継げません。もう一度添付してください'
 export const MSG_ATTACHMENT_LOST = 'ファイルが失われました。もう一度添付してください'
 const MSG_REQUEST_QUOTA = '1 時間に出せる依頼の件数の上限を超えました。しばらくしてからやり直してください'
 
@@ -155,16 +156,22 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     const wanted: Array<{ id: string; name?: string; w?: unknown; h?: unknown }> = (Array.isArray(b.images) ? b.images : [])
       .filter((i: { id?: string }) => typeof i?.id === 'string' && SAFE_ID.test(i.id))
       .slice(0, 20)
-    // 紐付けてよいのは、依頼者は自分が上げた添付だけ(上げた人の覚えが自分の名前の物)。他人の物・上げた人の分からない物は、無視する(紐付けない。400 にもしない)。
+    // 紐付けてよいのは、依頼者は自分が上げた添付だけ(上げた人の覚えが自分の名前の物)。他人の物は無視する(紐付けない。400 にもしない)。
+    // ファイルが在るのに上げた人の覚えが無い物(昔のファイル)は、誰の物か分からないので紐付けず、下で付け直しを促す 400 にする。
     // ファイルが無い id は誰の物でもないので残し、下の失われた添付の検査で画面に返す(掃除されて上げた人の覚えも消えた自分の添付も、付け直しを促せる)。
     // 管理者は持ち主を問わない
+    const noOwner: string[] = []
     const mayAttach = canOpenRooms(req.user!)
       ? wanted
       : (
           await Promise.all(
             wanted.map(async (i) => {
               const owner = await uploadOwnerOf(ownerDir, i.id)
-              return owner === req.user!.name || (owner === null && !existsSync(join(uploadDir, i.id))) ? i : null
+              if (owner === req.user!.name) return i
+              if (owner !== null) return null
+              if (!existsSync(join(uploadDir, i.id))) return i
+              noOwner.push(i.id)
+              return null
             })
           )
         ).filter((i) => i !== null)
@@ -184,6 +191,10 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     // 受け付け済みの提出の再送(応答が切れた画面が同じ印で送り直す)は、新しく何も作らず同じカードを返す。
     // 添付の有無・枠の検査より先に見る(受け付けたあとで添付が掃除されても、再送が 400 になってカードがあるのに失敗と見えない)
     const resend = submissionId !== undefined && (await rooms.get(roomId))?.submissionCard(`${req.user!.name}:${submissionId}`) !== undefined
+    if (!resend && noOwner.length > 0) {
+      res.status(400).json({ error: MSG_ATTACHMENT_NO_OWNER, missing: noOwner })
+      return
+    }
     // 添付のファイルが失われていたら(上げてから時間が経って掃除された・消えた)、壊れた画像のカードを作らず、画面に失われた id を返す。
     // 画面は入力を残したまま、その添付だけを外して付け直しを促す
     const missing = resend ? [] : images.map((i: { src: string }) => i.src.slice('/api/uploads/'.length)).filter((id: string) => !existsSync(join(uploadDir, id)))
