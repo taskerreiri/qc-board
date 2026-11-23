@@ -18,6 +18,44 @@ export function newSubmissionId(): string {
   return `sub_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
+// ---- 提出の印を sessionStorage に覚える(③-A168) ----------------------------------------------
+// 応答が届かないまま再読み込みしても、同じ中身で送り直せば同じ印になる(サーバーが同じ依頼を返し、二重に受け付けない)。
+// 覚えるのは送ったときの印と中身の署名だけ。読み書きの失敗(プライベート窓・容量・無効)は黙って無かったことにする
+export interface SubmissionMemo {
+  id: string
+  sig: string
+}
+const SUBMISSION_ID_FORMAT = /^[A-Za-z0-9_-]{8,64}$/
+const memoKey = (roomId: string): string => `qcb.submission.${roomId}`
+
+export function loadSubmissionMemo(storage: Pick<Storage, 'getItem'> | null, roomId: string): SubmissionMemo | null {
+  try {
+    const raw = storage?.getItem(memoKey(roomId))
+    if (!raw) return null
+    const v = JSON.parse(raw) as Partial<SubmissionMemo> | null
+    if (v && typeof v.id === 'string' && SUBMISSION_ID_FORMAT.test(v.id) && typeof v.sig === 'string') return { id: v.id, sig: v.sig }
+  } catch {
+    /* 読めない・壊れた値は無かったことにする */
+  }
+  return null
+}
+
+export function saveSubmissionMemo(storage: Pick<Storage, 'setItem'> | null, roomId: string, memo: SubmissionMemo): void {
+  try {
+    storage?.setItem(memoKey(roomId), JSON.stringify(memo))
+  } catch {
+    /* 覚えられなくても送信はできる(再読み込みで印が変わるだけ) */
+  }
+}
+
+export function clearSubmissionMemo(storage: Pick<Storage, 'removeItem'> | null, roomId: string): void {
+  try {
+    storage?.removeItem(memoKey(roomId))
+  } catch {
+    /* 同上 */
+  }
+}
+
 /** 送信する中身(欄と、添付の id の並び)の印。見た目の名前・大きさは含めない */
 export function formSignature(form: object, images: ReadonlyArray<{ id: string }>): string {
   return JSON.stringify({ form, images: images.map((i) => i.id) })

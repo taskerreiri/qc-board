@@ -13,6 +13,9 @@ import {
   networkFailureNote,
   newSubmissionId,
   pickSubmissionId,
+  clearSubmissionMemo,
+  loadSubmissionMemo,
+  saveSubmissionMemo,
   isSyncStuck,
   parseCardParam,
   pollCardNumber,
@@ -453,7 +456,7 @@ test('networkFailureNote: 応答が届かなかった(fetch が投げた)とき�
 test('RequestForm: 提出の印は送信のたびに作り直さず、成功して「続けて依頼する」までは同じ物を送る', () => {
   const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/RequestForm.tsx', import.meta.url)), 'utf8')
   assert.ok(src.includes('submissionId: submission.current'), '送信の本文に提出の印を入れる')
-  assert.ok(src.includes('useRef(newSubmissionId())'), '開いたときに 1 つ作る')
+  assert.ok(src.includes('initial?.id ?? newSubmissionId()'), '開いたときに 1 つ作る(再読み込みの前の印が残っていればそれ)')
   assert.ok(src.includes('submission.current = newSubmissionId()'), '続けて依頼するときだけ作り直す')
 })
 
@@ -467,6 +470,65 @@ test('pickSubmissionId: 失敗した送信のあと、中身(欄・添付)が変
   assert.match(edited, /^[A-Za-z0-9_-]{8,64}$/)
   assert.notEqual(pickSubmissionId('sub_current_01', sig, formSignature(form, [{ id: 'u_1' }, { id: 'u_2' }])), 'sub_current_01', '添付を足したら新しい印')
   assert.notEqual(pickSubmissionId('sub_current_01', sig, formSignature(form, [])), 'sub_current_01', '添付を外したら新しい印')
+})
+
+function fakeStorage(): Storage & { data: Map<string, string> } {
+  const data = new Map<string, string>()
+  return {
+    data,
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => void data.set(k, v),
+    removeItem: (k: string) => void data.delete(k),
+    clear: () => data.clear(),
+    key: () => null,
+    length: 0
+  } as never
+}
+
+test('提出の印の覚え(③-A168): 送るときに sessionStorage へ印と中身を残し、再読み込みのあと同じ中身なら同じ印で送る。違う中身・部屋・壊れた値は使わない', () => {
+  const st = fakeStorage()
+  const sig = formSignature({ project: '試験工事' }, [])
+  assert.equal(loadSubmissionMemo(st, 'b_room1'), null)
+  saveSubmissionMemo(st, 'b_room1', { id: 'sub_first_0001', sig })
+  // 再読み込み: 覚えを読み、失敗した中身として pickSubmissionId に渡す
+  const memo = loadSubmissionMemo(st, 'b_room1')
+  assert.deepEqual(memo, { id: 'sub_first_0001', sig })
+  assert.equal(pickSubmissionId(memo!.id, memo!.sig, sig), 'sub_first_0001', '同じ中身は同じ印')
+  assert.notEqual(pickSubmissionId(memo!.id, memo!.sig, formSignature({ project: '別' }, [])), 'sub_first_0001', '違う中身は新しい印')
+  assert.equal(loadSubmissionMemo(st, 'b_other'), null, '別の部屋の印は使わない')
+  clearSubmissionMemo(st, 'b_room1')
+  assert.equal(loadSubmissionMemo(st, 'b_room1'), null, '成功したら忘れる')
+  // 壊れた値・形の違う印は無視する(サーバーが断る形を送らない)
+  st.setItem('qcb.submission.b_room1', '{oops')
+  assert.equal(loadSubmissionMemo(st, 'b_room1'), null)
+  st.setItem('qcb.submission.b_room1', JSON.stringify({ id: 'x y', sig }))
+  assert.equal(loadSubmissionMemo(st, 'b_room1'), null)
+})
+
+test('提出の印の覚え(③-A168): storage が無い・読み書きで投げても、フォームは動く(例外を出さない)', () => {
+  const boom = {
+    getItem: () => {
+      throw new Error('denied')
+    },
+    setItem: () => {
+      throw new Error('denied')
+    },
+    removeItem: () => {
+      throw new Error('denied')
+    }
+  } as unknown as Storage
+  for (const st of [null, boom]) {
+    assert.equal(loadSubmissionMemo(st, 'b_room1'), null)
+    assert.doesNotThrow(() => saveSubmissionMemo(st, 'b_room1', { id: 'sub_first_0001', sig: 's' }))
+    assert.doesNotThrow(() => clearSubmissionMemo(st, 'b_room1'))
+  }
+})
+
+test('RequestForm(③-A168): 送る前に印を sessionStorage に残し、成功と「続けて依頼」で消す。読み書きは try の中', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/RequestForm.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('saveSubmissionMemo(sessionStore(), roomId, { id: submission.current, sig })'))
+  assert.equal(src.split('clearSubmissionMemo(sessionStore(), roomId)').length - 1, 2, '成功と続けて依頼')
+  assert.match(src, /try \{\s*return window\.sessionStorage/)
 })
 
 test('formSignature: 欄と添付の id・順が同じなら同じ、違えば違う(添付の見た目の名前や大きさは含めない)', () => {
