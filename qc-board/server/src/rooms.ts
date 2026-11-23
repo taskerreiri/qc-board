@@ -789,15 +789,24 @@ export class Room {
     }, PERSIST_DELAY_MS)
   }
 
-  /** 保存は 1 つずつ(タイマーの保存と、閉じるときの保存・バックアップ前の保存が、同じファイルへ同時に rename しない) */
+  /**
+   * 保存は 1 つずつ(タイマーの保存と、閉じるときの保存・バックアップ前の保存が、同じファイルへ同時に rename しない)。
+   * 保存が走っている間に来た要求は、まだ始まっていない 1 本の待ちにまとめる。その 1 本は始まる時に最新の状態を書く
+   */
   private persistChain: Promise<void> = Promise.resolve()
+  private persistQueued: Promise<void> | null = null
 
   persist(): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
     }
-    const run = this.persistChain.then(() => this.persistNow())
+    if (this.persistQueued) return this.persistQueued
+    const run = this.persistChain.then(() => {
+      this.persistQueued = null
+      return this.persistNow()
+    })
+    this.persistQueued = run
     this.persistChain = run
     return run
   }

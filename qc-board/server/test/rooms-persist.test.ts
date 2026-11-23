@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { atomicWrite, sweepTemp, transient } from '../src/atomic-write'
 import { RoomManager, type Room } from '../src/rooms'
+import * as Y from 'yjs'
 import { defaultsFor } from '../../shared/shapes'
 
 const card = (id: string, title: string) => ({ ...(defaultsFor('request-card') as object), id, type: 'request-card', title }) as never
@@ -466,5 +467,54 @@ test('closeAll: 保存の一時の失敗が続いても、部屋の数に比例�
     }
     const took = Date.now() - t0
     assert.ok(took < 1000, `6 部屋で ${took}ms(順に保存すると 1800ms 以上)`)
+  })
+})
+
+test('persist は部屋ごとに 1 つずつ: 保存が走っている間に来た要求は 1 回にまとめ、終わった後に最新の状態を書く。古い状態が後から上書きしない(③-A165)', async () => {
+  await withDir(async (dir) => {
+    const rooms = new RoomManager(dir)
+    await rooms.init()
+    const [meta] = await rooms.list()
+    const room = (await rooms.get(meta!.id))!
+    const file = join(dir, `${meta!.id}.yjs`)
+    room.putShape(card('s_1', '1'), 'x')
+    const realRename = fsp.rename
+    let running = 0
+    let overlapped = false
+    const writes: Uint8Array[] = []
+    let release!: () => void
+    const stall = new Promise<void>((r) => (release = r))
+    let first = true
+    const undo = patchFs('rename', (async (from: string, to: string) => {
+      if (to !== file) return realRename(from, to)
+      running++
+      if (running > 1) overlapped = true
+      writes.push(new Uint8Array(await readFile(from)))
+      if (first) {
+        first = false
+        await stall // 1 本目の rename が遅れている間
+      }
+      running--
+      return realRename(from, to)
+    }) as never)
+    try {
+      const p1 = room.persist()
+      await new Promise((r) => setTimeout(r, 30)) // 1 本目が rename で止まるまで
+      room.putShape(card('s_2', '2'), 'x')
+      const p2 = room.persist()
+      room.putShape(card('s_3', '3'), 'x')
+      const p3 = room.persist()
+      await new Promise((r) => setTimeout(r, 30))
+      assert.equal(writes.length, 1, '走っている間に 2 本目が始まった')
+      release()
+      await Promise.all([p1, p2, p3])
+    } finally {
+      undo()
+    }
+    assert.equal(overlapped, false, '同じファイルへ rename が重なった')
+    assert.equal(writes.length, 2, `走っている間の 2 件の要求は 1 回の書込にまとまる: ${writes.length}`)
+    const latest = Y.encodeStateAsUpdate(room.doc)
+    assert.deepEqual(new Uint8Array(await readFile(file)), latest, '最後に残るのは最新の状態')
+    await rooms.closeAll()
   })
 })
