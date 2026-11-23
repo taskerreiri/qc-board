@@ -32,6 +32,9 @@ export const MSG_SEND_LEGACY = '古い番号のカードは gembase へ送りま
 export const MSG_SEND_ARCHIVED = 'ボードから外したカードは送れません。先にボードに戻してください'
 export const MSG_SEND_NOT_HELD = 'このカードは止めていません(送信は自動で進みます)'
 
+/** 提出ごとの印の形(英数・_・-、8〜64 文字) */
+const SUBMISSION_ID = /^[A-Za-z0-9_-]{8,64}$/
+
 /** フォームの応答が、gembase の番号を待つ長さ(ミリ秒) */
 export const NUMBER_WAIT_MS = 10_000
 const NUMBER_POLL_MS = 200
@@ -134,9 +137,15 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
         w: Number(i.w) || 400,
         h: Number(i.h) || 300
       }))
+    // 提出ごとの印(フォームを開いたとき画面が作る)。応答が切れて再送されても、カードを重ねないために使う。無ければ(古い画面)従来どおり
+    if (b.submissionId !== undefined && !(typeof b.submissionId === 'string' && SUBMISSION_ID.test(b.submissionId))) {
+      res.status(400).json({ error: 'submissionId の形が正しくありません' })
+      return
+    }
+    const submissionId = typeof b.submissionId === 'string' ? b.submissionId : undefined
     const roomId = String(req.params['id'])
     // カードを置くと、置いた人のセッションでの gembase への送信が始まる。下の kick は、その巡回に合流する(二重には送らない)
-    const card = await rooms.createRequest(roomId, req.user!, input, images)
+    const card = await rooms.createRequest(roomId, req.user!, input, images, submissionId)
     const room = card ? await rooms.get(roomId) : null
     if (!card || !room) {
       res.status(404).json({ error: 'not found' })

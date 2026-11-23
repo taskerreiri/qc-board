@@ -87,6 +87,24 @@ test('壊れた .yjs でも良い控え(.yjs.bak)があれば、控えから開�
   })
 })
 
+test('createRequest: 同じ submissionId の再送は、サーバーを再起動したあとでも同じカードを返す(③-A12)', async () => {
+  await withDir(async (dir) => {
+    const { id } = await seed(dir)
+    const who = { name: '試験者', role: 'member' as const, sid: 'sid-1' }
+    const input = { project: '試験工事', requester: '試験者' }
+    const first = new RoomManager(dir)
+    const c1 = (await first.createRequest(id, who, input, [], 'sub_restart_0123456789'))!
+    await first.closeAll()
+
+    const second = new RoomManager(dir)
+    const c2 = (await second.createRequest(id, who, input, [], 'sub_restart_0123456789'))!
+    assert.equal(c2.id, c1.id)
+    const room = (await second.get(id))!
+    assert.equal(room.listShapes().filter((s) => s.type === 'request-card').length, 4, 'seed の 3 枚 + 1 枚')
+    await second.closeAll()
+  })
+})
+
 test('health: 何も壊れていなければ ok で、失敗・復旧は空', async () => {
   await withDir(async (dir) => {
     const { id } = await seed(dir)

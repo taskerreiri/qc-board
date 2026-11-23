@@ -97,6 +97,8 @@ export interface RequestInput {
   priority: '通常' | '至急'
   note: string
   images: Array<{ id: string; name: string; w: number; h: number }>
+  /** 提出ごとの印。応答が切れて再送されても、サーバーは同じカードを返す(newSubmissionId) */
+  submissionId?: string
 }
 
 /** 依頼を出す。受付番号は gembase から付きしだいで、間に合わなければ no は空(カードの状態は fetchCardState で読む) */

@@ -6,6 +6,8 @@ import {
   cardParamRequested,
   intakeActions,
   isFatalPollError,
+  networkFailureNote,
+  newSubmissionId,
   isSyncStuck,
   parseCardParam,
   pollCardNumber,
@@ -15,6 +17,7 @@ import {
   syncNote,
   type PollClock
 } from '../../client/src/cardView'
+import { ApiError } from '../../client/src/api'
 import { deskHref, webHref } from '../../shared/links'
 import { DISPLAY_STATES, LINK_SCHEMES, WS_SESSION_ENDED, type SyncState } from '../../shared/vocab'
 
@@ -413,4 +416,26 @@ test('syncBannerText: 依頼の状態だけ読めないときは別の文。受�
   assert.ok(only.includes('依頼の状態を読めていません'))
   const both = syncBannerText({ ...healthy, pullFailing: true, requestFailing: true })!
   assert.ok(both.includes('gembase と読み戻せていません'))
+})
+
+// ---- 依頼フォームの提出の印(③-A12) --------------------------------------------------
+test('newSubmissionId: サーバーが受け付ける形(英数・_・-、8〜64 文字)で、呼ぶたびに違う', () => {
+  const ids = new Set(Array.from({ length: 50 }, () => newSubmissionId()))
+  assert.equal(ids.size, 50)
+  for (const id of ids) assert.match(id, /^[A-Za-z0-9_-]{8,64}$/)
+})
+
+test('networkFailureNote: 応答が届かなかった(fetch が投げた)ときだけ、受け付けられている可能性と再送の文を返す。サーバーの断り(ApiError)は null', () => {
+  const note = networkFailureNote(new TypeError('Failed to fetch'))
+  assert.ok(note && note.includes('受け付けられている場合があります') && note.includes('もう一度'), String(note))
+  assert.equal(networkFailureNote(new ApiError(400, '工事名を入れてください')), null)
+  assert.equal(networkFailureNote(new ApiError(401, 'x')), null)
+  assert.equal(networkFailureNote(''), null)
+})
+
+test('RequestForm: 提出の印は送信のたびに作り直さず、成功して「続けて依頼する」までは同じ物を送る', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/RequestForm.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('submissionId: submission.current'), '送信の本文に提出の印を入れる')
+  assert.ok(src.includes('useRef(newSubmissionId())'), '開いたときに 1 つ作る')
+  assert.ok(src.includes('submission.current = newSubmissionId()'), '続けて依頼するときだけ作り直す')
 })

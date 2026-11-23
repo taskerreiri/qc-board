@@ -231,6 +231,59 @@ test('フォーム: ボードが無ければ 404', async () => {
   })
 })
 
+test('フォーム: 同じ submissionId の再送(応答が途中で切れたあと)は新しいカードも gembase の受付も作らず、同じカードの状態を返す', async () => {
+  await withFixture(async (f) => {
+    const sub = 'sub_0123456789abcdef'
+    const first = await f.post(formPath(f), f.member, { ...FORM, submissionId: sub })
+    assert.equal(first.status, 201, first.text)
+    const again = await f.post(formPath(f), f.member, { ...FORM, submissionId: sub, note: '再送で本文が変わっても作り直さない' })
+    assert.equal(again.status, 201, again.text)
+    assert.deepEqual(again.json(), first.json(), '同じカードの同じ状態')
+    assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 1, 'カードは 1 枚')
+    assert.equal(f.gembase.calls.length, 1, 'gembase への作成は 1 回')
+    // 別の submissionId・submissionId なし(古い画面)は、これまでどおり別のカード
+    const other = await f.post(formPath(f), f.member, { ...FORM, submissionId: 'sub_other_0123456789' })
+    assert.notEqual((other.json() as { id: string }).id, (first.json() as { id: string }).id)
+    const none = await f.post(formPath(f), f.member, FORM)
+    assert.equal(none.status, 201)
+    assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 3)
+  })
+})
+
+test('フォーム: 最初の応答がまだ番号を待っている間に同じ submissionId が来ても、カードは 1 枚', async () => {
+  await withFixture(async (f) => {
+    const sub = 'sub_concurrent_0123456'
+    const release = f.gembase.hold('create') // 番号が付かず、最初の POST は待ち続ける
+    const p1 = f.post(formPath(f), f.member, { ...FORM, submissionId: sub })
+    await new Promise((r) => setImmediate(r))
+    const p2 = f.post(formPath(f), f.member, { ...FORM, submissionId: sub })
+    await new Promise((r) => setImmediate(r))
+    release()
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.equal(r1.status, 201, r1.text)
+    assert.equal(r2.status, 201, r2.text)
+    assert.equal((r1.json() as { id: string }).id, (r2.json() as { id: string }).id)
+    assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 1)
+    assert.equal(f.gembase.calls.length, 1)
+  })
+})
+
+test('フォーム: submissionId は別の人には効かない(同じ id でも、その人の分は別のカード)。形が不正なら 400', async () => {
+  await withFixture(async (f) => {
+    const sub = 'sub_shared_0123456789'
+    const a = await f.post(formPath(f), f.member, { ...FORM, submissionId: sub })
+    const b = await f.post(formPath(f), f.admin, { ...FORM, submissionId: sub })
+    assert.equal(a.status, 201)
+    assert.equal(b.status, 201)
+    assert.notEqual((a.json() as { id: string }).id, (b.json() as { id: string }).id)
+    for (const bad of ['short', 'has space in it 0123456', 'x'.repeat(65), 42]) {
+      const r = await f.post(formPath(f), f.member, { ...FORM, submissionId: bad })
+      assert.equal(r.status, 400, String(bad))
+    }
+    assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 2)
+  })
+})
+
 test('フォーム: gembase が速ければ 201 に番号が入る。作った人の bearer で、ボードの図面ではなく受付の欄だけを送る', async () => {
   await withFixture(async (f) => {
     const t0 = f.clock.t

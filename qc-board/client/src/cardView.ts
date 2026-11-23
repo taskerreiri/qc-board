@@ -4,7 +4,28 @@
  */
 import type { RequestCardShape } from '../../shared/shapes'
 import { webHref } from '../../shared/links'
+import { ApiError } from './api'
 import { INTAKE_ACTIONS, type IntakeAction, type IntakeState } from '../../shared/vocab'
+
+// ---- 依頼フォームの提出の印 ------------------------------------------------------------
+/** 提出ごとの印。サーバーが受け付ける形(英数・_・-、8〜64 文字)。フォームを開いたときに作り、成功するまで同じ物で送る */
+export function newSubmissionId(): string {
+  const c = globalThis.crypto
+  if (c && typeof c.randomUUID === 'function') return `sub_${c.randomUUID()}`
+  const bytes = new Uint8Array(16)
+  if (c && typeof c.getRandomValues === 'function') c.getRandomValues(bytes)
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
+  return `sub_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
+}
+
+/**
+ * 送信が「応答が届かない」で失敗したときの文(サーバーの断り = ApiError ではないとき)。受け付けられている場合があるので、
+ * 同じ印でもう一度送れば、重ねずに結果を確かめられると伝える。サーバーの断りなら null(その文をそのまま出す)
+ */
+export function networkFailureNote(e: unknown): string | null {
+  if (e === null || e === undefined || e === '' || e instanceof ApiError) return null
+  return '応答が届きませんでした。依頼は受け付けられている場合があります。もう一度「送信」を押すと、重複せずに確かめます'
+}
 
 // ---- gembase との読み戻しが止まっているときの知らせ ---------------------------------------
 /** /api/health の sync の、画面が使う部分(サーバーの SyncHealth の一部) */

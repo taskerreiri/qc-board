@@ -37,6 +37,8 @@ const DEFAULT_ROOMS = ['ボード1']
 const PERSIST_DELAY_MS = 1000
 /** 読めた .yjs の控え(.yjs.bak)を作り直す間隔。.yjs が壊れていたら、ここまでの控えから開く */
 const BACKUP_INTERVAL_MS = 5 * 60_000
+/** 依頼フォームの提出の覚え(submissionId)を残す期間 */
+const SUBMISSION_KEEP_MS = 7 * 86400_000
 
 /** 保存の読込で起きたこと(/api/health に出す)。写し = 壊れていたファイルの退避先(ファイル名だけ) */
 export interface RoomIssue {
@@ -325,6 +327,27 @@ export class Room {
       for (const [k, v] of changed) m.set(k, v)
     }, { server: true, user } satisfies ServerOrigin)
     return true
+  }
+
+  /**
+   * 依頼フォームの提出の覚え(submissionId → 作ったカードの id)。Doc の別の Map に置くので、保存され、再起動のあとでも再送を見分けられる。
+   * キーは「提出した人:submissionId」(submissionId に : は入らないので、別の人の提出と取り違えない)。カードが消えていれば無いものとして扱う
+   */
+  private get submissions(): Y.Map<{ cardId: string; at: number }> {
+    return this.doc.getMap('submissions') as Y.Map<{ cardId: string; at: number }>
+  }
+
+  submissionCard(key: string): string | undefined {
+    const cardId = this.submissions.get(key)?.cardId
+    return cardId && this.shapes.has(cardId) ? cardId : undefined
+  }
+
+  noteSubmission(key: string, cardId: string, now: number): void {
+    this.doc.transact(() => {
+      this.submissions.set(key, { cardId, at: now })
+      // 古い覚えは捨てる(再送は数分のうちに来る。1 週間で十分)
+      for (const [k, v] of [...this.submissions.entries()]) if (now - v.at > SUBMISSION_KEEP_MS) this.submissions.delete(k)
+    }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
   }
 
   /** そのカードを最後に書いたクライアントのセッション(作成の資格に使う)。分からなければ undefined */
@@ -809,10 +832,19 @@ export class RoomManager {
     id: string,
     user: SessionUser,
     input: Partial<RequestCardShape>,
-    images: Array<{ src: string; name: string; w: number; h: number }>
+    images: Array<{ src: string; name: string; w: number; h: number }>,
+    submissionId?: string
   ): Promise<RequestCardShape | null> {
     const room = await this.get(id)
     if (!room) return null
+    // 同じ提出の再送(応答が途中で切れた・待っている間にもう一度押した)は、作り直さず同じカードを返す。
+    // 調べてから覚えるまでの間に await を挟まない(同時に来た 2 本が両方作らない)
+    const submissionKey = submissionId ? `${user.name}:${submissionId}` : undefined
+    if (submissionKey) {
+      const known = room.submissionCard(submissionKey)
+      const existing = known ? room.getCard(known) : null
+      if (existing) return existing
+    }
     const cards = room.listShapes().filter((s) => s.type === 'request-card' && !(s as RequestCardShape).archived)
     const index = cards.length
     const col = index % 4
@@ -860,6 +892,7 @@ export class RoomManager {
       archived: false
     } as RequestCardShape
     room.putShape(card, user.name)
+    if (submissionKey) room.noteSubmission(submissionKey, card.id, now)
     // 作った人のセッションで gembase へ送る。番号はまだ付いていない(送信が終わると、サーバーがカードに書く)
     room.noteWriter(card.id, user.sid)
     this.onClientUpdate?.(id, [card.id], user, room)

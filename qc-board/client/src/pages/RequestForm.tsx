@@ -1,15 +1,15 @@
 import type { JSX } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
 import { fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
-import { isFatalPollError, isSyncStuck, pollCardNumber, syncBadge } from '../cardView'
+import { isFatalPollError, isSyncStuck, networkFailureNote, newSubmissionId, pollCardNumber, syncBadge } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
 import { ErrorNote } from '../ErrorNote'
 
 type Attached = { id: string; name: string; w: number; h: number; src: string }
-type FormValues = Omit<RequestInput, 'images'>
+type FormValues = Omit<RequestInput, 'images' | 'submissionId'>
 
 const EMPTY_FORM: FormValues = {
   project: '',
@@ -37,6 +37,8 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const [images, setImages] = useState<Attached[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>('')
+  // 提出の印。成功するまで(失敗しても)同じ物で送る: 応答だけ途中で切れて「もう一度」を押しても、サーバーが同じ依頼を返し、二重に受け付けない
+  const submission = useRef(newSubmissionId())
   const [done, setDone] = useState<{ id: string; no: string; syncState: string } | null>(null)
   // 完了画面: 番号がまだ付いていないときの、カードの今の状態と、読み取りの終わり方
   const [live, setLive] = useState<CardState | null>(null)
@@ -140,10 +142,10 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     setBusy(true)
     setError('')
     try {
-      const r = await submitRequest(roomId, { ...form, images: images.map(({ id, name, w, h }) => ({ id, name, w, h })) })
+      const r = await submitRequest(roomId, { ...form, images: images.map(({ id, name, w, h }) => ({ id, name, w, h })), submissionId: submission.current })
       setDone({ id: r.id, no: r.no, syncState: r.syncState })
     } catch (e) {
-      setError(e)
+      setError(networkFailureNote(e) ?? e)
     } finally {
       setBusy(false)
     }
@@ -154,6 +156,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     setForm({ ...EMPTY_FORM, project: form.project, requester: form.requester, dept: form.dept })
     setImages([])
     setDone(null)
+    submission.current = newSubmissionId()
   }
 
   if (!user) return <p className="muted center">読み込み中…</p>
