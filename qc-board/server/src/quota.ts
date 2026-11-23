@@ -7,7 +7,13 @@
 export const QUOTA_WINDOW_MS = 3600_000
 
 export type Reservation =
-  | { ok: true; /** 実際の大きさが分かったとき、確保した分との差を足す。上限を超えたら false(確保は戻さない) */ settle(actualBytes: number): boolean }
+  | {
+      ok: true
+      /** 実際の大きさが分かったとき、確保した分との差を足す。上限を超えたら false(確保は戻さない) */
+      settle(actualBytes: number): boolean
+      /** 確保を取り消す(形式で断った・空だったなど、受け入れなかった物を枠に数えない) */
+      release(): void
+    }
   | { ok: false; retryAfterSec: number }
 
 interface Entry {
@@ -52,6 +58,11 @@ export class HourlyQuota {
       settle: (actualBytes) => {
         entry.bytes = Math.max(entry.bytes, actualBytes)
         return this.live(key, this.now()).reduce((n, e) => n + e.bytes, 0) <= this.maxBytes
+      },
+      release: () => {
+        const cur = this.byKey.get(key)
+        const i = cur ? cur.indexOf(entry) : -1
+        if (cur && i >= 0) cur.splice(i, 1)
       }
     }
   }

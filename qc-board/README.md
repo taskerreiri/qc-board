@@ -131,8 +131,8 @@ npm run backup       # data/ を <QC_BACKUP_DIR か backups>/<日時>/ にコピ
 | `QC_GEMBASE_RETRY_SEC` / `QC_GEMBASE_PULL_SEC` | 30 / 60 | gembase への送り直しの間隔 / 状態を読み戻す間隔(秒) |
 | `QC_COGNITO_ENDPOINT` / `QC_COGNITO_JWKS_URI` | | **試験専用**(Cognito を作り物に差し替える)。本番の `.env` に書かない |
 | `QC_DATA_DIR` | data | ボード・画像・履歴の保存先 |
-| `QC_REQUESTER_UPLOADS_PER_HOUR` / `QC_REQUESTER_UPLOAD_MB_PER_HOUR` / `QC_REQUESTER_REQUESTS_PER_HOUR` | 60 / 100 / 30 | 依頼者(管理者でない人)1 人あたり、1 時間に上げてよい添付の回数・合計 MB と、出してよい依頼フォームの件数。超えると 429(管理者には掛けない)。回数は 1 以上の整数、MB は 0 より大きい数 |
-| `QC_UPLOAD_ORPHAN_HOURS` | 24 | どのボード・版・雛形にも結びつかない添付を消すまでの時間(1 以上)。1 時間ごとに掃除する。ボードの保存ファイルを 1 つでも読めなければ何も消さない |
+| `QC_REQUESTER_UPLOADS_PER_HOUR` / `QC_REQUESTER_UPLOAD_MB_PER_HOUR` / `QC_REQUESTER_REQUESTS_PER_HOUR` | 300 / 500 / 30 | 依頼者(管理者でない人)1 人あたり、1 時間に上げてよい添付の回数・合計 MB と、出してよい依頼フォームの件数。超えると 429(管理者には掛けない)。回数は 1 以上の整数、MB は 0 より大きい数 |
+| `QC_UPLOAD_ORPHAN_HOURS` | 168(7 日) | どのボード・版・雛形にも結びつかない添付を消すまでの時間(1 以上)。1 時間ごとに掃除する。ボードの保存ファイルを 1 つでも読めなければ何も消さない |
 | `QC_BACKUP_DIR` / `QC_BACKUP_KEEP` / `QC_BACKUP_INTERVAL_HOURS` | 無効 / 14 / 24 | 定期バックアップ。KEEP は 1 以上の整数、INTERVAL・`QC_AUTO_ARCHIVE_DAYS` は 0 以上の数(数として読めなければ起動を止める) |
 | `QC_AUTO_ARCHIVE_DAYS` | 0(無効) | 完了・取消カードの自動アーカイブまでの日数 |
 | `QC_BEHIND_HTTPS_PROXY` | | HTTPS の前段を置くときだけ `1`(Cookie に Secure、`X-Forwarded-*` を信用) |

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
 import { fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
-import { formSignature, isFatalPollError, isSyncStuck, networkFailureNote, newSubmissionId, pickSubmissionId, pollCardNumber, syncBadge } from '../cardView'
+import { formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, pollCardNumber, syncBadge } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
 import { ErrorNote } from '../ErrorNote'
@@ -151,6 +151,9 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
       setDone({ id: r.id, no: r.no, syncState: r.syncState })
     } catch (e) {
       failedSig.current = sig
+      // 添付のファイルが失われていたら(掃除された・消えた)、その添付だけを外して、入力はそのまま残す
+      const lost = missingAttachmentIds(e)
+      if (lost.length > 0) setImages((list) => list.filter((im) => !lost.includes(im.id)))
       setError(networkFailureNote(e) ?? e)
     } finally {
       setBusy(false)

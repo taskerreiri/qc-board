@@ -7,7 +7,7 @@ import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -61,6 +61,8 @@ interface Fixture {
   gembase: FakeGembase
   clock: FakeClock
   room: Room
+  /** 添付の置き場(フォームが、添付の id のファイルがあるかを見る) */
+  uploadDir: string
   /** 標準出力・標準エラーに出た物(トークンが無いことを見る) */
   logs: string[]
   admin: string
@@ -73,6 +75,8 @@ interface Fixture {
 
 async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQuota } = {}): Promise<Fixture> {
   const dir = await mkdtemp(join(tmpdir(), 'qc-routes-'))
+  const uploadDir = join(dir, 'uploads-x')
+  await mkdir(uploadDir, { recursive: true })
   const logs: string[] = []
   const restores = (['log', 'error', 'warn', 'info'] as const).map((k) => mock.method(console, k, (...args: unknown[]) => void logs.push(args.map(String).join(' '))))
   const cognito = createFakeCognito()
@@ -115,7 +119,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
     }
   }
   app.use(healthRoutes(routeAuth, { rooms, sync, version: 'test' }))
-  app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock, ...(over.requestQuota ? { requestQuota: over.requestQuota } : {}) }))
+  app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock, uploadDir, ...(over.requestQuota ? { requestQuota: over.requestQuota } : {}) }))
   app.use(intakeStateRoutes(routeAuth, rooms, { gembase, sync }))
   app.use(adminRoutes(routeAuth, rooms, async () => null))
   app.use(versionRoutes(routeAuth, rooms))
@@ -134,6 +138,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
     gembase,
     clock,
     room,
+    uploadDir,
     logs,
     admin: await cookieFor('admin1'),
     member: await cookieFor('member1'),
@@ -372,6 +377,8 @@ test('フォーム: gembase が速ければ 201 に番号が入る。作った�
 test('フォーム: 添付の画像は安全な id だけを最大 20 枚まで、横に並べて紐付ける。守る欄は入力で決められない', async () => {
   await withFixture(async (f) => {
     const images = [{ id: '../x' }, { id: 'a b' }, { id: 'ok1.png', name: '図面', w: 600, h: 300 }, ...Array.from({ length: 30 }, (_, i) => ({ id: `img${i}.png`, w: 10, h: 10 }))]
+    // 添付のファイルが無い id は断られる(③-A51 follow-up)ので、有る物として置いておく
+    for (const i of images) if (i.id !== '../x' && i.id !== 'a b') await writeFile(join(f.uploadDir, i.id), 'x')
     const r = await f.post(formPath(f), f.member, { ...FORM, images, no: 'R-9999', status: '完了', intakeState: '取消', gembaseId: '77', syncState: 'エラー' })
     assert.equal(r.status, 201, r.text)
     const card = f.room.getCard((r.json() as { id: string }).id)!
@@ -880,6 +887,26 @@ test('依頼フォーム: 依頼者は 1 時間に上限の件数まで。超え
       for (let i = 0; i < 3; i++) assert.equal((await f.post(formPath(f), f.admin, FORM)).status, 201, `admin ${i}`)
     },
     { requestQuota: new HourlyQuota(2) }
+  )
+})
+
+test('依頼フォーム: 添付のファイルが失われていたら(掃除・消えた)カードを作らず、400 と失われた id を返す。枠も使わない。有る添付なら通る(③-A51 follow-up)', async () => {
+  await withFixture(
+    async (f) => {
+      await writeFile(join(f.uploadDir, 'u_alive'), 'x')
+      const img = (id: string) => ({ id, name: 'a.png', w: 10, h: 10 })
+      const before = f.room.listShapes().length
+      const r = await f.post(formPath(f), f.member, { ...FORM, images: [img('u_alive'), img('u_gone')] })
+      assert.equal(r.status, 400)
+      const body = r.json() as { error: string; missing: string[] }
+      assert.equal(body.error, 'ファイルが失われました。もう一度添付してください')
+      assert.deepEqual(body.missing, ['u_gone'])
+      assert.equal(f.room.listShapes().length, before, 'カードも画像も作られていない')
+      // 枠(1 件)を使っていない: このあと 1 件通る
+      assert.equal((await f.post(formPath(f), f.member, { ...FORM, images: [img('u_alive')] })).status, 201)
+      assert.equal((await f.post(formPath(f), f.member, FORM)).status, 429)
+    },
+    { requestQuota: new HourlyQuota(1) }
   )
 })
 

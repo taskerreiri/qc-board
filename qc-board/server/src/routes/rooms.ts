@@ -3,7 +3,9 @@ import { canOpenRooms, type Auth } from '../auth'
 import type { BoardSync } from '../gembase/sync'
 import { validateCard } from '../gembase/mapping'
 import type { Room, RoomManager } from '../rooms'
-import { REQUESTER_REQUESTS_PER_HOUR, SAFE_ID } from '../config'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { REQUESTER_REQUESTS_PER_HOUR, SAFE_ID, UPLOAD_DIR } from '../config'
 import { HourlyQuota } from '../quota'
 import { defaultsFor, type RequestCardShape } from '../../../shared/shapes'
 import { badBody } from './body'
@@ -28,8 +30,11 @@ export interface RoomRouteDeps {
   clock?: WaitClock
   /** 依頼者(管理者でない人)ごとの、1 時間あたりの依頼フォームの件数の上限(③-A51)。無ければ環境変数の既定 */
   requestQuota?: HourlyQuota
+  /** 添付の置き場(フォームの添付のファイルが、まだあるかを見る)。無ければ既定の置き場 */
+  uploadDir?: string
 }
 
+export const MSG_ATTACHMENT_LOST = 'ファイルが失われました。もう一度添付してください'
 const MSG_REQUEST_QUOTA = '1 時間に出せる依頼の件数の上限を超えました。しばらくしてからやり直してください'
 
 export const MSG_SEND_LINKED = 'このカードは gembase に送ってあります'
@@ -63,6 +68,7 @@ async function waitForNumber(room: Room, shapeId: string, clock: WaitClock): Pro
 export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps): Router {
   const r = Router()
   const clock = deps.clock ?? realWaitClock
+  const uploadDir = deps.uploadDir ?? UPLOAD_DIR
   const requestQuota = deps.requestQuota ?? new HourlyQuota(REQUESTER_REQUESTS_PER_HOUR)
 
   // 部屋を開くものは、依頼者(requester)には断る(論点 B2。依頼者は /form/:roomId だけ)。部屋の一覧・カードの一覧・履歴・部屋の作成は管理者だけ
@@ -143,6 +149,13 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
         w: Number(i.w) || 400,
         h: Number(i.h) || 300
       }))
+    // 添付のファイルが失われていたら(上げてから時間が経って掃除された・消えた)、壊れた画像のカードを作らず、画面に失われた id を返す。
+    // 画面は入力を残したまま、その添付だけを外して付け直しを促す
+    const missing = images.map((i: { src: string }) => i.src.slice('/api/uploads/'.length)).filter((id: string) => !existsSync(join(uploadDir, id)))
+    if (missing.length > 0) {
+      res.status(400).json({ error: MSG_ATTACHMENT_LOST, missing })
+      return
+    }
     // 提出ごとの印(フォームを開いたとき画面が作る)。応答が切れて再送されても、カードを重ねないために使う。無ければ(古い画面)従来どおり
     if (b.submissionId !== undefined && !(typeof b.submissionId === 'string' && SUBMISSION_ID.test(b.submissionId))) {
       res.status(400).json({ error: 'submissionId の形が正しくありません' })

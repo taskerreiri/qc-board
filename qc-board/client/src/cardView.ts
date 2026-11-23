@@ -40,6 +40,22 @@ export function networkFailureNote(e: unknown): string | null {
   return '応答が届きませんでした。依頼は受け付けられている場合があります。もう一度「送信」を押すと、重複せずに確かめます'
 }
 
+/** 添付のアップロードが断られたときの文。429 はサーバーの文に、待てば再開できる時間(Retry-After の秒)を添える */
+export function uploadFailureMessage(status: number, retryAfter: string | null, serverError: string | null): string {
+  if (status === 429) {
+    const sec = Number(retryAfter)
+    const wait = retryAfter !== null && Number.isFinite(sec) && sec > 0 ? (sec < 60 ? `${Math.ceil(sec)} 秒` : sec < 3600 ? `${Math.ceil(sec / 60)} 分` : `${Math.ceil(sec / 3600)} 時間`) : ''
+    return `${serverError ?? 'アップロードの上限を超えました'}${wait ? `(あと約 ${wait}で再開できます)` : ''}`
+  }
+  if (status === 413) return serverError ?? '画像が大きすぎます'
+  return serverError ?? `upload failed: ${status}`
+}
+
+/** 依頼の送信が「添付のファイルが失われている」で断られたときの、失われた添付の id。それ以外は空 */
+export function missingAttachmentIds(e: unknown): string[] {
+  return e instanceof ApiError ? e.missing : []
+}
+
 // ---- gembase との読み戻しが止まっているときの知らせ ---------------------------------------
 /** /api/health の sync の、画面が使う部分(サーバーの SyncHealth の一部) */
 export interface SyncHealthView {

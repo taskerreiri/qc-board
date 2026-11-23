@@ -114,12 +114,15 @@ export function uploadRoutes(
         res.status(429).json({ error: MSG_QUOTA })
         return
       }
+      // 受け入れなかった物(空・画像でない)は枠に数えない
       if (!Buffer.isBuffer(body) || body.length === 0) {
+        if (reservation?.ok) reservation.release()
         res.status(400).json({ error: 'ファイルが空です' })
         return
       }
       const mime = detectImageMime(body)
       if (!mime) {
+        if (reservation?.ok) reservation.release()
         res.status(415).json({ error: `この形式は受け付けません(${ALLOWED_IMAGE_TYPES} のみ)` })
         return
       }

@@ -1,4 +1,4 @@
-import type { AdminHealthView } from './cardView'
+import { uploadFailureMessage, type AdminHealthView } from './cardView'
 
 export interface RoomMeta {
   id: string
@@ -38,20 +38,24 @@ export interface Me {
 export class ApiError extends Error {
   readonly status: number
   readonly errors: string[]
-  constructor(status: number, message: string, errors: string[] = []) {
+  /** 依頼フォームで、添付のファイルが失われていた物の id(400 で返る) */
+  readonly missing: string[]
+  constructor(status: number, message: string, errors: string[] = [], missing: string[] = []) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.errors = errors
+    this.missing = missing
   }
 }
 
 async function json<T>(r: Response): Promise<T> {
   const body = await r.json().catch(() => ({}))
   if (!r.ok) {
-    const b = body as { error?: unknown; errors?: unknown }
+    const b = body as { error?: unknown; errors?: unknown; missing?: unknown }
     const errors = Array.isArray(b.errors) ? b.errors.filter((e): e is string => typeof e === 'string') : []
-    throw new ApiError(r.status, typeof b.error === 'string' ? b.error : (errors[0] ?? `${r.status}`), errors)
+    const missing = Array.isArray(b.missing) ? b.missing.filter((e): e is string => typeof e === 'string') : []
+    throw new ApiError(r.status, typeof b.error === 'string' ? b.error : (errors[0] ?? `${r.status}`), errors, missing)
   }
   return body as T
 }
@@ -165,7 +169,10 @@ export async function uploadImage(file: File): Promise<{ id: string; src: string
   const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')) : ''
   const id = `u_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}${ext}`.replace(/[^A-Za-z0-9_.-]/g, '_')
   const r = await fetch(`/api/uploads/${id}`, { method: 'PUT', body: file })
-  if (!r.ok) throw new Error(`upload failed: ${r.status}`)
+  if (!r.ok) {
+    const body = (await r.json().catch(() => ({}))) as { error?: unknown }
+    throw new Error(uploadFailureMessage(r.status, r.headers.get('retry-after'), typeof body.error === 'string' ? body.error : null))
+  }
   return { id, src: `/api/uploads/${id}` }
 }
 

@@ -7,6 +7,8 @@ import {
   intakeActions,
   isFatalPollError,
   adminBannerLines,
+  missingAttachmentIds,
+  uploadFailureMessage,
   formSignature,
   networkFailureNote,
   newSubmissionId,
@@ -542,6 +544,25 @@ test('adminBannerLines: 定期バックアップが長く成功していなけ�
   const never = adminBannerLines({ ...calm, degraded: true, backup: { degraded: true, lastBackup: null, lastOkAt: null } })
   assert.ok(never[0]!.includes('まだ成功していません'), never[0])
   assert.deepEqual(adminBannerLines({ ...calm, backup: { degraded: false, lastBackup: failed, lastOkAt: okAt } }), [])
+})
+
+test('uploadFailureMessage: 429 はサーバーの文に待ち時間(Retry-After)を添える。413・その他はサーバーの文か状態(③-A51 follow-up)', () => {
+  assert.equal(uploadFailureMessage(429, '45', '上限を超えました'), '上限を超えました(あと約 45 秒で再開できます)')
+  assert.equal(uploadFailureMessage(429, '1500', '上限を超えました'), '上限を超えました(あと約 25 分で再開できます)')
+  assert.equal(uploadFailureMessage(429, '3599', '上限を超えました'), '上限を超えました(あと約 60 分で再開できます)')
+  assert.equal(uploadFailureMessage(429, '7300', '上限を超えました'), '上限を超えました(あと約 3 時間で再開できます)')
+  assert.equal(uploadFailureMessage(429, null, '上限を超えました'), '上限を超えました')
+  assert.equal(uploadFailureMessage(429, 'abc', null), 'アップロードの上限を超えました')
+  assert.equal(uploadFailureMessage(413, null, null), '画像が大きすぎます')
+  assert.equal(uploadFailureMessage(415, null, 'この形式は受け付けません'), 'この形式は受け付けません')
+  assert.equal(uploadFailureMessage(500, null, null), 'upload failed: 500')
+})
+
+test('missingAttachmentIds: 添付が失われたという断り(ApiError.missing)の id だけを返す。それ以外の失敗は空', () => {
+  assert.deepEqual(missingAttachmentIds(new ApiError(400, 'ファイルが失われました。もう一度添付してください', [], ['u_a', 'u_b'])), ['u_a', 'u_b'])
+  assert.deepEqual(missingAttachmentIds(new ApiError(400, 'x', ['不足'])), [])
+  assert.deepEqual(missingAttachmentIds(new TypeError('Failed to fetch')), [])
+  assert.deepEqual(missingAttachmentIds(undefined), [])
 })
 
 test('docs/deploy.md: 壊れたボードが再起動まで閉じたままであることと、戻し方(控え・写し・バックアップ)を書いてある', () => {

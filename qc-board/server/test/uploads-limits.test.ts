@@ -100,6 +100,24 @@ test('添付の容量: 1 時間の合計バイトが上限を超える PUT は 4
   })
 })
 
+test('添付の枠: 形式で断った物(画像でない・空)は数えない。PDF を展開した複数ページ分を続けて上げられる', async () => {
+  await withApp(new HourlyQuota(2, 1_000_000), async (f) => {
+    for (let i = 0; i < 5; i++) assert.equal((await put(f.port, f.origin, `u_t${i}`, f.alice, Buffer.from('<svg onload=alert(1)>'))).status, 415, `${i}`)
+    assert.equal((await put(f.port, f.origin, 'u_e', f.alice, Buffer.alloc(0))).status, 400)
+    assert.equal((await put(f.port, f.origin, 'u_ok1', f.alice, PNG('1'))).status, 200)
+    assert.equal((await put(f.port, f.origin, 'u_ok2', f.alice, PNG('2'))).status, 200)
+    assert.equal((await put(f.port, f.origin, 'u_ok3', f.alice, PNG('3'))).status, 429, '本物の画像 3 つ目は枠の外')
+  })
+})
+
+test('既定の枠: 依頼者は 1 時間に 300 回・500MB、掃除は 7 日(PDF の展開で何枚も上げても詰まらない)', async () => {
+  const cfg = await import('../src/config')
+  if (process.env['QC_REQUESTER_UPLOADS_PER_HOUR'] === undefined) assert.equal(cfg.REQUESTER_UPLOADS_PER_HOUR, 300)
+  if (process.env['QC_REQUESTER_UPLOAD_MB_PER_HOUR'] === undefined) assert.equal(cfg.REQUESTER_UPLOAD_MB_PER_HOUR, 500)
+  if (process.env['QC_REQUESTER_REQUESTS_PER_HOUR'] === undefined) assert.equal(cfg.REQUESTER_REQUESTS_PER_HOUR, 30)
+  if (process.env['QC_UPLOAD_ORPHAN_HOURS'] === undefined) assert.equal(cfg.UPLOAD_ORPHAN_HOURS, 168)
+})
+
 /** ヘッダと本体の頭だけを送り、本体の続きは送らない。返ってきた状態行と、返るまでの時間 */
 function headOnly(port: number, origin: string, id: string, cookie: string, declared: number): Promise<{ status: number; ms: number }> {
   return new Promise((resolve, reject) => {
