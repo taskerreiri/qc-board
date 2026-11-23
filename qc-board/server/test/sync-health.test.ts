@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { GembaseError } from '../src/gembase/client'
 import { PULL_FAIL_GRACE_MS } from '../src/gembase/sync-context'
-import { Client, linkedCard, user, withHarness, type Harness } from './sync-harness'
+import { Client, VALID, linkedCard, user, withHarness, type Harness } from './sync-harness'
 
 async function setup(h: Harness): Promise<void> {
   h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
@@ -181,5 +181,33 @@ test('依頼の状態の失敗も部屋ごと: 別の部屋の依頼が読めて
     h.gembase.queryScript = () => 'ok'
     await h.clock.advance(60_000)
     assert.equal(h.sync.health().requestFailing, false)
+  })
+})
+
+test('塊(100 件)をまたぐ部屋: 2 つ目の塊が読めないままなら、1 つ目の成功で失敗の始まりが戻らない。猶予を過ぎたら ok:false', async () => {
+  await withHarness(async (h) => {
+    h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+    const room = await h.newRoom()
+    const a = new Client(room, user('試験者A', 'sid-a'))
+    for (let i = 1; i <= 101; i++) {
+      a.addCard(`s${i}`, { ...VALID })
+      room.setServerFields(`s${i}`, { gembaseId: String(i), gembaseRevision: '1' }) // gembase に送らず、紐付いた形にする
+    }
+    // 101 件目(= 2 つ目の塊)を含む検索だけが落ちる
+    h.gembase.queryScript = (_n, call) => (call.app === 'intake' && call.query.includes('"101"') ? new GembaseError('unavailable', 503, 'HTTP_503', 'down') : 'ok')
+    await h.clock.advance(60_000)
+    const since = h.sync.health().pullFailingSince
+    assert.ok(since !== null, '失敗が出る')
+    await h.clock.advance(60_000)
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().pullFailingSince, since, '1 つ目の塊が読めても、失敗の始まりは戻らない')
+    await h.clock.advance(PULL_FAIL_GRACE_MS)
+    assert.equal(h.sync.health().ok, false)
+
+    // カードが減って塊が 1 つになれば、2 つ目の塊の失敗は残らない
+    room.shapes.delete('s101')
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().pullFailing, false)
+    assert.equal(h.sync.health().ok, true)
   })
 })

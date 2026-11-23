@@ -34,6 +34,10 @@ export function closedAtPatch(card: Pick<RequestCardShape, 'closedAt'>, status: 
 /** 1 回の検索に入れる受付の数 */
 const PULL_CHUNK = 100
 
+/** 読み戻しの失敗の印の範囲。部屋の読み戻しは塊ごと、カード 1 枚の読みは部屋ごとに 1 つ(SyncContext.settleRoom が片付ける) */
+const chunkScope = (roomId: string, i: number): string => `${roomId}#${i}`
+const cardScope = (roomId: string): string => `${roomId}#c`
+
 /** 読み戻しで読んだ 1 まとまり */
 export interface Pulled {
   intakes: Map<string, GembaseRecord>
@@ -142,21 +146,22 @@ export async function pullRoom(ctx: SyncContext, room: Room): Promise<void> {
     const card = room.getCard(id)
     if (card && card.gembaseId !== '') targets.push({ shapeId: id, gembaseId: card.gembaseId, revision: card.gembaseRevision })
   }
-  // 読むものが無い部屋は、前の失敗の印を残さない
-  if (targets.length === 0) ctx.clearReadFailures(room.id)
-  for (let i = 0; i < targets.length; i += PULL_CHUNK) {
+  const chunks = Math.ceil(targets.length / PULL_CHUNK)
+  for (let n = 0; n < chunks; n++) {
     if (!ctx.running) return
-    const part = targets.slice(i, i + PULL_CHUNK)
+    const part = targets.slice(n * PULL_CHUNK, (n + 1) * PULL_CHUNK)
     let got: Pulled
     try {
-      got = await fetchPulled(ctx, [...new Set(part.map((t) => t.gembaseId))], room.id)
+      got = await fetchPulled(ctx, [...new Set(part.map((t) => t.gembaseId))], chunkScope(room.id, n))
     } catch (e) {
-      logPullFailure(ctx, e, room.id)
+      logPullFailure(ctx, e, chunkScope(room.id, n))
       return
     }
     if (!ctx.running) return
     for (const t of part) applyPulled(ctx, room, t.shapeId, t.gembaseId, t.revision, got)
   }
+  // 全部の塊を読み終えた。読まなくなった塊・カード 1 枚の読みの古い印を片付ける(読むものが無い部屋の印もここで消える)
+  ctx.settleRoom(room.id, chunks)
 }
 
 /**
@@ -168,9 +173,9 @@ export async function pullCard(ctx: SyncContext, room: Room, shapeId: string): P
   if (!card || card.gembaseId === '') return true
   let got: Pulled
   try {
-    got = await fetchPulled(ctx, [card.gembaseId], room.id)
+    got = await fetchPulled(ctx, [card.gembaseId], cardScope(room.id))
   } catch (e) {
-    logPullFailure(ctx, e, room.id)
+    logPullFailure(ctx, e, cardScope(room.id))
     return false
   }
   if (!ctx.running) return false
@@ -185,9 +190,9 @@ export async function refreshCard(ctx: SyncContext, room: Room, shapeId: string,
   const key = ctx.keyOf(room.id, shapeId)
   let got: Pulled
   try {
-    got = await fetchPulled(ctx, [card.gembaseId], room.id)
+    got = await fetchPulled(ctx, [card.gembaseId], cardScope(room.id))
   } catch (e) {
-    logPullFailure(ctx, e, room.id)
+    logPullFailure(ctx, e, cardScope(room.id))
     return false
   }
   const current = room.getCard(shapeId)
@@ -224,9 +229,9 @@ export function seedRoom(ctx: SyncContext, room: Room): void {
 export async function ensureIntake(ctx: SyncContext, room: Room, shapeId: string, gembaseId: string): Promise<'ok' | 'retry' | 'gone'> {
   let intakes: Map<string, GembaseRecord>
   try {
-    intakes = await fetchIntakes(ctx, [gembaseId], room.id)
+    intakes = await fetchIntakes(ctx, [gembaseId], cardScope(room.id))
   } catch (e) {
-    logPullFailure(ctx, e, room.id)
+    logPullFailure(ctx, e, cardScope(room.id))
     return 'retry'
   }
   const intake = intakes.get(gembaseId)

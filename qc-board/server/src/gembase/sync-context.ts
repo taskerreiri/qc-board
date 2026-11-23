@@ -280,10 +280,21 @@ export class SyncContext {
     else this.requestFailures.set(scope, { kind: failureKind(e), since: this.requestFailures.get(scope)?.since ?? this.deps.now() })
   }
 
-  /** その範囲(部屋)の失敗の印を消す。読むものが無くなった(受付に紐付いたカードが 1 枚も無い)とき、古い失敗を残さないために使う */
-  clearReadFailures(scope: string): void {
-    this.intakeFailures.delete(scope)
-    this.requestFailures.delete(scope)
+  /**
+   * 部屋の読み戻しが、全部の塊(chunks 個)を読み終えたあとの片付け。失敗の印は塊ごと(`<部屋>#<番号>`)とカード 1 枚の読み(`<部屋>#c`)にあり、
+   * 成功した塊は自分の印だけを消す(1 つ目の塊が読めても、読めない 2 つ目の塊の「いつから」を戻さない)。
+   * ここでは、塊が減って読まなくなった番号の印と、カード 1 枚の読みの印を消す(全部の塊の受付が読めたので、受付の印は残さない。
+   * 依頼の塊の失敗が残っているときは、カード 1 枚の依頼の印も残す)。chunks が 0(読むものが無い)なら、その部屋の印は全部消える
+   */
+  settleRoom(roomId: string, chunks: number): void {
+    const stale = (key: string): boolean => {
+      if (!key.startsWith(`${roomId}#`)) return false
+      const n = Number(key.slice(roomId.length + 1))
+      return key.endsWith('#c') || (Number.isInteger(n) && n >= chunks)
+    }
+    for (const key of [...this.intakeFailures.keys()]) if (stale(key)) this.intakeFailures.delete(key)
+    const requestChunkFailing = [...this.requestFailures.keys()].some((k) => k.startsWith(`${roomId}#`) && !k.endsWith('#c') && Number(k.slice(roomId.length + 1)) < chunks)
+    for (const key of [...this.requestFailures.keys()]) if (stale(key) && !(key.endsWith('#c') && requestChunkFailing)) this.requestFailures.delete(key)
   }
 
   health(): SyncHealth {
