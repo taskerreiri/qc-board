@@ -909,7 +909,8 @@ export class RoomManager {
       .map((s) => ({ x: s.x, y: s.y, w: s.w, h: s.h }))
     let x = 0
     let y = 0
-    for (let index = 0; ; index++) {
+    // 障害物 1 つが塞ぐ升は限られるので、障害物の数 + 1 升目までに必ず空きがある。念のため上限も置く
+    for (let index = 0; index <= Math.min(obstacles.length * 4 + 8, 100_000); index++) {
       x = 40 + (index % 4) * (CARD_W + 30)
       y = 40 + Math.floor(index / 4) * (CARD_H + 30)
       const cell = { x, y, w: CARD_W, h: CARD_H }
@@ -924,7 +925,8 @@ export class RoomManager {
       const w = Math.round(img.w * k)
       const h = Math.round(img.h * k)
       // 画像は、カードの右の列から順に、先に置かれた物に重ならない位置へ(重なったら、その物の右へ送る)
-      for (let hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o)); hit; hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o))) ix = hit.x + hit.w + 20
+      // 右へしか動かないので、同じ障害物に 2 度は当たらない(障害物の数で打ち切る)
+      for (let n = 0, hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o)); hit && n <= obstacles.length; n++, hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o))) ix = hit.x + hit.w + 20
       const shape: Shape = {
         ...defaultsFor('image'),
         id: `s_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,

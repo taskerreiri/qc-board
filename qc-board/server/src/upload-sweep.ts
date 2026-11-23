@@ -51,21 +51,27 @@ export async function sweepOrphanUploads(dirs: SweepDirs, minAgeMs: number, now:
   }
   if (candidates.length === 0) return 0
 
-  // 参照の元を全部読む。1 つでも読めなければ投げる(見落として消さない)
-  const sources = [...(await filesUnder(dirs.roomsDir))]
-  const haystacks: Buffer[] = []
-  for (const f of sources) haystacks.push(await readFile(f))
-  try {
-    haystacks.push(await readFile(dirs.templatesFile))
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+  // 参照の元を 1 ファイルずつ読み、参照されていた候補を外していく(全部を一度にメモリへ載せない)。
+  // 1 つでも読めなければ投げる(見落として消さない。消すのは全部読み終えたあと)
+  const needles = new Map(candidates.map((id) => [id, Buffer.from(`/api/uploads/${id}`)]))
+  const scan = (data: Buffer): void => {
+    // 前方一致(別の id の頭)で「結びついている」と見るのは、消さない側に倒れるので許す
+    for (const [id, needle] of needles) if (data.includes(needle)) needles.delete(id)
+  }
+  for (const f of await filesUnder(dirs.roomsDir)) {
+    if (needles.size === 0) break
+    scan(await readFile(f))
+  }
+  if (needles.size > 0) {
+    try {
+      scan(await readFile(dirs.templatesFile))
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+    }
   }
 
   let removed = 0
-  for (const id of candidates) {
-    // 前方一致(別の id の頭)で「結びついている」と見るのは、消さない側に倒れるので許す
-    const needle = Buffer.from(`/api/uploads/${id}`)
-    if (haystacks.some((h) => h.includes(needle))) continue
+  for (const id of needles.keys()) {
     await rm(join(dirs.uploadDir, id), { force: true })
     await rm(join(dirs.ownerDir, id), { force: true })
     removed++

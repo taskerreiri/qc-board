@@ -8,6 +8,12 @@ import type { NextFunction, Request, Response } from 'express'
 export const MSG_BAD_REQUEST = 'リクエストの形が正しくありません'
 export const MSG_TOO_LARGE = '送られた内容が大きすぎます'
 export const MSG_SERVER_ERROR = 'サーバーでエラーが起きました'
+const MSG_BY_STATUS: Record<number, string> = {
+  401: 'ログインが必要です',
+  403: 'この操作の権限がありません',
+  404: '見つかりません',
+  413: MSG_TOO_LARGE
+}
 
 /** 例外が持つ HTTP の状態。4xx だけを信じる(それ以外は 500) */
 function statusOf(err: unknown): number {
@@ -25,5 +31,5 @@ export function errorHandler(err: unknown, req: Request, res: Response, next: Ne
     next(err)
     return
   }
-  res.status(status).json({ error: status === 413 ? MSG_TOO_LARGE : status < 500 ? MSG_BAD_REQUEST : MSG_SERVER_ERROR })
+  res.status(status).json({ error: MSG_BY_STATUS[status] ?? (status < 500 ? MSG_BAD_REQUEST : MSG_SERVER_ERROR) })
 }

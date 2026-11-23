@@ -95,6 +95,34 @@ test('バックアップ: 世代を数えるのは完成した物だけ。作り
   })
 })
 
+test('バックアップ: 同時に 2 回呼ばれても(手動と定期)、別々の世代になり、どちらも成功する', async () => {
+  await withDirs(async ({ data, bk }) => {
+    const [a, b, c] = await Promise.all([backup(data, bk, 14), backup(data, bk, 14), backup(data, bk, 14)])
+    assert.equal(new Set([a, b, c]).size, 3)
+    const names = await generations(bk)
+    assert.equal(names.length, 3, names.join(','))
+    for (const d of [a, b, c]) assert.equal(await readFile(join(d, 'rooms', 'b_x.yjs'), 'utf8'), 'room')
+  })
+})
+
+test('バックアップ: 作りかけの古さは、フォルダ自身でなく中の一番新しいファイルで見る(コピー中の大きなフォルダを消さない)', async () => {
+  await withDirs(async ({ data, bk }) => {
+    const day = new Date(Date.now() - 24 * 3600_000)
+    const live = join(bk, '2020-01-01T00-00-00.partial')
+    await mkdir(join(live, 'rooms'), { recursive: true })
+    await writeFile(join(live, 'rooms', 'now.yjs'), 'copying') // 新しいファイル
+    await utimes(live, day, day) // フォルダ自身は古い
+    const dead = join(bk, '2020-01-02T00-00-00.partial')
+    await mkdir(join(dead, 'rooms'), { recursive: true })
+    await writeFile(join(dead, 'rooms', 'old.yjs'), 'dead')
+    for (const p of [join(dead, 'rooms', 'old.yjs'), join(dead, 'rooms'), dead]) await utimes(p, day, day)
+    await backup(data, bk, 14)
+    const names = await generations(bk)
+    assert.ok(names.includes('2020-01-01T00-00-00.partial'), 'コピー中の作りかけを消した')
+    assert.ok(!names.includes('2020-01-02T00-00-00.partial'), '本当に古い作りかけが残った')
+  })
+})
+
 test('バックアップ: 世代数 keep は 1 以上の整数。0・負・数でない値は、何も作らず何も消さずに断る', async () => {
   await withDirs(async ({ data, bk }) => {
     await mkdir(join(bk, '2020-01-01T00-00-00'), { recursive: true })

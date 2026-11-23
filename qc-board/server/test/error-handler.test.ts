@@ -46,6 +46,8 @@ async function withApp(fn: (f: { port: number; origin: string; cookie: string })
   app.get('/api/boom-async', async () => {
     throw new TypeError('C:/SECRET-PATH/y.ts:2')
   })
+  app.get('/api/gone', (_req, _res, next) => next(Object.assign(new Error('ENOENT C:/SECRET-PATH/x'), { status: 404 })))
+  app.get('/api/forbidden', (_req, _res, next) => next(Object.assign(new Error('x'), { status: 403 })))
   app.get('/api/items/:id', (_req, res) => void res.json({ ok: true }))
   app.use(errorHandler)
   server.on('request', app)
@@ -67,6 +69,18 @@ test('エラー: 道の中の例外は 500 と固定の文だけ。文・パス�
       assert.deepEqual(r.json(), { error: 'サーバーでエラーが起きました' })
       assert.doesNotMatch(r.text, LEAK)
     }
+  })
+})
+
+test('エラー: 元の状態を保ち、その状態に合う文を返す(404 は見つかりません、403 は権限、413 は大きすぎる)', async () => {
+  await withApp(async (f) => {
+    const gone = await call(f.port, { path: '/api/gone' })
+    assert.equal(gone.status, 404)
+    assert.match((gone.json() as { error: string }).error, /見つかりません/)
+    assert.doesNotMatch(gone.text, LEAK)
+    const forbidden = await call(f.port, { path: '/api/forbidden' })
+    assert.equal(forbidden.status, 403)
+    assert.match((forbidden.json() as { error: string }).error, /権限/)
   })
 })
 

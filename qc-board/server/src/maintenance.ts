@@ -6,8 +6,14 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 /** 完成した世代の名前(<日時> か、同じ秒に 2 回取ったときの <日時>-<番号>)。作りかけ(.partial)は含めない */
 const GENERATION = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(-\d+)?$/
 const PARTIAL_SUFFIX = '.partial'
-/** 取り残された作りかけは、これより古い物だけ片付ける(別のプロセスが今コピーしている物を消さない) */
-const STALE_PARTIAL_MS = 3600_000
+/**
+ * 取り残された作りかけは、これより古い物だけ片付ける(別のプロセスが今コピーしている物を消さない)。
+ * 古さは、フォルダ自身ではなく中の一番新しい更新で見る(フォルダの更新時刻は、中の深い所に書いても動かない)。実際のコピーの時間より十分長く取る
+ */
+const STALE_PARTIAL_MS = 6 * 3600_000
+
+/** 同じバックアップ先への実行を 1 つずつにする(手動と定期が、同じ名前の世代を取り合わない) */
+const queues = new Map<string, Promise<unknown>>()
 
 /** child が parent と同じか、その中にあるか(文字列の前方一致ではなく、パスの関係で見る。D:/bk に D:/bk2 は含まれない) */
 function isInside(parent: string, child: string): boolean {
@@ -24,6 +30,17 @@ function isInside(parent: string, child: string): boolean {
  */
 export async function backup(dataDir: string, backupDir: string, keep: number): Promise<string> {
   if (!Number.isInteger(keep) || keep < 1) throw new Error('keep must be an integer >= 1')
+  const key = resolve(backupDir)
+  const run = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => backupOnce(dataDir, backupDir, keep))
+  queues.set(key, run)
+  try {
+    return await run
+  } finally {
+    if (queues.get(key) === run) queues.delete(key)
+  }
+}
+
+async function backupOnce(dataDir: string, backupDir: string, keep: number): Promise<string> {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   await mkdir(backupDir, { recursive: true })
   await sweepStalePartials(backupDir)
@@ -60,11 +77,21 @@ async function sweepStalePartials(backupDir: string): Promise<void> {
     if (!name.endsWith(PARTIAL_SUFFIX)) continue
     const path = join(backupDir, name)
     try {
-      if (Date.now() - (await stat(path)).mtimeMs > STALE_PARTIAL_MS) await rm(path, { recursive: true, force: true })
+      if (Date.now() - (await newestMtime(path)) > STALE_PARTIAL_MS) await rm(path, { recursive: true, force: true })
     } catch {
       /* 消せなければ残す(次の実行でまた試す) */
     }
   }
+}
+
+/** フォルダの中で一番新しい更新時刻(フォルダ自身を含む) */
+async function newestMtime(path: string): Promise<number> {
+  const st = await stat(path)
+  let newest = st.mtimeMs
+  if (st.isDirectory()) {
+    for (const name of await readdir(path)) newest = Math.max(newest, await newestMtime(join(path, name)))
+  }
+  return newest
 }
 
 /** ログが上限を超えたら .1 .2 … に繰り下げる。history() は繰り下げ後も読む */
