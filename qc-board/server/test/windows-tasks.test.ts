@@ -113,7 +113,6 @@ function readFileSyncSafe(path: string): string {
 }
 
 // ---- ③-A72: 起動の監視 ----
-const MONITOR = join(SCRIPTS, 'monitor.ps1')
 
 /** monitor.ps1 を流すための qc-board の形の一時フォルダ(.env に PORT) */
 function withMonitorDir(fn: (dir: string, data: string) => void): void {
