@@ -1129,7 +1129,8 @@ try {
     const put = lastCall((x) => x.method === 'PUT' && x.who === 'bearer:admin3')
     ok('差戻しで書いたのは状態・理由・仕分け日時だけ', put.codes.slice().sort().join() === 'intake_state,return_reason,sorted_at' && put.sentRevision !== null)
     ok('カードの札(差戻し)が板を使っている別の人(A)の画面にも出る', await waitFor(async () => (await a.locator('[data-testid="card-status"]').textContent()) === '差戻し' && (await a.locator('[data-testid="intake-badge"]').textContent()) === '差戻し'))
-    ok('差戻したあと、admin は 確定 に戻せる(差戻しの受付は 確定・取消)', (await adm.locator('[data-testid="intake-actions"] button').allTextContents()).join() === '確定,取消')
+    // 別の人(A)の画面が変わったあと、admin 自身の画面に同期が届くまでは少しかかる。待たずに読むと、まれに 差戻し前の「差戻し,取消」を読む
+    ok('差戻したあと、admin は 確定 に戻せる(差戻しの受付は 確定・取消)', await waitFor(async () => (await adm.locator('[data-testid="intake-actions"] button').allTextContents()).join() === '確定,取消', 10000, '確定,取消'))
     await adm.click('[data-testid="intake-確定"]')
     ok('確定に戻すと、カードは 受付 に戻る', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.status === '受付' && k.intakeState === '確定' }, c1), 20000, '確定に戻す') && g.valueOf(intakeOf(in1.id), 'intake_state') === '確定')
     await adm.screenshot({ path: join(shotDir, 'e2e-admin.png') })
