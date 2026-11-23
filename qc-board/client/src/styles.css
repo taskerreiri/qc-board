@@ -278,6 +278,21 @@ button { font: inherit; }
   .zoom-bar { right: 6px; bottom: 6px; }
 }
 
+/* ---- スマホ幅(≤600px): ヘッダーは折り返して全部の操作を画面の中に置き、サイドバーは盤面を覆うシートにする(③-A68) ---- */
+@media (max-width: 600px) {
+  .app, .app[data-sidebar='true'] { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .app[data-drawer='true'] { grid-template-rows: auto minmax(0, 1fr) var(--drawer-h, 200px); }
+  .app__header { flex-wrap: wrap; position: relative; min-height: 44px; padding: 4px 8px; gap: 2px 6px; }
+  .app__title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app__meta { margin-left: 0; width: 100%; flex-wrap: wrap; }
+  .app__header .peers { position: static; }
+  .app__header .peers__pop { left: 8px; right: 8px; width: auto; min-width: 0; }
+  .app__board { grid-column: 1; grid-row: 2; }
+  .app__drawer { grid-column: 1; grid-row: 3; }
+  .app__sidebar { grid-column: 1; grid-row: 2; display: none; width: min(86vw, 340px); box-sizing: border-box; z-index: 400; box-shadow: var(--shadow); }
+  .app[data-sidebar='true'] .app__sidebar { display: block; }
+}
+
 /* ---- 一覧: タブ・一括変更・強調 ---- */
 .sheet__tabs { display: flex; gap: 2px; background: var(--qc-panel-2); border-radius: 8px; padding: 2px; }
 .tab { font: inherit; font-size: 12px; padding: 3px 10px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; color: var(--qc-muted); }

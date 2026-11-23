@@ -1433,6 +1433,46 @@ trailer << /Root 1 0 R >>
     await page.context().close()
   }
 
+  // 幅 390px(スマホ): ヘッダーの操作がすべて画面の中で押せ、横にはみ出さない。サイドバーは盤面を覆うシートで、盤面の幅を食わない(③-A68)
+  {
+    const page = await open('admin1', { viewport: { width: 390, height: 844 }, hasTouch: true })
+    const inside = () => page.evaluate(() => {
+      const W = window.innerWidth
+      const H = window.innerHeight
+      const bad = []
+      for (const el of document.querySelectorAll('.app__header button, .app__header a')) {
+        const r = el.getBoundingClientRect()
+        const label = (el.textContent || el.dataset.testid || '').trim().slice(0, 12)
+        if (r.width === 0 || r.height === 0) bad.push(`${label}: 大きさが無い`)
+        else if (r.left < -0.5 || r.right > W + 0.5 || r.top < -0.5 || r.bottom > H + 0.5) bad.push(`${label}: 画面の外 (${Math.round(r.left)}..${Math.round(r.right)} / ${W})`)
+      }
+      const names = [...document.querySelectorAll('.app__header button, .app__header a')].map((e) => (e.textContent || '').trim())
+      return { bad, names, scrollW: document.documentElement.scrollWidth, W }
+    })
+    const hdr = await inside()
+    ok(`390px 幅でヘッダーの操作(${hdr.names.length} 個)がすべて画面の中にある${hdr.bad.length ? ': ' + hdr.bad.join(' / ') : ''}`, hdr.bad.length === 0 && hdr.names.some((n) => /ボード一覧/.test(n)) && hdr.names.some((n) => n === '版') && hdr.names.some((n) => /一覧を(閉じる|開く)/.test(n)) && hdr.names.some((n) => /接続中/.test(n)))
+    ok('ページが横にはみ出さない', hdr.scrollW <= hdr.W)
+    const boardBefore = await page.locator('.app__board').boundingBox()
+    await page.click('[data-testid="toggle-sidebar"]')
+    await page.waitForSelector('.app[data-sidebar="true"]')
+    const sheet = await page.locator('.app__sidebar').boundingBox()
+    const boardAfter = await page.locator('.app__board').boundingBox()
+    ok(`サイドバーは盤面を覆うシート(幅 ${Math.round(sheet?.width ?? 0)}px)で、盤面の幅は変わらない(${Math.round(boardBefore.width)} → ${Math.round(boardAfter.width)})`, !!sheet && sheet.width > 200 && sheet.x >= 0 && sheet.x + sheet.width <= 390 && Math.abs(boardAfter.width - boardBefore.width) < 1 && boardAfter.width >= 380)
+    ok('サイドバーを開いても、ヘッダーの「閉じる」が押せる', (await inside()).bad.length === 0)
+    await page.click('[data-testid="toggle-sidebar"]')
+    await page.waitForFunction(() => document.querySelector('.app[data-sidebar="false"]') !== null)
+    ok('もう一度押すとシートが閉じる', (await page.locator('.app__sidebar').isVisible()) === false)
+    // 版・接続中の人数のポップアップも、画面の幅に収まる
+    for (const [btn, pop] of [['[data-testid="versions-btn"]', '[data-testid="versions-pop"]'], ['[data-testid="peers-btn"]', '[data-testid="peers-pop"]']]) {
+      await page.click(btn)
+      const box = await (await page.waitForSelector(pop)).boundingBox()
+      ok(`ポップアップ ${pop} が 390px の画面に収まる(${Math.round(box.x)}..${Math.round(box.x + box.width)})`, box.x >= 0 && box.x + box.width <= 390)
+      await page.click(btn)
+    }
+    await page.screenshot({ path: join(shotDir, 'e2e-phone.png') })
+    await page.context().close()
+  }
+
   for (const p of [a, b]) {
     await p.evaluate(() => {
       window.__qcEditor.selectNone()
