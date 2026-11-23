@@ -1523,6 +1523,121 @@ trailer << /Root 1 0 R >>
     await page.context().close()
   }
 
+  // 読み込みの失敗を「何も無い」と読み違えない(③-A141)・入り口の失敗(③-A142)・指での操作(③-A144・A145)・入り口のスクロール(③-A146)。幅 390×844
+  {
+    const page = await open('admin1', { viewport: { width: 390, height: 844 }, hasTouch: true })
+    ok('指の操作の画面は (pointer: coarse) になる', await page.evaluate(() => window.matchMedia('(pointer: coarse)').matches))
+    // ③-A144: 押す所は 44px 以上(ボード画面で見えているボタン・リンク・チップ)
+    const smallTaps = await page.evaluate(() =>
+      [...document.querySelectorAll('.btn, .link, .chip')]
+        .filter((e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0 && getComputedStyle(e).visibility !== 'hidden')
+        .filter((e) => e.getBoundingClientRect().height < 43.5 || e.getBoundingClientRect().width < 43.5)
+        .map((e) => `${(e.textContent || e.dataset.testid || '').trim().slice(0, 10)}: ${Math.round(e.getBoundingClientRect().width)}x${Math.round(e.getBoundingClientRect().height)}`)
+    )
+    ok(`指の操作では .btn・.link・.chip が 44px 以上${smallTaps.length ? ': ' + smallTaps.join(' / ') : ''}`, smallTaps.length === 0)
+    // ③-A145: つまみは touch-action:none と広い当たり。pointercancel のあとに動かしても高さは変わらない
+    const handle = await page.evaluate(() => {
+      const h = document.querySelector('[data-testid="drawer-handle"]')
+      const r = h.getBoundingClientRect()
+      return { touchAction: getComputedStyle(h).touchAction, height: r.height }
+    })
+    ok(`ドロワーのつまみは touch-action:none で、当たりが 24px 以上(${handle.height}px)`, handle.touchAction === 'none' && handle.height >= 24)
+    const resizer = await page.evaluate(() => {
+      const h = document.querySelector('.grid__resizer')
+      if (!h) return null
+      return { touchAction: getComputedStyle(h).touchAction, width: h.getBoundingClientRect().width }
+    })
+    ok(`列幅のつまみも touch-action:none で、当たりが 24px 以上(${resizer?.width}px)`, !!resizer && resizer.touchAction === 'none' && resizer.width >= 24)
+    const drawerH = () => page.evaluate(() => Math.round(document.querySelector('.app__drawer').getBoundingClientRect().height))
+    const h0 = await drawerH()
+    await page.evaluate(() => {
+      const h = document.querySelector('[data-testid="drawer-handle"]')
+      const r = h.getBoundingClientRect()
+      const at = (y) => ({ pointerId: 7, pointerType: 'touch', clientX: r.left + 100, clientY: y, bubbles: true, isPrimary: true })
+      h.dispatchEvent(new PointerEvent('pointerdown', at(r.top + 10)))
+      window.dispatchEvent(new PointerEvent('pointermove', at(r.top - 40)))
+      window.dispatchEvent(new PointerEvent('pointercancel', at(r.top - 40)))
+    })
+    const h1 = await drawerH()
+    await page.evaluate(() => {
+      const r = document.querySelector('[data-testid="drawer-handle"]').getBoundingClientRect()
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 7, pointerType: 'touch', clientX: r.left + 100, clientY: r.top - 200, bubbles: true, isPrimary: true }))
+    })
+    const h2 = await drawerH()
+    ok(`ドロワーは縦ドラッグで高さが変わり(${h0} → ${h1})、pointercancel のあとは指が動いても変わらない(${h2})`, h1 > h0 && h2 === h1)
+
+    // ③-A141: 履歴・版・雛形の取得が 401 のとき、「まだありません」でなく理由とログインのリンクが出る
+    const lost = { status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'ログインが必要です' }) }
+    await page.route(/\/api\/rooms\/[^/]+\/history/, (r) => r.fulfill(lost))
+    await page.route(/\/api\/rooms\/[^/]+\/versions/, (r) => r.fulfill(lost))
+    await page.route(/\/api\/templates$/, (r) => r.fulfill(lost))
+    await page.evaluate((id) => window.__qcEditor.select(id), c1)
+    await page.click('[data-testid="toggle-sidebar"]') // 狭い画面ではサイドバー(編集欄・履歴)はシート
+    await page.waitForSelector('.app[data-sidebar="true"]')
+    await page.click('[data-testid="toggle-history"]')
+    await page.waitForSelector('[data-testid="history-error"]')
+    ok('変更履歴が 401 で読めないと「もう一度ログイン」が出て、「履歴はまだありません」とは言わない', (await page.locator('[data-testid="history"] [data-testid="login-again"]').count()) === 1 && !/履歴はまだありません/.test(await page.textContent('[data-testid="history"]')))
+    await page.click('[data-testid="toggle-sidebar"]') // シートを閉じてから、ヘッダーの版を開く
+    await page.waitForSelector('.app[data-sidebar="false"]')
+    await page.click('[data-testid="versions-btn"]')
+    await page.waitForSelector('[data-testid="versions-error"]')
+    ok('版の一覧が 401 で読めないと「もう一度ログイン」が出て、「保存した版はまだありません」とは言わない', (await page.locator('[data-testid="versions-pop"] [data-testid="login-again"]').count()) === 1 && !/保存した版はまだありません/.test(await page.textContent('[data-testid="versions-pop"]')))
+    await page.click('[data-testid="versions-btn"]')
+    await page.click('[data-testid="tpl-btn"]')
+    await page.waitForSelector('[data-testid="tpl-error"]')
+    ok('自作の雛形が 401 で読めないと「もう一度ログイン」が出る', (await page.locator('[data-testid="tpl-pop"] [data-testid="login-again"]').count()) === 1)
+    await page.screenshot({ path: join(shotDir, 'e2e-phone-errors.png') })
+    await page.context().close()
+  }
+  // 入り口: 状態を確かめられない・一覧が読めないときの出方、画面が低いときのスクロール(③-A142・A146)
+  {
+    const adminCk = await loginCookie('admin1')
+    const [ckName, ckValue] = [adminCk.slice(0, adminCk.indexOf('=')), adminCk.slice(adminCk.indexOf('=') + 1)]
+    const withCookie = async (viewport) => {
+      const ctx = await browser.newContext({ viewport, hasTouch: true })
+      await ctx.addCookies([{ name: ckName, value: ckValue, url: BASE }])
+      return ctx
+    }
+    // me() が 500: ログインの欄に落とさず、理由と再読み込みを出す
+    {
+      const ctx = await withCookie({ width: 390, height: 844 })
+      await ctx.route(/\/api\/auth\/me$/, (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{}' }))
+      const p = await ctx.newPage()
+      await p.goto(`${BASE}/`)
+      await p.waitForSelector('[data-testid="error-note"]')
+      ok('/api/auth/me が 500 のとき、ログインの欄に落とさず、理由と「再読み込み」を出す', (await p.locator('input[type="password"]').count()) === 0 && (await p.locator('[data-testid="reload"]').count()) === 1 && /ログインの状態を読めませんでした/.test(await p.textContent('[data-testid="error-note"]')))
+      await ctx.close()
+    }
+    // 一覧が 401: 生の英語でなく、ErrorNote とログインのリンク
+    {
+      const ctx = await withCookie({ width: 390, height: 844 })
+      await ctx.route(/\/api\/rooms$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'ログインが必要です' }) }) : r.continue()))
+      const p = await ctx.newPage()
+      await p.goto(`${BASE}/`)
+      await p.waitForSelector('[data-testid="error-note"]')
+      ok('ボード一覧が 401 のとき、ErrorNote(role=alert)に「もう一度ログイン」が付く', (await p.locator('[data-testid="error-note"][role="alert"] [data-testid="login-again"]').count()) === 1 && !/rooms: 401/.test(await p.textContent('.landing')))
+      await ctx.close()
+    }
+    // ③-A146: 低い画面(390×500)で、ボードが 40 並んでも最後まで届く。上端も切れない
+    {
+      const ctx = await withCookie({ width: 390, height: 500 })
+      const many = Array.from({ length: 40 }, (_, i) => ({ id: `b_fake${i}`, name: `並びの試験${i + 1}`, createdAt: '2026-01-01T00:00:00.000Z' }))
+      await ctx.route(/\/api\/rooms$/, (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(many) }) : r.continue()))
+      const p = await ctx.newPage()
+      await p.goto(`${BASE}/`)
+      await p.waitForFunction(() => document.querySelectorAll('.rooms li').length === 40)
+      const top = await p.evaluate(() => ({ cardTop: document.querySelector('.landing__card').getBoundingClientRect().top, scrollable: document.querySelector('.landing').scrollHeight > document.querySelector('.landing').clientHeight }))
+      ok(`低い画面でも入り口の上端が切れず(${Math.round(top.cardTop)}px)、.landing がスクロールできる`, top.cardTop >= -0.5 && top.scrollable)
+      const last = p.locator('.rooms li >> nth=39 >> button >> nth=0')
+      await last.scrollIntoViewIfNeeded()
+      const box = await last.boundingBox()
+      ok(`40 番目のボードに scrollIntoView で届き、画面の中に入る(y ${Math.round(box.y)}..${Math.round(box.y + box.height)} / 500)`, box.y >= 0 && box.y + box.height <= 500)
+      ok('ページ全体は横にも縦にもはみ出さない(中でスクロールする)', await p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth && document.documentElement.scrollHeight <= window.innerHeight))
+      await p.screenshot({ path: join(shotDir, 'e2e-landing-low.png') })
+      await ctx.close()
+    }
+  }
+
   for (const p of [a, b]) {
     await p.evaluate(() => {
       window.__qcEditor.selectNone()
