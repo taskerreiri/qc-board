@@ -9,10 +9,10 @@
  */
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import * as Y from 'yjs'
-import { readFileIfExists, retryTransient } from '../atomic-write'
+import { atomicWrite, readFileIfExists } from '../atomic-write'
 
 export const CLIENT_KEY_FILE = 'client-key'
 const KEY_FORMAT = /^[0-9a-f]{64}$/
@@ -40,14 +40,7 @@ export async function loadClientKey(dataDir: string): Promise<Buffer> {
   }
   const key = randomBytes(32).toString('hex')
   await mkdir(dirname(file), { recursive: true })
-  const tmp = `${file}.tmp-${process.pid}`
-  try {
-    await writeFile(tmp, key, { mode: 0o600 })
-    await retryTransient(() => rename(tmp, file))
-  } catch (err) {
-    await rm(tmp, { force: true }).catch(() => undefined)
-    throw err
-  }
+  await atomicWrite(file, key, { mode: 0o600 })
   return Buffer.from(key, 'utf8')
 }
 

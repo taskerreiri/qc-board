@@ -1,7 +1,9 @@
 /**
  * clientKey の鍵(data/client-key)の試験。Cookie の鍵(data/secret)とは別のファイルで、1 回だけ作って使い続け、バックアップに入る。
  */
-import { test } from 'node:test'
+import { test, mock } from 'node:test'
+import fsp from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { mkdtemp, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -147,5 +149,31 @@ test('client-key: .yjs が壊れていても控え(.yjs.bak)の送信待ちを�
     await rename(join(data, 'rooms', 'b_x.yjs'), join(data, 'rooms', 'b_x.yjs.bak'))
     await writeFile(join(data, 'rooms', 'b_x.yjs'), Buffer.from([255, 255, 255, 255]))
     await assert.rejects(loadClientKey(data), ClientKeyError)
+  })
+})
+
+test('data/secret と data/client-key の初回作成は、一時ファイルへ書いてから置く(途中で切れた鍵を正規の名前に残さない)(③-A167)', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    const written: string[] = []
+    const real = fsp.writeFile
+    const m = mock.method(fsp, 'writeFile', async (p: string, ...rest: unknown[]) => {
+      written.push(String(p))
+      return (real as (...a: unknown[]) => Promise<void>)(p, ...rest)
+    })
+    syncBuiltinESMExports()
+    try {
+      await loadOrCreateSecret(join(data, 'secret'))
+      await loadClientKey(data)
+    } finally {
+      m.mock.restore()
+      syncBuiltinESMExports()
+    }
+    for (const name of ['secret', CLIENT_KEY_FILE]) {
+      assert.ok(!written.includes(join(data, name)), `${name} へ直接書いた: ${written.join(', ')}`)
+      assert.ok(written.some((p) => p.startsWith(join(data, `${name}.tmp-`))), `${name}: ${written.join(', ')}`)
+    }
+    assert.deepEqual((await readdir(data)).sort(), [CLIENT_KEY_FILE, 'secret'].sort())
+    if (process.platform !== 'win32') for (const n of ['secret', CLIENT_KEY_FILE]) assert.equal(statSync(join(data, n)).mode & 0o777, 0o600)
   })
 })

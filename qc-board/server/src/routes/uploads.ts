@@ -2,6 +2,7 @@ import express, { Router, type NextFunction, type Request, type Response } from 
 import { existsSync } from 'node:fs'
 import { mkdir, open, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { atomicWrite } from '../atomic-write'
 import { canOpenRooms, type Auth } from '../auth'
 import { DATA_DIR, REQUESTER_UPLOADS_PER_HOUR, REQUESTER_UPLOAD_MB_PER_HOUR, SAFE_ID, UPLOAD_DIR } from '../config'
 import { ALLOWED_IMAGE_TYPES, detectImageMime } from '../filetype'
@@ -143,7 +144,7 @@ export function uploadRoutes(
           }
         }
       }
-      await writeFile(join(uploadDir, id), body)
+      await atomicWrite(join(uploadDir, id), body)
       res.json({ ok: true, type: mime })
     }
   )

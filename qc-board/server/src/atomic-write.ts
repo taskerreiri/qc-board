@@ -57,10 +57,10 @@ async function fsyncFile(file: string): Promise<void> {
  * 一時ファイルの名前は `<file>.tmp-…` で、`.meta.json`・`.json`・`.yjs` で終わらない(一覧の絞り込みに混ざらない)。
  * rename の一時の失敗(EBUSY・EPERM・EACCES)は再試行する
  */
-export async function atomicWrite(file: string, data: string | Uint8Array): Promise<void> {
+export async function atomicWrite(file: string, data: string | Uint8Array, opts: { mode?: number } = {}): Promise<void> {
   const tmp = `${file}.tmp-${process.pid}-${++seq}`
   try {
-    await writeFile(tmp, data)
+    await writeFile(tmp, data, opts.mode === undefined ? undefined : { mode: opts.mode })
     await fsyncFile(tmp)
     await retryTransient(() => rename(tmp, file))
   } catch (err) {
