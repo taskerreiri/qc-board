@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite } from '../src/atomic-write'
+import { atomicWrite, sweepTemp, transient } from '../src/atomic-write'
 import { RoomManager, type Room } from '../src/rooms'
 import { defaultsFor } from '../../shared/shapes'
 
@@ -55,7 +55,6 @@ test('壊れた(途中で切れた).yjs: 空の部屋として開かない・フ
     assert.deepEqual(await readFile(file), broken, '壊れたファイルは書き換えない')
     assert.ok((await readdir(dir)).some((f) => f.startsWith(`${id}.yjs.corrupt-`)), '壊れた物の写しが .corrupt-<時刻> で残る')
     const h = rooms.health()
-    assert.equal(h.ok, false)
     assert.equal(h.failed.length, 1)
     assert.equal(h.failed[0]!.id, id)
     assert.equal(await rooms.get(id), null, '2 回目も開かない(写しを増やさない)')
@@ -79,7 +78,6 @@ test('壊れた .yjs でも良い控え(.yjs.bak)があれば、控えから開�
     assert.equal(room.shapes.size, 3, '控えの中身で開く')
     assert.ok((await readdir(dir)).some((f) => f.startsWith(`${id}.yjs.corrupt-`)))
     const h = rooms.health()
-    assert.equal(h.ok, true)
     assert.equal(h.failed.length, 0)
     assert.equal(h.recovered.length, 1)
     assert.equal(h.recovered[0]!.id, id)
@@ -105,12 +103,12 @@ test('createRequest: 同じ submissionId の再送は、サーバーを再起動
   })
 })
 
-test('health: 何も壊れていなければ ok で、失敗・復旧は空', async () => {
+test('health: 何も壊れていなければ、失敗・復旧・保存の失敗は空', async () => {
   await withDir(async (dir) => {
     const { id } = await seed(dir)
     const rooms = new RoomManager(dir)
     assert.ok(await rooms.get(id))
-    assert.deepEqual(rooms.health(), { ok: true, failed: [], recovered: [] })
+    assert.deepEqual(rooms.health(), { failed: [], recovered: [], persistFailures: 0, persistFailing: false })
     await rooms.closeAll()
   })
 })
@@ -165,5 +163,180 @@ test('部屋の保存・メタ・版は一時ファイル経由(途中の姿が�
     assert.ok(names.length >= 4, `書込が 4 回以上: ${names.length}`)
     assert.ok(names.every((n) => /\.tmp-/.test(n)), `正規の名前へ直接書いていない: ${names.join(', ')}`)
     await rooms.closeAll()
+  })
+})
+
+// ---- 追加の守り(③-A08 follow-up) ---------------------------------------------------------
+const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code })
+
+/** fsp の関数を差し替える(builtin の名前付き import にも届くよう、差し替えのたびに syncBuiltinESMExports する) */
+function patchFs<K extends 'readFile' | 'rename'>(name: K, impl: (...a: never[]) => unknown): () => void {
+  const m = mock.method(fsp, name, impl as never)
+  syncBuiltinESMExports()
+  return () => {
+    m.mock.restore()
+    syncBuiltinESMExports()
+  }
+}
+
+test('一時の読込失敗(EBUSY): 短い待ちで再試行して開く。壊れた物の写しは作らず、health にも出ない', async () => {
+  await withDir(async (dir) => {
+    const { id, file } = await seed(dir)
+    const realRead = fsp.readFile
+    let fails = 2
+    transient.delaysMs = [1, 1, 1, 1]
+    const undo = patchFs('readFile', (async (p: unknown, ...rest: unknown[]) => {
+      if (String(p) === file && fails-- > 0) throw errno('EBUSY')
+      return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
+    }) as never)
+    const rooms = new RoomManager(dir)
+    try {
+      const room = await rooms.get(id)
+      assert.equal(room?.shapes.size, 3)
+    } finally {
+      undo()
+      transient.delaysMs = [20, 50, 100, 200, 400]
+    }
+    assert.deepEqual((await readdir(dir)).filter((f) => f.includes('.corrupt-')), [])
+    assert.deepEqual(rooms.health().failed, [])
+    await rooms.closeAll()
+  })
+})
+
+test('読み続けられない(EBUSY が続く)のは壊れではない: 開かない・写しも控えからの復旧もしない・良い .yjs は無傷。あとで読めれば開く', async () => {
+  await withDir(async (dir) => {
+    const { id, file } = await seed(dir)
+    // 控え(.bak)を古い版にしておく: 3 枚の .yjs を控えにしてから、.yjs には 4 枚目を足す
+    const m1 = new RoomManager(dir)
+    const r1 = (await m1.get(id))!
+    r1.putShape(card('s_d', '試験d'), 'x')
+    await m1.closeAll()
+    const good = await readFile(file)
+
+    const realRead = fsp.readFile
+    transient.delaysMs = [1, 1]
+    let broken = true
+    const undo = patchFs('readFile', (async (p: unknown, ...rest: unknown[]) => {
+      if (broken && String(p) === file) throw errno('EBUSY')
+      return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
+    }) as never)
+    const rooms = new RoomManager(dir)
+    rooms.retryAfterMs = 0
+    try {
+      assert.equal(await rooms.get(id), null, '開かない')
+      assert.equal(rooms.health().failed.length, 1)
+      assert.match(rooms.health().failed[0]!.reason, /EBUSY/)
+      assert.deepEqual((await readdir(dir)).filter((f) => f.includes('.corrupt-')), [], '壊れた物の写しは作らない')
+      await new Promise((r) => setTimeout(r, 1300))
+      assert.deepEqual(await (realRead as (p: string) => Promise<Buffer>)(file), good, '良い .yjs は書き換えない(古い控えで置き換えない)')
+      broken = false
+      const room = await rooms.get(id)
+      assert.equal(room?.shapes.size, 4, '読めるようになったら、控えではなく .yjs の中身(4 枚)で開く')
+      assert.deepEqual(rooms.health().failed, [])
+    } finally {
+      undo()
+      transient.delaysMs = [20, 50, 100, 200, 400]
+    }
+    await rooms.closeAll()
+  })
+})
+
+test('atomicWrite: rename の一時の失敗(EPERM)は再試行して置き換える。使い切れば失敗し、元のファイルは無傷で一時ファイルも残らない', async () => {
+  await withDir(async (dir) => {
+    const file = join(dir, 'x.yjs')
+    await writeFile(file, 'OLD')
+    const realRename = fsp.rename
+    let fails = 2
+    transient.delaysMs = [1, 1, 1]
+    let undo = patchFs('rename', (async (a: string, b: string) => {
+      if (fails-- > 0) throw errno('EPERM')
+      return realRename(a, b)
+    }) as never)
+    try {
+      await atomicWrite(file, 'NEW')
+      assert.equal(await readFile(file, 'utf8'), 'NEW')
+      undo()
+      undo = patchFs('rename', (async () => {
+        throw errno('EPERM')
+      }) as never)
+      await assert.rejects(atomicWrite(file, 'NEWER'), /EPERM/)
+    } finally {
+      undo()
+      transient.delaysMs = [20, 50, 100, 200, 400]
+    }
+    assert.equal(await readFile(file, 'utf8'), 'NEW')
+    assert.deepEqual(await readdir(dir), ['x.yjs'])
+  })
+})
+
+test('保存の失敗を数える: 失敗するたびに persistFailures が増え、次の保存が成功すると persistFailing は戻る(回数は残る)', async () => {
+  await withDir(async (dir) => {
+    const rooms = new RoomManager(dir)
+    await rooms.init()
+    const [meta] = await rooms.list()
+    const room = (await rooms.get(meta!.id))!
+    room.putShape(card('s_a', 'a'), 'x')
+    const realRename = fsp.rename
+    transient.delaysMs = [1]
+    let failing = true
+    const undo = patchFs('rename', (async (a: string, b: string) => {
+      if (failing) throw errno('EPERM')
+      return realRename(a, b)
+    }) as never)
+    try {
+      await room.persist()
+      await room.persist()
+      assert.equal(rooms.health().persistFailures, 2)
+      assert.equal(rooms.health().persistFailing, true)
+      failing = false
+      await room.persist()
+      assert.equal(rooms.health().persistFailures, 2)
+      assert.equal(rooms.health().persistFailing, false)
+    } finally {
+      undo()
+      transient.delaysMs = [20, 50, 100, 200, 400]
+    }
+    await rooms.closeAll()
+  })
+})
+
+test('sweepTemp・RoomManager.init: 取り残された .tmp-* を消す(部屋のフォルダと *.versions の直下だけ)。正規のファイルは残す', async () => {
+  await withDir(async (dir) => {
+    const { id } = await seed(dir)
+    const { mkdir } = await import('node:fs/promises')
+    const vdir = join(dir, `${id}.versions`)
+    await mkdir(vdir, { recursive: true })
+    await writeFile(join(vdir, 'v_x.json'), '{}')
+    const leftovers = [join(dir, `${id}.yjs.tmp-123-1`), join(dir, `${id}.meta.json.tmp-9-22`), join(vdir, 'v_x.yjs.tmp-5-3')]
+    for (const f of leftovers) await writeFile(f, 'half')
+    await writeFile(join(dir, 'keep.tmp-notes'), 'x') // 形が違う物は消さない
+    assert.equal(await sweepTemp(join(dir, 'nothing-here')), 0)
+    const rooms = new RoomManager(dir)
+    await rooms.init()
+    for (const f of leftovers) assert.equal(existsSync(f), false, f)
+    assert.ok(existsSync(join(dir, `${id}.yjs`)))
+    assert.ok(existsSync(join(dir, `${id}.meta.json`)))
+    assert.ok(existsSync(join(vdir, 'v_x.json')))
+    assert.ok(existsSync(join(dir, 'keep.tmp-notes')))
+    await rooms.closeAll()
+  })
+})
+
+test('同じ壊れたファイルの写しは 1 つだけ(再起動のたびに増やさない)。内容が変われば別の写し', async () => {
+  await withDir(async (dir) => {
+    const { id, file } = await seed(dir)
+    await rm(`${file}.bak`, { force: true })
+    await truncate(file, 20)
+    for (let i = 0; i < 3; i++) {
+      const rooms = new RoomManager(dir)
+      assert.equal(await rooms.get(id), null)
+      await rooms.closeAll()
+    }
+    assert.equal((await readdir(dir)).filter((f) => f.includes('.corrupt-')).length, 1)
+    await writeFile(file, new Uint8Array([9, 9, 9, 9]))
+    const rooms = new RoomManager(dir)
+    assert.equal(await rooms.get(id), null)
+    await rooms.closeAll()
+    assert.equal((await readdir(dir)).filter((f) => f.includes('.corrupt-')).length, 2)
   })
 })

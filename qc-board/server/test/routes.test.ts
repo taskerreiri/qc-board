@@ -7,13 +7,14 @@ import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Auth } from '../src/auth'
 import { GembaseError } from '../src/gembase/client'
+import { healthRoutes } from '../src/health'
 import { createBoardSync, type BoardSync } from '../src/gembase/sync'
 import { originGuard } from '../src/origin'
 import { RoomManager, type Room } from '../src/rooms'
@@ -49,6 +50,7 @@ const FORM = {
 }
 
 interface Fixture {
+  dir: string
   server: Server
   port: number
   publicUrl: string
@@ -111,6 +113,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth } = {}): Promise<Fixture
       await clock.advance(ms)
     }
   }
+  app.use(healthRoutes(routeAuth, { rooms, sync, version: 'test' }))
   app.use(roomRoutes(routeAuth, rooms, { sync, recordUrl: RECORD_URL, clock: sleepClock }))
   app.use(intakeStateRoutes(routeAuth, rooms, { gembase, sync }))
   app.use(adminRoutes(routeAuth, rooms, async () => null))
@@ -120,6 +123,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth } = {}): Promise<Fixture
 
   const cookieFor = async (name: string): Promise<string> => (await auth.login(name, PW)).cookie.split(';')[0]!
   const f: Fixture = {
+    dir,
     server,
     port,
     publicUrl,
@@ -281,6 +285,61 @@ test('フォーム: submissionId は別の人には効かない(同じ id でも
       assert.equal(r.status, 400, String(bad))
     }
     assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 2)
+  })
+})
+
+// ---- 死活監視(③-A08・A10 follow-up) ----------------------------------------------------
+test('/api/health: 認証なしで返すのは ok・version・degraded・件数だけ。ok は「生きている」で、壊れた部屋・gembase の不調では落とさない', async () => {
+  await withFixture(async (f) => {
+    const r = await f.get('/api/health')
+    assert.equal(r.status, 200)
+    assert.deepEqual(Object.keys(r.json() as object).sort(), ['degraded', 'ok', 'persistFailures', 'roomFailures', 'roomRecovered', 'rooms', 'version'])
+    assert.deepEqual(r.json(), { ok: true, version: 'test', degraded: false, rooms: 1, roomFailures: 0, roomRecovered: 0, persistFailures: 0 })
+
+    // 壊れた部屋: degraded と件数には出るが、ok は true のまま。部屋の id・写しの名前・理由は認証なしの応答に入らない
+    const meta = await f.rm.create('壊れる部屋')
+    await writeFile(join(f.dir, `${meta.id}.yjs`), new Uint8Array([1, 2, 3, 4, 5]))
+    assert.equal(await f.rm.get(meta.id), null)
+    const broken = await f.get('/api/health')
+    assert.deepEqual(broken.json(), { ok: true, version: 'test', degraded: true, rooms: 1, roomFailures: 1, roomRecovered: 0, persistFailures: 0 })
+    assert.ok(!broken.text.includes(meta.id) && !broken.text.includes('corrupt'), broken.text)
+  })
+})
+
+test('/api/health/detail: 管理者だけ(未ログイン 401・依頼者 403)。部屋の id・写しの名前・理由・読み戻しの状態を返す', async () => {
+  await withFixture(async (f) => {
+    assert.equal((await f.get('/api/health/detail')).status, 401)
+    assert.equal((await f.get('/api/health/detail', f.member)).status, 403)
+    const meta = await f.rm.create('壊れる部屋')
+    await writeFile(join(f.dir, `${meta.id}.yjs`), new Uint8Array([1, 2, 3, 4, 5]))
+    assert.equal(await f.rm.get(meta.id), null)
+    const d = await f.get('/api/health/detail', f.admin)
+    assert.equal(d.status, 200)
+    const body = d.json() as { ok: boolean; degraded: boolean; roomStore: { failed: Array<{ id: string; reason: string; quarantine: string }> }; sync: { pullFailing: boolean } }
+    assert.equal(body.ok, true)
+    assert.equal(body.degraded, true)
+    assert.equal(body.roomStore.failed[0]!.id, meta.id)
+    assert.ok(body.roomStore.failed[0]!.quarantine.startsWith(`${meta.id}.yjs.corrupt-`))
+    assert.equal(body.sync.pullFailing, false)
+  })
+})
+
+test('/api/health: gembase の読み戻しが 5 分以上失敗し続けると degraded(ok は true のまま)。読めれば戻る', async () => {
+  await withFixture(async (f) => {
+    await createLinked(f)
+    f.gembase.queryScript = () => new GembaseError('rejected', 401, 'UNAUTHORIZED', 'token expired')
+    await f.clock.advance(2 * 60_000)
+    assert.equal(((await f.get('/api/health')).json() as { degraded: boolean }).degraded, false, '猶予の間は degraded にしない')
+    await f.clock.advance(5 * 60_000)
+    const r = (await f.get('/api/health')).json() as { ok: boolean; degraded: boolean }
+    assert.equal(r.ok, true)
+    assert.equal(r.degraded, true)
+    const d = (await f.get('/api/health/detail', f.admin)).json() as { sync: { pullFailing: boolean; pullFailKind: string } }
+    assert.equal(d.sync.pullFailing, true)
+    assert.equal(d.sync.pullFailKind, 'token')
+    f.gembase.queryScript = () => 'ok'
+    await f.clock.advance(60_000)
+    assert.equal(((await f.get('/api/health')).json() as { degraded: boolean }).degraded, false)
   })
 })
 

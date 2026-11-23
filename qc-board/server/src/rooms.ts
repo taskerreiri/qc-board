@@ -3,12 +3,13 @@ import * as syncProtocol from 'y-protocols/sync'
 import * as awarenessProtocol from 'y-protocols/awareness'
 import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { WebSocket } from 'ws'
 import { appendFile } from 'node:fs/promises'
-import { atomicCopy, atomicWrite } from './atomic-write'
+import { atomicCopy, atomicWrite, retryTransient, sweepTemp } from './atomic-write'
 import type { SessionUser } from './auth'
 import { rotateLog, rotatedName } from './maintenance'
 import {
@@ -48,11 +49,12 @@ export interface RoomIssue {
   quarantine: string
 }
 
-/** 読込に失敗し、控えからも戻せなかった(部屋を開いてはいけない) */
+/** 読込に失敗し、控えからも戻せなかった(部屋を開いてはいけない)。unreadable = ファイルを読めなかっただけ(壊れとは言えない。あとでやり直す) */
 export class RoomLoadError extends Error {
   constructor(
     message: string,
-    readonly quarantine: string
+    readonly quarantine: string,
+    readonly unreadable = false
   ) {
     super(message)
   }
@@ -237,9 +239,17 @@ export class Room {
    */
   async load(): Promise<{ reason: string; quarantine: string } | null> {
     if (!existsSync(this.file)) return null
+    // 読めない(使用中・権限)ことと、読めたが壊れていることを分ける。読めないだけなら、壊れた扱い(写し・控えからの復旧)にはしない:
+    // 一時の失敗で、良い .yjs を古い控えで置き換えてしまわないため。使用中の一時の失敗は短く待って再試行する
+    let bytes: Uint8Array
+    try {
+      bytes = new Uint8Array(await retryTransient(() => readFile(this.file)))
+    } catch (err) {
+      console.error(`[room] unreadable ${this.id}`, err)
+      throw new RoomLoadError(errKind(err), '', true)
+    }
     let reason: string
     try {
-      const bytes = new Uint8Array(await readFile(this.file))
       checkUpdate(bytes)
       Y.applyUpdate(this.doc, bytes, 'load')
       await this.refreshBackup()
@@ -250,8 +260,10 @@ export class Room {
     }
     let quarantine = ''
     try {
-      quarantine = `${this.id}.yjs.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
-      await copyFile(this.file, join(dirname(this.file), quarantine))
+      // 写しの名前は中身の印(同じ壊れたファイルなら再起動しても同じ名前 = 増やさない)
+      quarantine = `${this.id}.yjs.corrupt-${createHash('sha1').update(bytes).digest('hex').slice(0, 12)}`
+      const copy = join(dirname(this.file), quarantine)
+      if (!existsSync(copy)) await copyFile(this.file, copy)
     } catch (err) {
       quarantine = ''
       console.error(`[room] quarantine failed ${this.id}`, err)
@@ -273,6 +285,9 @@ export class Room {
   }
 
   private lastBackupAt = 0
+  /** 保存の失敗の回数(起動から)と、直近の保存が失敗したままか(/api/health の degraded) */
+  persistFailures = 0
+  persistFailing = false
   /** いま読めた(または書き終えた)`.yjs` を控えにする。控えの更新に失敗しても保存は続ける */
   private async refreshBackup(): Promise<void> {
     try {
@@ -704,8 +719,11 @@ export class Room {
     }
     try {
       await atomicWrite(this.file, Y.encodeStateAsUpdate(this.doc))
+      this.persistFailing = false
       if (Date.now() - this.lastBackupAt >= BACKUP_INTERVAL_MS) await this.refreshBackup()
     } catch (err) {
+      this.persistFailures++
+      this.persistFailing = true
       console.error(`[room] persist failed ${this.id}`, err)
     }
   }
@@ -728,6 +746,10 @@ export class RoomManager {
   /** 読み込めず、開かなかった部屋(再起動までそのまま。壊れた物の写しを増やさない)と、控えから戻した部屋 */
   private readonly failed = new Map<string, RoomIssue>()
   private readonly recovered = new Map<string, RoomIssue>()
+  /** 読めなかっただけ(壊れではない)の部屋を、やり直してよい時刻 */
+  private readonly retryAt = new Map<string, number>()
+  /** 読めなかった部屋を開き直すまでの待ち(ミリ秒。試験で変える) */
+  retryAfterMs = 30_000
   /** クライアントの更新・依頼フォームの投入で依頼カードが変わったときに呼ばれる(gembase への送信用)。shapeIds は依頼カードだけ */
   onClientUpdate: ((roomId: string, shapeIds: string[], user: SessionUser, room: Room) => void) | null = null
   /** 版の復元が終わったときに呼ばれる(復元で古くなった値を gembase から読み直す) */
@@ -741,6 +763,9 @@ export class RoomManager {
 
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true })
+    // 前の起動が書込の途中で止まって取り残した一時ファイルを片付ける
+    const swept = await sweepTemp(this.dir)
+    if (swept > 0) console.log(`[room] 取り残された一時ファイルを ${swept} 個消しました`)
     if ((await this.list()).length === 0) {
       for (const name of DEFAULT_ROOMS) await this.create(name)
     }
@@ -774,7 +799,13 @@ export class RoomManager {
   async get(id: string): Promise<Room | null> {
     const existing = this.live.get(id)
     if (existing) return existing
-    if (this.failed.has(id)) return null
+    if (this.failed.has(id)) {
+      // 壊れていた部屋は再起動まで開かない。読めなかっただけの部屋は、待ちを過ぎたら開き直す
+      const at = this.retryAt.get(id)
+      if (at === undefined || Date.now() < at) return null
+      this.failed.delete(id)
+      this.retryAt.delete(id)
+    }
     const pending = this.opening.get(id)
     if (pending) return pending
     const opened = this.open(id).finally(() => this.opening.delete(id))
@@ -796,6 +827,7 @@ export class RoomManager {
       room.destroy()
       const quarantine = err instanceof RoomLoadError ? err.quarantine : ''
       this.failed.set(id, { id, at: new Date().toISOString(), reason: err instanceof RoomLoadError ? err.message : errKind(err), quarantine })
+      if (err instanceof RoomLoadError && err.unreadable) this.retryAt.set(id, Date.now() + this.retryAfterMs)
       return null
     }
     this.live.set(id, room)
@@ -909,9 +941,18 @@ export class RoomManager {
     return n
   }
 
-  /** 保存の読込の状態(/api/health 用)。ok = 読めずに開かなかった部屋が無い。recovered = 控えから戻した部屋 */
-  health(): { ok: boolean; failed: RoomIssue[]; recovered: RoomIssue[] } {
-    return { ok: this.failed.size === 0, failed: [...this.failed.values()], recovered: [...this.recovered.values()] }
+  /**
+   * 保存の状態(/api/health 用)。failed = 読めずに開かなかった部屋、recovered = 控えから戻した部屋、
+   * persistFailures = 保存の失敗の回数(開いている部屋の合計)、persistFailing = いま保存に失敗している部屋がある
+   */
+  health(): { failed: RoomIssue[]; recovered: RoomIssue[]; persistFailures: number; persistFailing: boolean } {
+    const rooms = [...this.live.values()]
+    return {
+      failed: [...this.failed.values()],
+      recovered: [...this.recovered.values()],
+      persistFailures: rooms.reduce((n, r) => n + r.persistFailures, 0),
+      persistFailing: rooms.some((r) => r.persistFailing)
+    }
   }
 
   /** 開いているルーム数(死活監視の表示用) */

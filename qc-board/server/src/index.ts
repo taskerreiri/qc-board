@@ -5,10 +5,12 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
 import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, resolveHost, resolvePublicUrl } from './config'
+import { sweepTemp } from './atomic-write'
 import { createGembaseClient } from './gembase/client'
 import { loadClientKey } from './gembase/client-key'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { createBoardSync, realSetTimer } from './gembase/sync'
+import { healthRoutes } from './health'
 import { backup } from './maintenance'
 import { originGuard } from './origin'
 import { RoomManager } from './rooms'
@@ -42,6 +44,8 @@ try {
 }
 
 await mkdir(UPLOAD_DIR, { recursive: true })
+// 前の起動が書込の途中で止まって取り残した一時ファイル(templates.json など)を片付ける(部屋のフォルダは RoomManager.init が片付ける)
+await sweepTemp(DATA_DIR)
 
 const rooms = new RoomManager(join(DATA_DIR, 'rooms'))
 await rooms.init()
@@ -96,14 +100,9 @@ if (BEHIND_HTTPS_PROXY) app.set('trust proxy', 1)
 app.use(originGuard(publicUrl, PORT))
 // CSP などのセキュリティヘッダ。前段(Caddy)が居ない社内 LAN 構成でも効くよう、アプリ自身が付ける
 app.use(securityHeaders(BEHIND_HTTPS_PROXY))
-// 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要、内容は最小限)
-app.get('/api/health', (_req, res) => {
-  // 読めずに開かなかった部屋(roomStore.failed)があれば ok:false。壊れた物は書き換えず、.corrupt-<時刻> に写してある
-  const store = rooms.health()
-  // gembase からの読み戻し(sync)が数分失敗し続けても ok:false。ok のほかに、最後に読めた時刻と失敗の種類・始まりを出す(トークン・URL は出さない)
-  const syncHealth = sync.health()
-  res.json({ ok: store.ok && syncHealth.ok, version: VERSION, rooms: rooms.openCount(), roomStore: { failed: store.failed, recovered: store.recovered }, sync: syncHealth })
-})
+// 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要で、ok は「プロセスが生きている」。
+// 壊れた部屋・gembase の不調は degraded と件数で知らせ、ok は落とさない。詳細は管理者だけの /api/health/detail)
+app.use(healthRoutes(auth, { rooms, sync, version: VERSION }))
 app.use(authRoutes(auth))
 app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl }))
 app.use(intakeStateRoutes(auth, rooms, { gembase: gembaseClient, sync }))

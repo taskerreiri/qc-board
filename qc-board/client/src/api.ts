@@ -140,10 +140,10 @@ export async function sendCard(roomId: string, shapeId: string): Promise<CardSta
   return json(await fetch(`/api/rooms/${encodeURIComponent(roomId)}/cards/${encodeURIComponent(shapeId)}/send`, { method: 'POST' }))
 }
 
-/** 死活監視(/api/health)の、読み戻しの状態。読めなければ null(知らせを出さない) */
+/** 管理者だけの死活監視の詳細(/api/health/detail)の、読み戻しの状態。管理者でない・読めなければ null(知らせを出さない) */
 export async function fetchSyncHealth(): Promise<SyncHealthView | null> {
   try {
-    const r = await fetch('/api/health')
+    const r = await fetch('/api/health/detail')
     if (!r.ok) return null
     const body = (await r.json()) as { sync?: SyncHealthView }
     return body.sync ?? null
