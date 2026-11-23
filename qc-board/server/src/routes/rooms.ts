@@ -156,10 +156,10 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     const wanted: Array<{ id: string; name?: string; w?: unknown; h?: unknown }> = (Array.isArray(b.images) ? b.images : [])
       .filter((i: { id?: string }) => typeof i?.id === 'string' && SAFE_ID.test(i.id))
       .slice(0, 20)
-    // 紐付けてよいのは、依頼者は自分が上げた添付だけ(上げた人の覚えが自分の名前の物)。他人の物は無視する(紐付けない。400 にもしない)。
-    // ファイルが在るのに上げた人の覚えが無い物(昔のファイル)は、誰の物か分からないので紐付けず、下で付け直しを促す 400 にする。
-    // ファイルが無い id は誰の物でもないので残し、下の失われた添付の検査で画面に返す(掃除されて上げた人の覚えも消えた自分の添付も、付け直しを促せる)。
-    // 管理者は持ち主を問わない
+    // 紐付けてよいのは、依頼者は自分が上げた添付だけ(上げた人の覚えが自分の名前の物)。
+    // 他人の物・上げた人の覚えが無い物(昔のファイル)・そもそも無い id は、依頼者には区別せず同じ 400(同じ文)で返し、付け直しを促す
+    // (答えを分けると、ほかの人の添付の id が在るかどうかを探れる。自分の添付がもう一度の添付で済むのは同じ)。
+    // 自分の覚えが在って、ファイルが失われている物だけは、下の失われた添付の検査で返す。管理者は持ち主を問わない
     const noOwner: string[] = []
     const mayAttach = canOpenRooms(req.user!)
       ? wanted
@@ -168,8 +168,6 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
             wanted.map(async (i) => {
               const owner = await uploadOwnerOf(ownerDir, i.id)
               if (owner === req.user!.name) return i
-              if (owner !== null) return null
-              if (!existsSync(join(uploadDir, i.id))) return i
               noOwner.push(i.id)
               return null
             })

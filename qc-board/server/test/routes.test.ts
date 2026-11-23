@@ -501,8 +501,17 @@ test('フォーム: 添付の id は、自分が上げた物だけ紐付ける(�
     assert.equal(legacy.status, 400, legacy.text)
     assert.deepEqual(legacy.json(), { error: 'この添付は引き継げません。もう一度添付してください', missing: ['legacy1'] })
     assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 0, 'カードができた')
-    const r = await f.post(formPath(f), f.member, { ...FORM, images: [img('theirs1'), img('own1')] })
-    // 在るファイルで他人の物の id は、紐付けずに無視する(400 の失われた id にも出さない)
+    // 他人の物・上げた人の覚えが無い物・そもそも無い id は、依頼者には同じ 400(同じ文)。在るかどうかを探れない。自分の物だけが通る
+    const probes = []
+    for (const id of ['theirs1', 'legacy1', 'nowhere1']) {
+      const p = await f.post(formPath(f), f.member, { ...FORM, images: [img(id)] })
+      assert.equal(p.status, 400, `${id}: ${p.text}`)
+      assert.deepEqual(p.json(), { error: 'この添付は引き継げません。もう一度添付してください', missing: [id] }, id)
+      probes.push(p.text.replaceAll(id, 'X'))
+    }
+    assert.equal(new Set(probes).size, 1, '3 つの答えは id 以外同じ')
+    assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 0, 'カードができた')
+    const r = await f.post(formPath(f), f.member, { ...FORM, images: [img('own1')] })
     assert.equal(r.status, 201, r.text)
     const card = f.room.getCard((r.json() as { id: string }).id)!
     assert.deepEqual(card.linkedShapeIds.map((id) => f.room.shapes.get(id)!.get('src')), ['/api/uploads/own1'])
@@ -1044,6 +1053,7 @@ test('依頼フォーム: 添付のファイルが失われていたら(掃除�
     async (f) => {
       await putUpload(f, 'u_alive')
       const img = (id: string) => ({ id, name: 'a.png', w: 10, h: 10 })
+      await writeFile(join(f.ownerDir, 'u_gone'), 'member1') // 自分の覚えは在り、ファイルだけが失われた(覚えも掃除された場合は「引き継げません」の同じ 400)
       const before = f.room.listShapes().length
       const r = await f.post(formPath(f), f.member, { ...FORM, images: [img('u_alive'), img('u_gone')] })
       assert.equal(r.status, 400)
