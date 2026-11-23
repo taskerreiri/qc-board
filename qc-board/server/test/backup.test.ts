@@ -335,3 +335,28 @@ test('部屋: 静止を頼むと、いまの状態を保存してから書込(.y
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
+
+test('部屋: 停止(closeAll)は、静止の門が張られたままでも待たず、最後の状態を保存する。静止を頼む側の解除は害にならない(③-A128 follow-up)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qc-quiesce-'))
+  const quiet = (['log', 'error'] as const).map((k) => mock.method(console, k, () => undefined))
+  const rooms = new RoomManager(join(dir, 'rooms'))
+  try {
+    await rooms.init()
+    const [meta] = await rooms.list()
+    const room = (await rooms.get(meta!.id))!
+    const file = join(dir, 'rooms', `${meta!.id}.yjs`)
+    const shape = (id: string) => ({ ...(defaultsFor('request-card') as object), id, type: 'request-card', title: id }) as never
+    const release = await rooms.quiesce() // バックアップがコピー中(最長 60 秒の静止)
+    room.putShape(shape('s_last'), 'x') // 停止の直前の編集
+    const t0 = Date.now()
+    await Promise.race([rooms.closeAll(), new Promise((_, rej) => setTimeout(() => rej(new Error('closeAll が静止の門で待った')), 5000))])
+    assert.ok(Date.now() - t0 < 4000, `closeAll が ${Date.now() - t0}ms かかった`)
+    assert.ok(readShapeIds(await readFile(file)).includes('s_last'), '停止の直前の編集が保存されていない')
+    assert.doesNotThrow(() => release(), '後から静止を解いても害にならない')
+    // 停止中に新しい静止を頼まれても、門を張らずに返る
+    await rooms.quiesce().then((r) => r())
+  } finally {
+    quiet.forEach((r) => r.mock.restore())
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})

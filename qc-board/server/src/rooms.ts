@@ -673,11 +673,20 @@ export class Room {
     if (!existsSync(this.snapDir)) return
     for (const f of (await readdir(this.snapDir)).filter((n) => n.endsWith('.json'))) {
       const path = join(this.snapDir, f)
+      // 読めなかった(使用中・権限の一時の拒否が続く・そのほか)ことは「壊れている」ではない。名前つきの良い版を消さないよう、飛ばす。
+      // 消すのは、読めたうえで JSON として壊れている・形が違う物だけ(R6-110)
+      let bytes: Uint8Array | null
       try {
-        const info = JSON.parse(await readFile(path, 'utf8')) as Partial<VersionInfo> | null
+        bytes = await readFileIfExists(path)
+      } catch {
+        continue
+      }
+      if (bytes === null) continue // 調べている間に消えた
+      try {
+        const info = JSON.parse(Buffer.from(bytes).toString('utf8')) as Partial<VersionInfo> | null
         if (info && typeof info.id === 'string' && typeof info.ts === 'number') continue
       } catch {
-        /* 壊れている */
+        /* 読めたが JSON として壊れている */
       }
       try {
         if (now - (await stat(path)).mtimeMs <= BROKEN_VERSION_KEEP_MS) continue
@@ -903,6 +912,9 @@ export class RoomManager {
 
   /** バックアップの静止中の門。張られている間、開いている部屋の保存(.yjs・履歴)は解けるまで待つ */
   private gate: Promise<void> | null = null
+  private openGate: (() => void) | null = null
+  /** 停止中(closeAll)。静止の門で待たない(停止の猶予は短い。最後の保存が最長 60 秒の静止に引っかかると、最後の編集が失われる) */
+  private closing = false
 
   constructor(private readonly dir: string) {}
 
@@ -911,7 +923,9 @@ export class RoomManager {
    * 返った関数で解く。解き忘れても MAX_QUIESCE_MS で解ける。同時に 2 つは張らず、先の静止が解けるのを待つ
    */
   async quiesce(): Promise<() => void> {
+    if (this.closing) return () => undefined
     while (this.gate) await this.gate
+    if (this.closing) return () => undefined
     await Promise.all(
       [...this.live.values()].map(async (r) => {
         await r.flushLog()
@@ -925,9 +939,13 @@ export class RoomManager {
     timer.unref()
     const release = (): void => {
       clearTimeout(timer)
-      if (this.gate === gate) this.gate = null
+      if (this.gate === gate) {
+        this.gate = null
+        this.openGate = null
+      }
       open()
     }
+    this.openGate = release
     return release
   }
 
@@ -989,7 +1007,7 @@ export class RoomManager {
     room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
     room.onRestored = () => this.onRestored?.(id)
     room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)
-    room.writeGate = () => this.gate
+    room.writeGate = () => (this.closing ? null : this.gate)
     try {
       const recovered = await room.load()
       if (recovered) this.recovered.set(id, { id, at: new Date().toISOString(), kind: 'corrupt', ...recovered })
@@ -1149,6 +1167,11 @@ export class RoomManager {
 
   /** 全部屋を保存して閉じる。部屋ごとに並行して保存する(一時の失敗の再試行が部屋の数だけ続いて、停止の猶予を超えないように) */
   async closeAll(): Promise<void> {
+    // バックアップの静止が張られていても、停止の保存は待たない。いま門で待っている保存も開ける。
+    // 書込は一時ファイル+rename なので、コピー中のバックアップが見るのは古い版か新しい版のどちらかで、書きかけは見ない(rename の一時の失敗は再試行される)。
+    // コピーが不揃いなら、そのバックアップは次の周期でやり直される
+    this.closing = true
+    this.openGate?.()
     await Promise.all(
       [...this.live.values()].map(async (r) => {
         await r.flushLog()

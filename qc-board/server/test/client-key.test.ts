@@ -63,7 +63,7 @@ test('バックアップ: data/client-key は入り、data/secret は入らな�
   await withDir(async (dir) => {
     const data = join(dir, 'data')
     await mkdir(join(data, 'rooms'), { recursive: true })
-    await writeFile(join(data, 'rooms', 'b_x.yjs'), 'room')
+    await writeFile(join(data, 'rooms', 'b_x.yjs'), Y.encodeStateAsUpdate(new Y.Doc())) // 読める(空の)部屋の保存データ
     await loadOrCreateSecret(join(data, 'secret'))
     const key = await loadClientKey(data)
     const dest = await backup(data, join(dir, 'backups'), 14)
@@ -302,5 +302,54 @@ test('client-key: 通常の作成(送れていないカードが無い)では、
     const data = join(dir, 'data')
     await putRoomWithCard(data, 'b_x', { gembaseId: '', syncState: '更新待ち' })
     await assert.rejects(loadClientKey(data, {}), (e: unknown) => e instanceof ClientKeyError && /1 回限り/.test(e.message) && e.message.includes('minted-by-override'))
+  })
+})
+
+// ---- ③-A126 follow-up 3 ----
+test('client-key: 壊れた鍵で送れていないカードが無いときも、QC_ALLOW_NEW_CLIENT_KEY で作れば使った印を残し(1 回限り)、次に壊れたときは使えない', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await mkdir(data, { recursive: true })
+    await writeFile(join(data, CLIENT_KEY_FILE), 'abcd') // 壊れている。部屋は無い
+    const marker = join(data, 'client-key.minted-by-override')
+    const key = await loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' })
+    assert.match(key.toString('utf8'), /^[0-9a-f]{64}$/)
+    assert.ok(existsSync(marker), '壊れた鍵を作り直したのに、使った印が無い')
+    // また壊れた(変数は .env に残ったまま): 2 回目は使わず止まる
+    await writeFile(join(data, CLIENT_KEY_FILE), 'abcd')
+    await assert.rejects(loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' }), ClientKeyError)
+    assert.equal(readFileSync(join(data, CLIENT_KEY_FILE), 'utf8'), 'abcd')
+    // 鍵が無いだけ(壊れていない)で送れていないカードも無ければ、印は要らない(通常の作成)
+    await rm(marker)
+    await rm(join(data, CLIENT_KEY_FILE))
+    await loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' })
+    assert.equal(existsSync(marker), false)
+  })
+})
+
+test('client-key: .yjs が読めず古い控え(.yjs.bak)しか無い部屋は「分からない」として、新しい鍵を作らず止まる。QC_ALLOW_NEW_CLIENT_KEY なら作れて、印が残る', async () => {
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    // 控えには送れていないカードが無い(古い状態)。本体の .yjs は壊れていて、そのあとの状態は分からない
+    await putRoomWithCard(data, 'b_x', { gembaseId: 'rec1', syncState: '' })
+    await rename(join(data, 'rooms', 'b_x.yjs'), join(data, 'rooms', 'b_x.yjs.bak'))
+    await writeFile(join(data, 'rooms', 'b_x.yjs'), Buffer.from([255, 255, 255, 255]))
+    await assert.rejects(loadClientKey(data, {}), (e: unknown) => e instanceof ClientKeyError && e.message.includes('b_x') && /読めず|読めません/.test(e.message))
+    assert.equal(existsSync(join(data, CLIENT_KEY_FILE)), false, '新しい鍵を作った')
+    const warn = mock.method(console, 'warn', () => undefined)
+    try {
+      await loadClientKey(data, { QC_ALLOW_NEW_CLIENT_KEY: '1' })
+    } finally {
+      warn.mock.restore()
+    }
+    assert.ok(existsSync(join(data, CLIENT_KEY_FILE)))
+    assert.ok(existsSync(join(data, 'client-key.minted-by-override')))
+  })
+  // .yjs が正しく読めるなら、控えが古くても関係ない(通常どおり作れる)
+  await withDir(async (dir) => {
+    const data = join(dir, 'data')
+    await putRoomWithCard(data, 'b_x', { gembaseId: 'rec1', syncState: '' })
+    await writeFile(join(data, 'rooms', 'b_x.yjs.bak'), Buffer.from([255, 255]))
+    assert.match((await loadClientKey(data, {})).toString('utf8'), /^[0-9a-f]{64}$/)
   })
 })

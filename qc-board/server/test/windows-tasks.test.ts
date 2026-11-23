@@ -297,3 +297,40 @@ test('monitor.ps1(③-A72): 起動し直しを 3 回続けても答えなけれ�
     assert.deepEqual(withoutGets(down().calls), [HEALTH, 'Start:QcBoard'])
   })
 })
+
+// ---- ③-A72 follow-up 2: 取り替えの間は MAINTENANCE を置いて、監視が起こし直さないようにする ----
+const SEE_FLAG = String.raw`
+function Stop-ScheduledTask { param([string]$TaskName) [void]$global:calls.Add("Stop:$TaskName"); [void]$global:calls.Add("Flag:" + (Test-Path (Join-Path $env:QC_DATA_DIR 'MAINTENANCE'))); if ($env:T_STOP_STUCK -ne '1') { $global:states[$TaskName] = 'Ready' } }
+function Unregister-ScheduledTask { param([string]$TaskName, $Confirm) [void]$global:calls.Add("Unregister:$TaskName"); [void]$global:calls.Add("Flag:" + (Test-Path (Join-Path $env:QC_DATA_DIR 'MAINTENANCE'))); $global:states[$TaskName] = 'none' }
+`
+
+test('install-task.ps1(③-A72): QcBoard を止めて取り替える間は <QC_DATA_DIR>/MAINTENANCE を置き(監視が 15 秒の待ちの間に起こし直さない)、終わったら(失敗しても)消す', { skip }, () => {
+  for (const stuck of ['', '1']) {
+    withDir((dir) => {
+      const data = join(dir, 'data')
+      const flag = join(data, 'MAINTENANCE')
+      const r = runMocked(INSTALL, '-Mode LoggedOn', { T_STATE: 'Running', QC_DATA_DIR: data, ...(stuck ? { T_STOP_STUCK: '1' } : {}) }, dir, SEE_FLAG)
+      assert.equal(r.status, stuck ? 1 : 0, r.error)
+      const flags = r.calls.filter((c) => c.startsWith('Flag:'))
+      assert.ok(flags.length >= 1 && flags.every((c) => c === 'Flag:True'), `取り替えの間に印が無い: ${r.calls.join(' ')}`)
+      assert.equal(existsSync(flag), false, '終わったあとに印が残った')
+    })
+  }
+})
+
+test('install-task.ps1(③-A72): 既に人が置いた MAINTENANCE は消さない。既存のタスクが無ければ印は作らない', { skip }, () => {
+  withDir((dir) => {
+    const data = join(dir, 'data')
+    mkdirSync(data, { recursive: true })
+    writeFileSync(join(data, 'MAINTENANCE'), 'by hand')
+    const r = runMocked(INSTALL, '-Mode LoggedOn', { T_STATE: 'Running', QC_DATA_DIR: data }, dir)
+    assert.equal(r.status, 0, r.error)
+    assert.equal(readFileSync(join(data, 'MAINTENANCE'), 'utf8'), 'by hand')
+  })
+  withDir((dir) => {
+    const data = join(dir, 'data')
+    const r = runMocked(INSTALL, '-Mode LoggedOn', { T_STATE: 'none', QC_DATA_DIR: data }, dir, SEE_FLAG)
+    assert.equal(r.status, 0, r.error)
+    assert.equal(existsSync(join(data, 'MAINTENANCE')), false)
+  })
+})

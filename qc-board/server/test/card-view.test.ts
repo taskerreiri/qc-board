@@ -15,6 +15,7 @@ import {
   pickSubmissionId,
   clearSubmissionMemo,
   loadSubmissionMemo,
+  resumeAttachNote,
   saveSubmissionMemo,
   isSyncStuck,
   parseCardParam,
@@ -632,4 +633,20 @@ test('docs/deploy.md: 壊れたボードが再起動まで閉じたままであ�
   assert.ok(doc.includes('壊れたボード'))
   assert.ok(doc.includes('再起動するまで'))
   assert.ok(doc.includes('.yjs.bak') && doc.includes('.corrupt-') && doc.includes('backups'))
+})
+
+test('resumeAttachNote(③-A168): 前の送信の覚えが残っていて(再読み込み)、添付がある依頼にだけ、送る前に統括へ確認するよう出す', () => {
+  assert.equal(resumeAttachNote(false, 3), '', '覚えが無ければ出さない')
+  assert.equal(resumeAttachNote(true, 0), '', '添付が無ければ同じ印で送れるので出さない')
+  const note = resumeAttachNote(true, 2)
+  assert.match(note, /統括/)
+  assert.match(note, /添付/)
+  assert.match(note, /確認/)
+})
+
+test('RequestForm(③-A168): 添付つきで再読み込みした送り直しの注意を出し、続けて依頼で消す', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/RequestForm.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('resumeAttachNote('))
+  assert.ok(src.includes('data-testid="form-resume-note"'))
+  assert.ok(src.includes('setResumed(false)'), '続けて依頼で消す')
 })

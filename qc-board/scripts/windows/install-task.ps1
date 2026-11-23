@@ -7,6 +7,8 @@
 # If the server stops with a failure it is restarted after 1 minute, up to 3 times.
 # Replacing an existing task is safe: its definition is exported to XML first (also saved under %TEMP%), a running instance is stopped,
 # and if registering the new definition fails the exported one is registered again, so a working task is never left missing.
+# While the QcBoard task is stopped and replaced, <QC_DATA_DIR>/MAINTENANCE is created (and removed afterwards, also when the replacement fails;
+# a MAINTENANCE file somebody else created is left alone) so that the monitor task does not start the board again during the wait.
 # Use -WhatIf to build everything and check the parameters without registering anything.
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -22,6 +24,11 @@ if (-not (Test-Path $runPs1)) { throw "run.ps1 not found: $runPs1" }
 $monitorPs1 = Join-Path $PSScriptRoot 'monitor.ps1'
 if ($WithMonitor -and -not (Test-Path $monitorPs1)) { throw "monitor.ps1 not found: $monitorPs1" }
 $boardDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+. (Join-Path $PSScriptRoot 'env-helper.ps1')
+$envFile = Join-Path $boardDir '.env'
+$envText = if (Test-Path $envFile) { Get-Content $envFile -Raw } else { '' }
+if ($null -eq $envText) { $envText = '' }
+$maintenanceFlag = Join-Path (Get-BoardDataDir $boardDir $envText) 'MAINTENANCE'
 
 $pwsh = (Get-Command pwsh -ErrorAction Stop).Source
 $action = New-ScheduledTaskAction -Execute $pwsh -Argument ('-NoProfile -WindowStyle Hidden -File "{0}"' -f $runPs1) -WorkingDirectory $boardDir
@@ -44,6 +51,14 @@ $principal = if ($Mode -eq 'Always') {
 function Set-TaskSafely([string]$Name, $Action, $Trigger, $Settings, $Principal) {
     $existing = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
     $oldXml = $null
+    # the monitor must not start the board again while it is being stopped and replaced (only for the board task itself)
+    $madeFlag = $false
+    if ($existing -and $Name -eq $taskName -and -not (Test-Path $maintenanceFlag)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $maintenanceFlag) | Out-Null
+        Set-Content -Path $maintenanceFlag -Value ('install-task.ps1 {0}' -f (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')) -Encoding utf8
+        $madeFlag = $true
+    }
+    try {
     if ($existing) {
         $oldXml = [string](Export-ScheduledTask -TaskName $Name)
         $saved = Join-Path ([System.IO.Path]::GetTempPath()) "$Name-task-backup.xml"
@@ -73,6 +88,9 @@ function Set-TaskSafely([string]$Name, $Action, $Trigger, $Settings, $Principal)
             Write-Host "registering the new $Name failed; restored the previous $Name (a copy of it is in $saved)"
         }
         throw
+    }
+    } finally {
+        if ($madeFlag) { Remove-Item -Path $maintenanceFlag -Force -ErrorAction SilentlyContinue }
     }
 }
 

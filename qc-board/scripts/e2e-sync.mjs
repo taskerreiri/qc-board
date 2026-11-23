@@ -74,13 +74,14 @@ const holds = async (ok, ms) => {
 
 /**
  * 「起きないこと」を確かめる。gembase からの読み戻し(GET)が n 回届く間(= 巡回が回ってサーバーが動いた間)、ok() が成り立ち続ける。
- * 固定の待ちではなく、サーバーの動きを条件にする。途中で崩れたら false、n 回届かなければ落ちる
+ * サーバーの動き(n 回)と、最低 minMs の経過の両方を条件にする。途中で崩れたら false、20 秒たっても届かなければ落ちる
  */
-const holdsAcrossPulls = async (g, ok, n = 4) => {
+const holdsAcrossPulls = async (g, ok, n = 4, minMs = 2600) => {
   const gets = () => g.calls.filter((x) => x.method === 'GET').length
   const base = gets()
   const t0 = Date.now()
-  while (gets() < base + n) {
+  // 読み戻しが n 回届き、かつ minMs(送信のまとめ待ち 2 秒より長い)が過ぎるまで。GET が立て続けに届いても、早すぎる判定にしない
+  while (gets() < base + n || Date.now() - t0 < minMs) {
     if (!(await ok())) return false
     if (Date.now() - t0 > 20000) throw new Error(`timeout: 読み戻しが ${n} 回届かない`)
     await sleep(100)

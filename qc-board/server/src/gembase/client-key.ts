@@ -31,11 +31,18 @@ const WAYS_OUT =
   'それをしないで進むなら、.env に QC_ALLOW_NEW_CLIENT_KEY=1 を書いて起動する(新しい鍵を作る。上のカードは同じ受付が gembase に二重にできうるので、起動後に gembase で確かめて消す)。これは 1 回限りで、使うと data/client-key.minted-by-override に日時が残り、以後は変数が残っていても使えない(もう 1 回使うには、その印のファイルを自分で消す)。起動したら QC_ALLOW_NEW_CLIENT_KEY を .env から外す'
 
 const MAX_LISTED = 20
-function describePending(pending: PendingCard[]): string {
-  if (pending.length === 0) return 'gembase へまだ送れていないカードは無い'
-  const ids = pending.slice(0, MAX_LISTED).map((p) => `${p.room}/${p.card}`)
-  const more = pending.length > MAX_LISTED ? ` ほか ${pending.length - MAX_LISTED} 枚` : ''
-  return `gembase へまだ送れていないカード(送信待ち・更新待ち)が ${pending.length} 枚ある(部屋/カード: ${ids.join(', ')}${more})`
+function describePending(pending: PendingCard[], unknown: string[] = []): string {
+  if (pending.length === 0 && unknown.length === 0) return 'gembase へまだ送れていないカードは無い'
+  const parts: string[] = []
+  if (pending.length > 0) {
+    const ids = pending.slice(0, MAX_LISTED).map((p) => `${p.room}/${p.card}`)
+    const more = pending.length > MAX_LISTED ? ` ほか ${pending.length - MAX_LISTED} 枚` : ''
+    parts.push(`gembase へまだ送れていないカード(送信待ち・更新待ち)が ${pending.length} 枚ある(部屋/カード: ${ids.join(', ')}${more})`)
+  }
+  if (unknown.length > 0) {
+    parts.push(`部屋の保存データ(.yjs)が読めず、古い控えしか無いので、送れていないカードが無いか分からない部屋が ${unknown.length} つある(${unknown.slice(0, MAX_LISTED).join(', ')})`)
+  }
+  return parts.join('。また、')
 }
 
 /** QC_ALLOW_NEW_CLIENT_KEY を使った印(日時)。あるあいだ、変数が .env に残っていても 2 回目は使わせない。消せるのは人だけ */
@@ -61,28 +68,37 @@ export async function loadClientKey(dataDir: string, env: Record<string, string 
     broken = true
   }
   // 鍵が無い・壊れている。送信待ちのカードがあるなら、新しい鍵では同じ依頼を gembase に二重に作りうる
-  const pending = await listPendingUnlinked(join(dataDir, 'rooms'))
+  const { pending, unknown } = await listPendingUnlinked(join(dataDir, 'rooms'))
+  const risky = pending.length > 0 || unknown.length > 0
   const what = broken ? 'data/client-key が 64 文字の 16 進ではありません(空・短い・編集された)' : 'data/client-key がありません'
-  if (pending.length > 0 || (broken && !allowNew)) {
-    if (pending.length > 0 && allowNew) {
+  if (risky || (broken && !allowNew)) {
+    if (risky && allowNew) {
       // 1 回限り: 先に印を置いてから鍵を作る(途中で止まっても、印が残る側に倒す)
       await mkdir(dirname(marker), { recursive: true })
       await atomicWrite(marker, `${new Date().toISOString()}\n`)
       const key = await mint(file)
       console.warn(
-        `[qc-board] 警告: QC_ALLOW_NEW_CLIENT_KEY=1 により、${what}ので新しい clientKey の鍵を作りました(1 回限り。${MINTED_MARKER_FILE} に日時を残しました)。${describePending(pending)}。これらは同じ受付が gembase に二重にできうるので、起動後に gembase で確かめてください。QC_ALLOW_NEW_CLIENT_KEY を .env から外してください。残っていても、もう使えません`
+        `[qc-board] 警告: QC_ALLOW_NEW_CLIENT_KEY=1 により、${what}ので新しい clientKey の鍵を作りました(1 回限り。${MINTED_MARKER_FILE} に日時を残しました)。${describePending(pending, unknown)}。これらは同じ受付が gembase に二重にできうるので、起動後に gembase で確かめてください。QC_ALLOW_NEW_CLIENT_KEY を .env から外してください。残っていても、もう使えません`
       )
       return key
     }
-    if (pending.length > 0) {
+    if (risky) {
       const used =
         env['QC_ALLOW_NEW_CLIENT_KEY'] === '1' && overrideUsed
           ? ` QC_ALLOW_NEW_CLIENT_KEY=1 は 1 回限りで、すでに使われています(${MINTED_MARKER_FILE}: ${(await readFile(marker, 'utf8').catch(() => '')).trim() || '日時不明'})。もう 1 回使うなら、そのファイルを自分で消してください。`
           : ''
-      throw new ClientKeyError(`${what}が、${describePending(pending)}。新しい鍵を作ると同じ受付が二重にできるため、起動を止めました。${used}${WAYS_OUT}`)
+      throw new ClientKeyError(`${what}が、${describePending(pending, unknown)}。新しい鍵を作ると同じ受付が二重にできるため、起動を止めました。${used}${WAYS_OUT}`)
     }
     // 壊れた鍵で、送れていないカードは無い: 鍵を消せば新しく作る(「無い + 送信待ち無し」)。急ぐなら環境変数でもよい
     throw new ClientKeyError(`${what}。${describePending(pending)}ので、data/client-key を消せば新しい鍵を作ります。バックアップに正しい鍵があれば、それを戻す方がよいです(QC_ALLOW_NEW_CLIENT_KEY=1 でも 1 回だけ新しく作れます)`)
+  }
+  // 壊れた鍵を、送れていないカードが無いまま環境変数で作り直す場合も、1 回限り(印を先に置く)
+  if (broken && allowNew) {
+    await mkdir(dirname(marker), { recursive: true })
+    await atomicWrite(marker, `${new Date().toISOString()}\n`)
+    const key = await mint(file)
+    console.warn(`[qc-board] 警告: QC_ALLOW_NEW_CLIENT_KEY=1 により、${what}ので新しい clientKey の鍵を作りました(1 回限り。${MINTED_MARKER_FILE} に日時を残しました)。QC_ALLOW_NEW_CLIENT_KEY を .env から外してください。残っていても、もう使えません`)
+    return key
   }
   return mint(file)
 }
@@ -93,20 +109,24 @@ interface PendingCard {
 }
 
 /** 全部屋の保存データ(.yjs。読めなければ控えの .yjs.bak)から、gembaseId が空の 送信待ち・更新待ち の依頼カード(部屋 id・カード id)を挙げる。どちらも読めない部屋は挙げない */
-async function listPendingUnlinked(roomsDir: string): Promise<PendingCard[]> {
+async function listPendingUnlinked(roomsDir: string): Promise<{ pending: PendingCard[]; unknown: string[] }> {
   let names: string[]
   try {
     names = (await readdir(roomsDir)).filter((f) => f.endsWith('.yjs'))
   } catch {
-    return []
+    return { pending: [], unknown: [] }
   }
   const out: PendingCard[] = []
+  // .yjs が在るのに読めない部屋(古い控えしか読めない・どちらも読めない)。そのあとの状態が分からないので、鍵を作らない側に倒す
+  const unknown: string[] = []
   for (const name of names) {
     for (const candidate of [join(roomsDir, name), join(roomsDir, `${name}.bak`)]) {
+      const primary = candidate === join(roomsDir, name)
       let bytes: Uint8Array | null
       try {
         bytes = await readFileIfExists(candidate)
       } catch {
+        if (primary) unknown.push(name.replace(/\.yjs$/, ''))
         continue
       }
       if (bytes === null) continue
@@ -115,6 +135,7 @@ async function listPendingUnlinked(roomsDir: string): Promise<PendingCard[]> {
         Y.applyUpdate(doc, bytes)
       } catch {
         doc.destroy()
+        if (primary) unknown.push(name.replace(/\.yjs$/, ''))
         continue
       }
       doc.getMap<Y.Map<unknown>>('shapes').forEach((m, id) => {
@@ -126,5 +147,5 @@ async function listPendingUnlinked(roomsDir: string): Promise<PendingCard[]> {
       break
     }
   }
-  return out
+  return { pending: out, unknown }
 }

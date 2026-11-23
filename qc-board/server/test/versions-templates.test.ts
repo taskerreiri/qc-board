@@ -157,3 +157,35 @@ test('版: 壊れた版の掃除で、調べている間に消えたファイル
     assert.equal(existsSync(join(snap, 'v_bbb_old.yjs')), false)
   })
 })
+
+test('版: readFile が EBUSY を投げる版は消さない(30 日を過ぎた名前つきの良い版でも)。読めて壊れていた物・形の違う物だけ消す(R6-110)', async () => {
+  const { transient } = await import('../src/atomic-write')
+  await withRoom(async (room, dir) => {
+    const snap = snapDirOf(dir, room)
+    const named = await room.saveVersion('週次レビュー前', 'x')
+    const old = new Date(Date.now() - 31 * 24 * 3600_000)
+    await utimes(join(snap, `${named.id}.json`), old, old)
+    await writeFile(join(snap, 'v_shape.json'), '{"name":"形が違う"}') // JSON だが id・ts が無い
+    await writeFile(join(snap, 'v_shape.yjs'), 'x')
+    await utimes(join(snap, 'v_shape.json'), old, old)
+    const realRead = fsp.readFile
+    const m = mock.method(fsp, 'readFile', async (p: string, ...rest: never[]) => {
+      if (String(p).endsWith(`${named.id}.json`)) throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+      return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
+    })
+    syncBuiltinESMExports()
+    const saved = { ...transient }
+    transient.delaysMs = [1, 1]
+    try {
+      await room.saveVersion('次', 'x')
+    } finally {
+      m.mock.restore()
+      syncBuiltinESMExports()
+      transient.delaysMs = saved.delaysMs
+    }
+    assert.equal(existsSync(join(snap, `${named.id}.json`)), true, '読めなかっただけの良い版を消した')
+    assert.equal(existsSync(join(snap, `${named.id}.yjs`)), true, '良い版の保存データを消した')
+    assert.equal(existsSync(join(snap, 'v_shape.json')), false, '形の違う古い版は消える')
+    assert.equal(existsSync(join(snap, 'v_shape.yjs')), false)
+  })
+})
