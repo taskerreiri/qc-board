@@ -212,8 +212,8 @@ Strict-Transport-Security: max-age=31536000   ← HTTPS 配信時のみ
 ```bash
 npm run typecheck      # 型検査(クライアント・サーバー)
 npm run test:unit      # 単体・結合の試験(認証・Host/Origin・gembase との同期・ルート・起動)
-npm run test:security  # 本書の対策が効くことを攻撃側の動きで検証   30 項目
-npm run build && npm run test:e2e   # 2 ブラウザで同時編集・権限・gembase との同期を検証  231 項目
+npm run test:security  # 本書の対策が効くことを攻撃側の動きで検証   31 項目
+npm run build && npm run test:e2e   # 2 ブラウザで同時編集・権限・gembase との同期を検証   268 項目
 npm audit --omit=dev   # 依存の脆弱性
 ```
 

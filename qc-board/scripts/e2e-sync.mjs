@@ -1,6 +1,8 @@
 // 2 つのブラウザで同じボードを開き、同期・編集・図面紐付け・一覧・gembase との連携・権限を確認する。
 // 前提: `npm run build` 済み。ボードのサーバーはこのスクリプトが起動・停止する。
 // 相手役は作り物: Cognito は scripts/fake-cognito.mjs、gembase は scripts/fake-gembase.mjs(どちらも 127.0.0.1 の空きポートで立つ)。
+// 部屋(ボード)を開けるのは管理者だけ(B2・0.17.1): 板を使う A・B・操作者は管理者、依頼者(requester1・2)は依頼フォームだけ。
+// 依頼者の経路(部屋の一覧が出ない・部屋を開く入口の 403・フォームの一巡・自分のカードと添付だけ読める)は、「依頼者(B2)」の節で別に検査する。
 // 本物の Cognito・gembase には触れない。一時フォルダ(データ・設定・バックアップ)は終了時に消える(画面の写真は SHOT_DIR を指定したときだけ残る)。
 // 時間: gembase からの読み戻しと送り直しは QC_GEMBASE_PULL_SEC / QC_GEMBASE_RETRY_SEC で 2 秒に縮める(変更の送信の 2 秒のまとめ待ちは固定)。
 // ポート: ボードの公開 URL(Origin の検査に使う)を決めるため、ボードは固定の 3123(使用中なら OS の空きポート)。作り物は OS の空きポート。
@@ -11,6 +13,7 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromium } from 'playwright-core'
+import { WebSocket } from 'ws'
 import { startFakeCognito } from './fake-cognito.mjs'
 import { startFakeGembase } from './fake-gembase.mjs'
 
@@ -102,6 +105,7 @@ try {
     users: [
       { username: 'admin1', password: PW, groups: ['inspection-admin'] },
       { username: 'admin2', password: PW, groups: ['gembase-admin'] },
+      { username: 'admin3', password: PW, groups: ['inspection-admin'] },
       { username: 'requester1', password: PW, groups: ['requester'] },
       { username: 'requester2', password: PW, groups: ['requester'] },
       { username: 'nogroup1', password: PW, groups: [] }
@@ -219,12 +223,12 @@ try {
     ok('断られた人にはセッションが出来ない(Cookie 無し、/api/auth/me は 401)', (await ctx.cookies()).length === 0 && (await api('/api/auth/me', { cookie: await cookieOf(page) })).status === 401)
     await ctx.close()
     const roleOf = async (u) => (await (await api('/api/auth/me', { cookie: await loginCookie(u) })).json()).role
-    const roles = [await roleOf('requester1'), await roleOf('admin1'), await roleOf('admin2')]
-    ok(`グループから役割が決まる(requester=member / inspection-admin・gembase-admin=admin): ${roles}`, roles.join() === 'member,admin,admin')
+    const roles = [await roleOf('requester1'), await roleOf('admin1'), await roleOf('admin2'), await roleOf('admin3')]
+    ok(`グループから役割が決まる(requester=member で管理者ではない / inspection-admin・gembase-admin=admin): ${roles}`, roles.join() === 'member,admin,admin,admin' && roles[0] !== 'admin')
   }
 
-  const a = await open('requester1')
-  const b = await open('requester2')
+  const a = await open('admin1')
+  const b = await open('admin2')
   const roomId = (await (await api('/api/rooms', { cookie: await cookieOf(a) })).json())[0].id
   ok('既定のボード名は ボード1', (await a.textContent('.app__title')) === 'ボード1')
 
@@ -251,7 +255,7 @@ try {
   const dueC1 = isoDay(30)
   const dayBefore = jstDay()
   await a.fill(field('dept'), '部門A')
-  await a.fill(field('requester'), 'requester1')
+  await a.fill(field('requester'), 'admin1')
   await a.fill(field('project'), '試験工事')
   await a.fill(field('dueDate'), dueC1)
   ok('A サイドバー編集 → B 同期(足りない物は 下書きのまま)', await waitFor(() => b.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.project === '試験工事' && s.dept === '部門A'))))
@@ -261,7 +265,7 @@ try {
   await a.waitForTimeout(2600)
   ok('押すまでは gembase に受付ができない(送信の POST も出ない)', g.intakes().length === 0 && !g.calls.some((x) => x.method === 'POST'))
   await b.evaluate((id) => window.__qcEditor.select(id), c1)
-  ok('B(依頼者)の画面にも「gembase へ送る」が出る(選んだとき)', await waitFor(async () => (await b.locator('[data-testid="send-gembase"]').count()) === 1))
+  ok('B(管理者)の画面にも「gembase へ送る」が出る(選んだとき)', await waitFor(async () => (await b.locator('[data-testid="send-gembase"]').count()) === 1))
   await b.evaluate(() => window.__qcEditor.selectNone())
   await a.click('[data-testid="send-gembase"]')
   const no1 = await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id)?.no || null, c1), 20000, '受付番号')
@@ -273,7 +277,7 @@ try {
   ok(
     '受付の中身: 工事名・依頼者・部門・納期(日本時間)・品番・検査方法・ロット・数量、source=board、intake_state=確定',
     g.valueOf(in1, 'project') === '試験工事' &&
-      g.valueOf(in1, 'requester_name') === 'requester1' &&
+      g.valueOf(in1, 'requester_name') === 'admin1' &&
       g.valueOf(in1, 'requester_dept') === '部門A' &&
       g.valueOf(in1, 'desired_at') === `${dueC1}T00:00:00+09:00` &&
       itemValue(in1, 'target_id') === 'Z9-M0001' &&
@@ -284,7 +288,7 @@ try {
       g.valueOf(in1, 'intake_state') === '確定'
   )
   ok('送ったあとは「gembase へ送る」が消える', await waitFor(async () => (await a.locator('[data-testid="send-gembase"]').count()) === 0))
-  ok('受付を作ったのは押した本人のアクセストークン(created_by=requester1。ボード用トークンではない)', g.valueOf(in1, 'created_by') === 'requester1' && lastCall((x) => x.method === 'POST')?.who === 'bearer:requester1')
+  ok('受付を作ったのは押した本人のアクセストークン(created_by=admin1。ボード用トークンではない)', g.valueOf(in1, 'created_by') === 'admin1' && lastCall((x) => x.method === 'POST')?.who === 'bearer:admin1')
   ok('受付の board_url はこのカードへのリンク(ボードの公開 URL + /b/<ボード>?card=<カード>)', g.valueOf(in1, 'board_url') === `${BASE}/b/${roomId}?card=${c1}`)
   ok(
     'カードは受付に紐付く(gembaseId=受付の $id、状態=受付・確定、同期済み)',
@@ -306,7 +310,7 @@ try {
   await a.fill(field('lot'), 'L-EDITED')
   ok('カードを直すと、まず 更新待ち になる(2 秒まとめてから送る)', await waitFor(() => a.evaluate((id) => window.__qcEditor.getShape(id).syncState === '更新待ち', c1)))
   ok('A サイドバー編集 → B 同期', await waitFor(() => b.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.lot === 'L-EDITED'))))
-  ok('直した欄が gembase の受付に届く(ロット=L-EDITED、本人の PUT、版が進む)', await waitFor(() => itemValue(intakeOf(in1.id), 'lot') === 'L-EDITED' && g.valueOf(intakeOf(in1.id), 'updated_by') === 'requester1' && intakeOf(in1.id).revision === '2'))
+  ok('直した欄が gembase の受付に届く(ロット=L-EDITED、本人の PUT、版が進む)', await waitFor(() => itemValue(intakeOf(in1.id), 'lot') === 'L-EDITED' && g.valueOf(intakeOf(in1.id), 'updated_by') === 'admin1' && intakeOf(in1.id).revision === '2'))
   ok('送れたら 更新待ち は消え、カードの版が受付の版に合う', await waitFor(() => a.evaluate(([id, rev]) => { const k = window.__qcEditor.getShape(id); return k.syncState === '' && k.gembaseRevision === rev }, [c1, intakeOf(in1.id).revision])))
 
   // 取り消し: A が Ctrl+Z するとロットが戻り、Ctrl+Shift+Z でやり直す
@@ -448,7 +452,7 @@ try {
     await a.fill('[data-testid="comment-input"]', 'この寸法を確認してください')
     await a.click('[data-testid="comment-submit"]')
     const cm = await waitFor(() => b.evaluate(() => window.__qcEditor.getSnapshot().comments[0] || null))
-    ok('コメントが図形に付いて相手に届く', cm.shapeId === 's_rectA' && cm.text === 'この寸法を確認してください' && cm.author === 'requester1')
+    ok('コメントが図形に付いて相手に届く', cm.shapeId === 's_rectA' && cm.text === 'この寸法を確認してください' && cm.author === 'admin1')
     await b.evaluate((id) => window.__qcEditor.replyComment(id, '確認しました'), cm.id)
     ok('返信が届く', await waitFor(() => a.evaluate((id) => window.__qcEditor.getSnapshot().comments.find((c) => c.id === id)?.replies.length === 1, cm.id)))
     // ピンをクリックしてスレッドを開く
@@ -555,7 +559,7 @@ try {
     // 追従
     await b.evaluate(() => window.__qcEditor.setCamera({ x: -300, y: -200, scale: 1.5 }))
     await a.click('[data-testid="peers-btn"]')
-    await a.click('[data-testid="follow-requester2"]')
+    await a.click('[data-testid="follow-admin2"]')
     ok('相手の画面に追従(倍率が一致)', await waitFor(() => a.evaluate(() => { const c = window.__qcEditor.getSnapshot().camera; return Math.abs(c.scale - 1.5) < 0.01 && window.__qcEditor.getSnapshot().following !== null })))
     await a.waitForSelector('[data-testid="follow-banner"]')
     await b.evaluate(() => window.__qcEditor.setCamera({ x: 0, y: 0, scale: 0.8 }))
@@ -700,7 +704,7 @@ try {
     await a.waitForSelector('[data-testid="context-menu"]')
     await a.click('[data-testid="menu-save-template"]')
     const tplList = await waitFor(async () => { const r = await fetch(`${BASE}/api/templates`, { headers: { cookie: await cookieOf(a) } }); const j = await r.json(); return j.length ? j : null })
-    ok(`雛形をサーバーに保存 (${tplList[0].name}, ${tplList[0].shapes.length} 図形, 作成者 ${tplList[0].by})`, tplList.length === 1 && tplList[0].name === '受入手順' && tplList[0].shapes.length === 2 && tplList[0].by === 'requester1')
+    ok(`雛形をサーバーに保存 (${tplList[0].name}, ${tplList[0].shapes.length} 図形, 作成者 ${tplList[0].by})`, tplList.length === 1 && tplList[0].name === '受入手順' && tplList[0].shapes.length === 2 && tplList[0].by === 'admin1')
     ok('雛形の図形は相対座標に直されている', tplList[0].shapes.some((s) => s.x === 0 && s.y === 0))
     await a.evaluate(() => { const ed = window.__qcEditor; ed.deleteShapes(['s_tp1', 's_tp2']); ed.selectNone() })
     // B(別の人)の雛形メニューにも出て挿入できる
@@ -712,9 +716,9 @@ try {
     ok('自作の雛形を挿入すると 2 図形が増える', await waitFor(() => b.evaluate((n) => window.__qcEditor.getShapes().length === n + 2, nb)))
     ok('挿入した図形は選択され新しい id を持つ', await b.evaluate(() => { const sel = window.__qcEditor.getSelectedShapes(); return sel.length === 2 && sel.every((s) => s.type === 'note' && !['s_tp1', 's_tp2'].includes(s.id)) }))
     await b.evaluate(() => { const ed = window.__qcEditor; ed.deleteShapes(ed.getSnapshot().selection) })
-    // 他人の雛形は削除できない(403) / 本人は削除できる
-    const del = await api(`/api/templates/${tplList[0].id}`, { method: 'DELETE', cookie: await cookieOf(b) })
-    ok('他人が作った雛形は削除できない', del.status === 403)
+    // 依頼者は雛形を消せない(403。雛形の API は管理者だけ・B2。管理者は他人の雛形も消せるので、「他人は消せない」は成り立たない) / 本人は画面から削除できる
+    const del = await api(`/api/templates/${tplList[0].id}`, { method: 'DELETE', cookie: await loginCookie('requester1') })
+    ok('依頼者は(他人が作った)雛形を削除できない(403)で、雛形は残る', del.status === 403 && (await (await api('/api/templates', { cookie: await cookieOf(a) })).json()).length === 1)
     a.once('dialog', (d) => d.accept())
     await a.click('[data-testid="tpl-btn"]')
     await a.waitForSelector('[data-tpl-delete]')
@@ -726,8 +730,8 @@ try {
   }
   // B が一覧の「+ 依頼」で作成 → 依頼者と日付が入る(項目が足りないので 下書き。gembase の受付は増えない)
   await b.click('[data-testid="sheet-add"]')
-  ok('+ 依頼 で依頼者・依頼日が自動記録', await waitFor(() => b.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.requester === 'requester2' && /^\d{4}-\d{2}-\d{2}$/.test(s.requestedAt)))))
-  const c2 = await b.evaluate(() => window.__qcEditor.getShapes().find((s) => s.type === 'request-card' && s.requester === 'requester2').id)
+  ok('+ 依頼 で依頼者・依頼日が自動記録', await waitFor(() => b.evaluate(() => window.__qcEditor.getShapes().some((s) => s.type === 'request-card' && s.requester === 'admin2' && /^\d{4}-\d{2}-\d{2}$/.test(s.requestedAt)))))
+  const c2 = await b.evaluate(() => window.__qcEditor.getShapes().find((s) => s.type === 'request-card' && s.requester === 'admin2').id)
   ok('+ 依頼 のカードも 下書き で、gembase の受付は増えない', (await waitFor(() => b.evaluate((id) => window.__qcEditor.getShape(id).syncState === '下書き', c2))) && g.intakes().length === 1)
 
   // 一覧(スプレッドシート): 2 行、セル編集が B に同期、検索で絞り込み
@@ -907,7 +911,8 @@ try {
   ok('A に相手が見える', (await waitFor(() => a.evaluate(() => window.__qcEditor.getCollaborators().length))) === 1)
   ok('図面・画像は gembase へ送らない(受付に添付の欄も、画像の参照も無い)', !('attachments' in intakeOf(in1.id).fields) && !JSON.stringify(intakeOf(in1.id).fields).includes('/api/uploads'))
 
-  // 依頼フォーム: B がボードを開かずに依頼を出す(画像添付・至急)。受付番号は gembase が付ける
+  // 依頼フォーム: 依頼者(requester2)が、ボードを開かずに(開けずに)依頼を出す(画像添付・至急)。受付番号は gembase が付ける。
+  // 依頼者は別のブラウザ(rq)。ログインすると、部屋の一覧もボードを作る欄も出ず、フォームのリンクの案内だけが出る(B2)
   const dueC3 = isoDay(14)
   const fillForm = async (page, v) => {
     for (const [k, val] of Object.entries(v)) {
@@ -918,8 +923,26 @@ try {
   let c3
   let in3
   let no3
+  let att3 // 依頼者 2 がフォームで付けた添付の画像(/api/uploads/<id>)
+  const rqCtx = await browser.newContext({ viewport: { width: 1400, height: 900 } })
+  const rq = await rqCtx.newPage()
+  rq.on('pageerror', (e) => console.log('[requester2] pageerror', e.message))
+  livePages.push(rq)
+  /** 依頼者の画面が、部屋の一覧(/api/rooms)を読みに行っていないこと(B2: 読んでも 403 になるだけだが、そもそも読まない) */
+  const roomListReads = []
+  rqCtx.on('request', (r) => {
+    if (new URL(r.url()).pathname === '/api/rooms') roomListReads.push(r.method())
+  })
   {
-    const png = await b.evaluate(async () => {
+    await signIn(rq, 'requester2')
+    await rq.waitForSelector('.who')
+    await rq.waitForTimeout(800) // 部屋の一覧を(誤って)読みに行くなら、ここまでに読む
+    ok('依頼者がログインすると、部屋の一覧も「依頼を出す」も、ボードを作る欄も出ない', (await rq.locator('.rooms li').count()) === 0 && (await rq.locator('[data-testid^="form-link-"]').count()) === 0 && (await rq.locator('input[placeholder="新しいボード名"]').count()) === 0)
+    ok('依頼者の画面には「統括から受け取った依頼フォームのリンクから出します」と出る', /依頼フォームのリンク/.test(await rq.textContent('.landing__lead')))
+    ok('依頼者の画面は部屋の一覧(/api/rooms)を読みに行かない', roomListReads.length === 0)
+  }
+  {
+    const png = await rq.evaluate(async () => {
       const c = document.createElement('canvas')
       c.width = 200
       c.height = 100
@@ -930,17 +953,18 @@ try {
     })
     const pngPath = join(root, 'zumen.png')
     writeFileSync(pngPath, Buffer.from(png, 'base64'))
-    await b.goto(`${BASE}/form/${roomId}`)
-    await b.waitForSelector('[data-testid="request-form"]')
-    ok('依頼者の既定はログイン名', (await b.inputValue('[data-field="requester"]')) === 'requester2')
-    await fillForm(b, { project: '試験工事', partNo: 'Z9-F0001', inspMethod: 'UT' })
-    ok('UT で溶接線が空のままでは送信できない(入力欄の検査)', await b.evaluate(() => document.querySelector('[data-field="weldNo"]').matches(':invalid')))
-    await fillForm(b, { weldNo: 'W-01', lot: 'LF1', qty: '8', dept: '部門B', title: 'テスト件名', dueDate: dueC3, priority: '至急', note: 'テスト備考' })
-    ok('溶接線を入れると送信できる', !(await b.evaluate(() => document.querySelector('[data-field="weldNo"]').matches(':invalid'))))
-    await b.setInputFiles('[data-testid="form-files"]', pngPath)
-    await b.waitForSelector('[data-testid="form-gallery"] .gallery__item')
-    await b.click('[data-testid="form-submit"]')
-    no3 = (await (await b.waitForSelector('[data-testid="form-no"]')).textContent()).trim()
+    await rq.goto(`${BASE}/form/${roomId}`)
+    await rq.waitForSelector('[data-testid="request-form"]')
+    ok('依頼者の既定はログイン名', (await rq.inputValue('[data-field="requester"]')) === 'requester2')
+    ok('依頼者のフォームには、部屋の id が題として出ない(部屋の一覧を読めないので、ボードの名前も出ない)', !(await rq.textContent('body')).includes(roomId))
+    await fillForm(rq, { project: '試験工事', partNo: 'Z9-F0001', inspMethod: 'UT' })
+    ok('UT で溶接線が空のままでは送信できない(入力欄の検査)', await rq.evaluate(() => document.querySelector('[data-field="weldNo"]').matches(':invalid')))
+    await fillForm(rq, { weldNo: 'W-01', lot: 'LF1', qty: '8', dept: '部門B', title: 'テスト件名', dueDate: dueC3, priority: '至急', note: 'テスト備考' })
+    ok('溶接線を入れると送信できる', !(await rq.evaluate(() => document.querySelector('[data-field="weldNo"]').matches(':invalid'))))
+    await rq.setInputFiles('[data-testid="form-files"]', pngPath)
+    await rq.waitForSelector('[data-testid="form-gallery"] .gallery__item')
+    await rq.click('[data-testid="form-submit"]')
+    no3 = (await (await rq.waitForSelector('[data-testid="form-no"]')).textContent()).trim()
     ok(`依頼フォーム送信 → gembase の受付番号 (${no3})`, NO_RE.test(no3))
     ok('受付番号は同じ日の連番で進む(1 件目の次)', no3.slice(0, 8) !== no1.slice(0, 8) || Number(no3.slice(9)) === Number(no1.slice(9)) + 1)
     in3 = g.intakes().find((r) => itemValue(r, 'target_id') === 'Z9-F0001')
@@ -968,11 +992,12 @@ try {
     ok('受付の board_url はフォームのカードへのリンク', g.valueOf(in3, 'board_url') === `${BASE}/b/${roomId}?card=${c3}`)
     const img = await a.evaluate((id) => window.__qcEditor.getShape(id), card.linkedShapeIds[0])
     ok('添付画像が元サイズ比で置かれる', img && img.type === 'image' && img.w === 200 && img.h === 100)
-    await b.screenshot({ path: join(shotDir, 'e2e-form-done.png') })
-    await b.click('[data-testid="form-again"]')
-    await b.waitForSelector('[data-testid="request-form"]')
-    ok('続けて依頼するとき、工事名・依頼者・部門は残り、品番は空になる', (await b.inputValue('[data-field="project"]')) === '試験工事' && (await b.inputValue('[data-field="dept"]')) === '部門B' && (await b.inputValue('[data-field="partNo"]')) === '')
-    await b.screenshot({ path: join(shotDir, 'e2e-form.png') })
+    att3 = img.src
+    await rq.screenshot({ path: join(shotDir, 'e2e-form-done.png') })
+    await rq.click('[data-testid="form-again"]')
+    await rq.waitForSelector('[data-testid="request-form"]')
+    ok('続けて依頼するとき、工事名・依頼者・部門は残り、品番は空になる', (await rq.inputValue('[data-field="project"]')) === '試験工事' && (await rq.inputValue('[data-field="dept"]')) === '部門B' && (await rq.inputValue('[data-field="partNo"]')) === '')
+    await rq.screenshot({ path: join(shotDir, 'e2e-form.png') })
   }
 
   // gembase が止まっているとき: 送信待ちのまま待ち、戻ると 1 件だけ作る
@@ -981,17 +1006,17 @@ try {
   {
     const before = g.intakes().length
     g.setDown(true)
-    await fillForm(b, { partNo: 'Z9-F0002', inspMethod: '外観', dueDate: dueC3 })
-    await b.click('[data-testid="form-submit"]')
-    await b.waitForSelector('[data-testid="form-wait"]', { timeout: 40000 }) // 番号を最大 10 秒待ってから、送信待ちの画面になる
-    ok('gembase が止まっていると、フォームは「受付番号は付きしだい表示」と 送信待ち の札を出す', /付きしだい/.test(await b.textContent('[data-testid="form-wait"]')) && /送信待ち/.test(await b.textContent('[data-testid="form-state"]')))
+    await fillForm(rq, { partNo: 'Z9-F0002', inspMethod: '外観', dueDate: dueC3 })
+    await rq.click('[data-testid="form-submit"]')
+    await rq.waitForSelector('[data-testid="form-wait"]', { timeout: 40000 }) // 番号を最大 10 秒待ってから、送信待ちの画面になる
+    ok('gembase が止まっていると、フォームは「受付番号は付きしだい表示」と 送信待ち の札を出す', /付きしだい/.test(await rq.textContent('[data-testid="form-wait"]')) && /送信待ち/.test(await rq.textContent('[data-testid="form-state"]')))
     ok('止まっている間、受付は作られず、作成の送信は 503 で断られ続ける', g.intakes().length === before && g.calls.some((x) => x.method === 'POST' && x.status === 503))
     c4 = await waitFor(() => a.evaluate(() => window.__qcEditor.getShapes().find((s) => s.type === 'request-card' && s.partNo === 'Z9-F0002')?.id ?? null))
     ok('カードは 送信待ち で、番号が無く、ボードには出ている', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.syncState === '送信待ち' && k.no === '' && k.gembaseId === '' }, c4)))
     // 戻ったあとの最初の作成は、受付はできるが応答が届かない → 次の再送は同じ clientKey で、既にある受付が返る
     g.loseNextResponse()
     g.setDown(false)
-    const no4 = (await (await b.waitForSelector('[data-testid="form-no"]', { timeout: 60000 })).textContent()).trim()
+    const no4 = (await (await rq.waitForSelector('[data-testid="form-no"]', { timeout: 60000 })).textContent()).trim()
     ok(`gembase が戻るとフォームの画面に受付番号が出る (${no4})`, NO_RE.test(no4))
     const made = g.intakes().filter((r) => itemValue(r, 'target_id') === 'Z9-F0002')
     in4 = made[0]
@@ -1004,22 +1029,92 @@ try {
     const hmacOf = (key) => 'board:' + createHmac('sha256', Buffer.from(key, 'utf8')).update(`${roomId}\n${c4}`).digest('hex').slice(0, 40)
     ok('clientKey の鍵は data/client-key(Cookie の鍵 data/secret ではない)', in4.clientKey === hmacOf(keyText) && in4.clientKey !== hmacOf(readFileSync(join(dataDir, 'secret'), 'utf8').trim()))
     ok('カードにも番号が付き、同期済みになる', await waitFor(() => a.evaluate(([id, no]) => { const k = window.__qcEditor.getShape(id); return k.no === no && k.syncState === '' }, [c4, no4])))
-    // B をボードに戻す
-    await b.goto(`${BASE}/b/${roomId}`)
-    await b.waitForFunction(() => !!window.__qcEditor && document.querySelector('.dot--online'))
+  }
+
+  // 依頼者(B2): 部屋を開く入口はすべて 403。フォームの一巡(番号待ち・自分のカードの読み)と、自分の添付だけが通る
+  {
+    const rq2 = await cookieOf(rq)
+    const rq1 = await loginCookie('requester1')
+    const adminCookie = await cookieOf(a)
+    const me2 = await (await api('/api/auth/me', { cookie: rq2 })).json()
+    ok(`依頼者の役割は member で、管理者ではない (${me2.name}/${me2.role})`, me2.name === 'requester2' && me2.role === 'member')
+    // 部屋・履歴・版・雛形・管理: 依頼者は 403(あるのは確かめた上で。管理者では通る)
+    const versionId = (await (await api(`/api/rooms/${roomId}/versions`, { method: 'POST', cookie: adminCookie, body: { name: 'B2 の試験' } })).json()).id
+    const tplId = (await (await api('/api/templates', { method: 'POST', cookie: adminCookie, body: { name: 'B2 の試験', shapes: [{ id: 's_b2', type: 'note', x: 0, y: 0, text: 'b2' }] } })).json()).id
+    ok('管理者では 部屋の一覧・カードの一覧・履歴・版の一覧・雛形の一覧が読める(対照)', (await Promise.all([api('/api/rooms', { cookie: adminCookie }), api(`/api/rooms/${roomId}/requests`, { cookie: adminCookie }), api(`/api/rooms/${roomId}/history`, { cookie: adminCookie }), api(`/api/rooms/${roomId}/versions`, { cookie: adminCookie }), api('/api/templates', { cookie: adminCookie })])).every((r) => r.status === 200) && !!versionId && !!tplId)
+    const reads = { '部屋の一覧': '/api/rooms', 'カードの一覧': `/api/rooms/${roomId}/requests`, '履歴': `/api/rooms/${roomId}/history`, '履歴(カード指定)': `/api/rooms/${roomId}/history?shapeId=${c3}`, '版の一覧': `/api/rooms/${roomId}/versions`, '雛形の一覧': '/api/templates' }
+    for (const who of [['requester2', rq2], ['requester1', rq1]]) {
+      const st = Object.fromEntries(await Promise.all(Object.entries(reads).map(async ([k, path]) => [k, (await api(path, { cookie: who[1] })).status])))
+      ok(`依頼者(${who[0]})の読み取りはすべて 403: ${JSON.stringify(st)}`, Object.values(st).every((x) => x === 403))
+    }
+    const writes = [
+      ['部屋の作成', 'POST', '/api/rooms', { name: '依頼者の部屋' }],
+      ['版の保存', 'POST', `/api/rooms/${roomId}/versions`, { name: '依頼者の版' }],
+      ['版の復元', 'POST', `/api/rooms/${roomId}/versions/${versionId}/restore`, undefined],
+      ['版の削除', 'DELETE', `/api/rooms/${roomId}/versions/${versionId}`, undefined],
+      ['雛形の保存', 'POST', '/api/templates', { name: '依頼者の雛形', shapes: [{ id: 's_x', type: 'note', x: 0, y: 0, text: 'x' }] }],
+      ['雛形の削除', 'DELETE', `/api/templates/${tplId}`, undefined],
+      ['カードを送る(止めたカードも)', 'POST', `/api/rooms/${roomId}/cards/${c1}/send`, undefined],
+      ['カードを送る(無いカード)', 'POST', `/api/rooms/${roomId}/cards/s_nothere/send`, undefined],
+      ['受付の操作', 'POST', `/api/rooms/${roomId}/cards/${c1}/intake-state`, { to: '取消', reason: '依頼者の操作' }],
+      ['バックアップ', 'POST', '/api/admin/backup', undefined],
+      ['自動アーカイブ', 'POST', '/api/admin/archive', { days: 0 }]
+    ]
+    const wst = Object.fromEntries(await Promise.all(writes.map(async ([k, method, path, body]) => [k, (await api(path, { method, cookie: rq2, body })).status])))
+    ok(`依頼者の書込・管理の API は、どれも 403: ${JSON.stringify(wst)}`, Object.values(wst).every((x) => x === 403))
+    ok('その 403 のあとも、版・雛形・受付・ほかのカードは変わらない', (await (await api(`/api/rooms/${roomId}/versions`, { cookie: adminCookie })).json()).some((v) => v.id === versionId) && (await (await api('/api/templates', { cookie: adminCookie })).json()).some((t) => t.id === tplId) && g.valueOf(intakeOf(in1.id), 'intake_state') === '確定' && (await cardField(a, c1, 'status')) === '受付')
+    await api(`/api/rooms/${roomId}/versions/${versionId}`, { method: 'DELETE', cookie: adminCookie })
+    await api(`/api/templates/${tplId}`, { method: 'DELETE', cookie: adminCookie })
+
+    // WebSocket(部屋の文書): upgrade を 403 で断る。管理者は繋がる(対照)
+    const upgrade = (cookie) =>
+      new Promise((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${PORT}/api/connect/${roomId}`, { headers: { cookie, origin: BASE } })
+        const t = setTimeout(() => { ws.terminate(); resolve('timeout') }, 8000)
+        ws.once('open', () => { clearTimeout(t); ws.close(); resolve('open') })
+        ws.once('unexpected-response', (_req, res) => { clearTimeout(t); resolve(res.statusCode) })
+        ws.once('error', () => undefined)
+      })
+    ok('依頼者の WebSocket(部屋の文書)は upgrade で 403 に断られる。管理者は繋がる', (await upgrade(rq2)) === 403 && (await upgrade(rq1)) === 403 && (await upgrade(adminCookie)) === 'open')
+    ok('依頼者の画面(ログイン・フォームの一巡)は、ここまで部屋の一覧(/api/rooms)を一度も読みに行っていない', roomListReads.length === 0)
+    // 画面: 依頼者が /b/<ボード> を開いても、ボードにならない(オンライン表示も図形も来ない)
+    const bp = await rqCtx.newPage()
+    await bp.goto(`${BASE}/b/${roomId}`)
+    await bp.waitForTimeout(3000)
+    ok('依頼者が /b/<ボード> を開いても、オンラインにならず、ボードの図形も来ない', (await bp.locator('.dot--online').count()) === 0 && (await bp.evaluate(() => window.__qcEditor?.getShapes?.().length ?? 0)) === 0)
+    await bp.close()
+
+    // カードの状態: 依頼者は自分が作ったカード(フォーム)だけ読める。ほかの人のカード・無いカードは同じ 403
+    const own = await api(`/api/rooms/${roomId}/cards/${c4}`, { cookie: rq2 })
+    const ownBody = await own.json()
+    ok(`自分が作ったカード(フォームで出した 番号待ち だったカード)は読め、番号が付いている (${ownBody.no})`, own.status === 200 && NO_RE.test(ownBody.no))
+    const others = [await api(`/api/rooms/${roomId}/cards/${c1}`, { cookie: rq2 }), await api(`/api/rooms/${roomId}/cards/${c3}`, { cookie: rq1 }), await api(`/api/rooms/${roomId}/cards/s_nothere`, { cookie: rq2 }), await api(`/api/rooms/no-such-room/cards/${c3}`, { cookie: rq2 })]
+    ok(`ほかの人のカード・ボードの管理者のカード・無いカード・無いボードは、依頼者には同じ 403 (${others.map((r) => r.status)})`, others.every((r) => r.status === 403))
+    ok('管理者はどのカードも読める(対照)', (await api(`/api/rooms/${roomId}/cards/${c1}`, { cookie: adminCookie })).status === 200 && (await api(`/api/rooms/${roomId}/cards/s_nothere`, { cookie: adminCookie })).status === 404)
+
+    // 添付: 自分が上げた物だけ読める。他人の添付・管理者がボードへ入れた画像・無い id は 403。書き込みも、他人の id は 403
+    const attId = att3.split('/').pop()
+    const png1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    const put = (id, cookie) => fetch(`${BASE}/api/uploads/${id}`, { method: 'PUT', headers: { cookie, origin: BASE, 'content-type': 'image/png' }, body: png1 })
+    ok('自分の添付(requester2 がフォームで付けた画像)は読める。管理者も読める', (await api(att3, { cookie: rq2 })).status === 200 && (await api(att3, { cookie: adminCookie })).status === 200)
+    ok('他人(requester1)の添付の読み取りは 403', (await api(att3, { cookie: rq1 })).status === 403)
+    ok('管理者がボードへ入れた画像の読み取りは、依頼者には 403', (await api(imgSrc, { cookie: rq2 })).status === 403 && (await api(imgSrc, { cookie: adminCookie })).status === 200)
+    ok('無い id の読み取りは、依頼者には 403(有無が分からない)。管理者には 404', (await api('/api/uploads/no-such-upload', { cookie: rq2 })).status === 403 && (await api('/api/uploads/no-such-upload', { cookie: adminCookie })).status === 404)
+    const before = readFileSync(join(root, 'data', 'uploads', attId))
+    ok('他人の添付 id への上書きは 403 で、中身は変わらない', (await put(attId, rq1)).status === 403 && readFileSync(join(root, 'data', 'uploads', attId)).equals(before))
+    ok('管理者が上げた画像の id への上書きも、依頼者は 403', (await put(imgSrc.split('/').pop(), rq2)).status === 403)
+    ok('自分の id には上げ直せ、まだ誰も使っていない id にも上げられる(依頼者)', (await put(attId, rq2)).status === 200 && (await put('b2-fresh-id', rq2)).status === 200 && (await api('/api/uploads/b2-fresh-id', { cookie: rq2 })).status === 200 && (await api('/api/uploads/b2-fresh-id', { cookie: rq1 })).status === 403)
   }
 
   // 受付の操作(確定・差戻し・取消)は admin だけ。操作した人のアクセストークンで、gembase の受付に書く
   let adm
   {
     const guardRev = intakeOf(in1.id).revision
-    const denied = await api(`/api/rooms/${roomId}/cards/${c1}/intake-state`, { method: 'POST', cookie: await cookieOf(a), body: { to: '差戻し', reason: 'メンバーからの操作' } })
+    const denied = await api(`/api/rooms/${roomId}/cards/${c1}/intake-state`, { method: 'POST', cookie: await loginCookie('requester1'), body: { to: '差戻し', reason: 'メンバーからの操作' } })
     ok('requester は受付の操作を API でも断られる(403)で、受付は変わらない', denied.status === 403 && intakeOf(in1.id).revision === guardRev && g.valueOf(intakeOf(in1.id), 'intake_state') === '確定')
-    await a.evaluate((id) => window.__qcEditor.select(id), c1)
-    await a.waitForFunction((no) => document.querySelector('[data-testid="card-no"]')?.textContent === no, no1)
-    ok('requester の画面には 確定・差戻し・取消 の操作が出ない', (await a.locator('[data-testid="intake-actions"]').count()) === 0)
+    // 画面の出し分け(依頼者の画面に操作が出ない)は、依頼者がボードを開けないので成り立たない: 依頼者(B2)の節で、ボードへの入口が閉じていることを見ている
 
-    adm = await open('admin1')
+    adm = await open('admin3')
     await adm.evaluate((id) => window.__qcEditor.select(id), c1)
     await adm.waitForSelector('[data-testid="intake-actions"]')
     ok('admin の画面には、確定の受付に 差戻し・取消 が出る(確定は出ない)', (await adm.locator('[data-testid="intake-actions"] button').allTextContents()).join() === '差戻し,取消')
@@ -1030,10 +1125,10 @@ try {
     await adm.click('[data-testid="intake-send"]')
     ok('admin が差戻す → 全員のカードが 差戻し になる', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.status === '差戻し' && k.intakeState === '差戻し' }, c1), 20000, '差戻し'))
     const back = intakeOf(in1.id)
-    ok('gembase の受付に 差戻し と理由が書かれ、書いたのは admin1 のトークン(版は読んだ版で書く)', g.valueOf(back, 'intake_state') === '差戻し' && g.valueOf(back, 'return_reason') === 'テスト用の差戻し理由' && g.valueOf(back, 'sorted_at') === '' && g.valueOf(back, 'updated_by') === 'admin1')
-    const put = lastCall((x) => x.method === 'PUT' && x.who === 'bearer:admin1')
+    ok('gembase の受付に 差戻し と理由が書かれ、書いたのは admin3 のトークン(版は読んだ版で書く)', g.valueOf(back, 'intake_state') === '差戻し' && g.valueOf(back, 'return_reason') === 'テスト用の差戻し理由' && g.valueOf(back, 'sorted_at') === '' && g.valueOf(back, 'updated_by') === 'admin3')
+    const put = lastCall((x) => x.method === 'PUT' && x.who === 'bearer:admin3')
     ok('差戻しで書いたのは状態・理由・仕分け日時だけ', put.codes.slice().sort().join() === 'intake_state,return_reason,sorted_at' && put.sentRevision !== null)
-    ok('カードの札(差戻し)が requester の画面にも出る', await waitFor(async () => (await a.locator('[data-testid="card-status"]').textContent()) === '差戻し' && (await a.locator('[data-testid="intake-badge"]').textContent()) === '差戻し'))
+    ok('カードの札(差戻し)が板を使っている別の人(A)の画面にも出る', await waitFor(async () => (await a.locator('[data-testid="card-status"]').textContent()) === '差戻し' && (await a.locator('[data-testid="intake-badge"]').textContent()) === '差戻し'))
     ok('差戻したあと、admin は 確定 に戻せる(差戻しの受付は 確定・取消)', (await adm.locator('[data-testid="intake-actions"] button').allTextContents()).join() === '確定,取消')
     await adm.click('[data-testid="intake-確定"]')
     ok('確定に戻すと、カードは 受付 に戻る', await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.status === '受付' && k.intakeState === '確定' }, c1), 20000, '確定に戻す') && g.valueOf(intakeOf(in1.id), 'intake_state') === '確定')
@@ -1082,7 +1177,7 @@ try {
       await waitFor(() => a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.note === 'テスト備考' && k.syncState === '' && /^gembase が変更を断りました: .*ロックされていて/.test(k.syncError) }, c3), 20000, 'RECORD_LOCKED で元に戻る')
     )
     ok('元に戻したことは B のカードにも届く', await waitFor(() => b.evaluate((id) => window.__qcEditor.getShape(id).note === 'テスト備考', c3)))
-    ok('断られた PUT は本人のトークンで、変えた欄(備考)だけを送っていて、受付は変わらない', (() => { const x = lastCall((y) => y.method === 'PUT' && y.id === in3.id && y.status === 403); return x.who === 'bearer:requester1' && x.codes.join() === 'note' && g.valueOf(intakeOf(in3.id), 'note') === 'テスト備考' })())
+    ok('断られた PUT は本人のトークンで、変えた欄(備考)だけを送っていて、受付は変わらない', (() => { const x = lastCall((y) => y.method === 'PUT' && y.id === in3.id && y.status === 403); return x.who === 'bearer:admin1' && x.codes.join() === 'note' && g.valueOf(intakeOf(in3.id), 'note') === 'テスト備考' })())
     ok('サイドバーの札にも理由が出る', /gembase が変更を断りました/.test(await a.locator('[data-testid="sync-badge"]').textContent()))
     await a.fill(field('note'), 'ロックされない直し')
     ok('そのあと直せば通る(備考が受付に届き、札が消える)', await waitFor(() => g.valueOf(intakeOf(in3.id), 'note') === 'ロックされない直し' && a.evaluate((id) => { const k = window.__qcEditor.getShape(id); return k.syncState === '' && k.syncError === '' }, c3)))
@@ -1131,7 +1226,7 @@ try {
     await anon.goto(url3)
     await anon.waitForSelector('input[autocomplete="username"]')
     ok('ログインしていないと、ログイン画面に送られる(戻り先付き)', /[?&]next=/.test(anon.url()))
-    await anon.fill('input[autocomplete="username"]', 'requester2')
+    await anon.fill('input[autocomplete="username"]', 'admin2')
     await anon.fill('input[type="password"]', PW)
     await anon.click('button[type="submit"]')
     await anon.waitForFunction(() => !!window.__qcEditor && document.querySelector('.dot--online'))
@@ -1164,11 +1259,11 @@ try {
     const h1 = await histOf(c1)
     const h3 = await histOf(c3)
     const users = new Set([...h1, ...h3].map((h) => h.user))
-    ok(`履歴 ${h1.length + h3.length} 件(カード 2 枚ぶん)、操作者: ${[...users].join(',')}`, h1.length > 5 && h3.length > 3 && users.has('requester1') && users.has('requester2') && users.has('admin1') && users.has('system') && !users.has('server'))
+    ok(`履歴 ${h1.length + h3.length} 件(カード 2 枚ぶん。requester2 はフォームの依頼者)、操作者: ${[...users].join(',')}`, h1.length > 5 && h3.length > 3 && users.has('admin1') && users.has('requester2') && users.has('admin3') && users.has('system') && !users.has('server'))
     ok('履歴に gembase の受付番号の書込(system)が残る', h1.some((h) => h.user === 'system' && h.action === 'update' && h.fields.no === no1))
-    ok('履歴に一覧セル編集(requester1: 品番)が残る', h1.some((h) => h.user === 'requester1' && h.action === 'update' && h.fields.partNo === 'SHEET-EDIT'))
-    ok('履歴に admin1 の差戻し(受付の状態)が残る', h1.some((h) => h.user === 'admin1' && h.action === 'update' && h.fields.intakeState === '差戻し'))
-    ok('守る欄の書き換え(requester2)は、その人の変更として履歴に載らず、サーバーの戻し(system)だけが残る', !h3.some((h) => h.user === 'requester2' && h.action === 'update' && ['no', 'status', 'gembaseId', 'intakeState', 'syncState'].some((k) => k in h.fields)) && h3.some((h) => h.user === 'system' && h.action === 'update' && h.fields.no === no3))
+    ok('履歴に一覧セル編集(admin1: 品番)が残る', h1.some((h) => h.user === 'admin1' && h.action === 'update' && h.fields.partNo === 'SHEET-EDIT'))
+    ok('履歴に admin3 の差戻し(受付の状態)が残る', h1.some((h) => h.user === 'admin3' && h.action === 'update' && h.fields.intakeState === '差戻し'))
+    ok('守る欄の書き換え(admin2)は、その人の変更として履歴に載らず、サーバーの戻し(system)だけが残る', !h3.some((h) => h.user === 'admin2' && h.action === 'update' && ['no', 'status', 'gembaseId', 'intakeState', 'syncState'].some((k) => k in h.fields)) && h3.some((h) => h.user === 'system' && h.action === 'update' && h.fields.no === no3))
     await a.evaluate((id) => window.__qcEditor.select(id), c1)
     await a.waitForSelector('[data-testid="card-editor"]')
     await a.click('[data-testid="toggle-history"]')
@@ -1182,7 +1277,7 @@ try {
   // バックアップと自動アーカイブ(管理者 API)
   {
     const admin = await loginCookie('admin1')
-    const member = await cookieOf(a)
+    const member = await loginCookie('requester1')
     ok('requester は管理者 API(バックアップ・自動アーカイブ)を呼べない', (await api('/api/admin/backup', { method: 'POST', cookie: member })).status === 403 && (await api('/api/admin/archive', { method: 'POST', cookie: member, body: { days: 0 } })).status === 403)
     const r = await (await api('/api/admin/backup', { method: 'POST', cookie: admin })).json()
     ok(`バックアップ作成 ${r.dest}`, r.dest && existsSync(join(r.dest, 'rooms')) && readdirSync(join(r.dest, 'rooms')).some((f) => f.endsWith('.yjs')) && !existsSync(join(r.dest, 'secret')))
@@ -1251,7 +1346,7 @@ trailer << /Root 1 0 R >>
 
   // タブレット幅: サイドバーが折りたたまれ、2 本指でピンチズームできる
   {
-    const page = await open('requester1', { viewport: { width: 800, height: 700 }, hasTouch: true })
+    const page = await open('admin1', { viewport: { width: 800, height: 700 }, hasTouch: true })
     ok('狭い画面ではサイドバーが閉じている', (await page.locator('.app[data-sidebar="false"]').count()) === 1)
     await page.click('[data-testid="toggle-sidebar"]')
     ok('☰ でサイドバーが開く', (await page.locator('.app[data-sidebar="true"]').count()) === 1)
@@ -1292,7 +1387,7 @@ trailer << /Root 1 0 R >>
 
   // 開き直しても内容が残る(ログインし直して、同じボードへ入る)
   {
-    const page = await open('requester1')
+    const page = await open('admin1')
     const n = await waitFor(() => page.evaluate(() => { const n = window.__qcEditor.getShapes().length; return n > 0 ? n : null }))
     ok(`再接続で図形が復元される (${n} 件)`, n >= 4)
     ok('再接続でも、カードの受付番号と受付への紐付けが残っている', await waitFor(() => page.evaluate(([id, no, gid]) => { const k = window.__qcEditor.getShape(id); return !!k && k.no === no && k.gembaseId === gid && k.syncState === '' }, [c1, no1, in1.id])))
