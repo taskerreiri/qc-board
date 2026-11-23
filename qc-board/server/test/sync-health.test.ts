@@ -108,3 +108,78 @@ test('gembase が止まっている(5xx)は種類 unavailable。ログは 1 回�
     assert.equal(lines(), 3)
   })
 })
+
+// ---- 部屋ごとの失敗(③-A10 follow-up) ---------------------------------------------------------
+/** 受付が別々の部屋に 1 件ずつ(gembase の受付 id は '1' と '2')。どちらも読み戻せる状態 */
+async function setupTwoRooms(h: Harness): Promise<{ roomA: Awaited<ReturnType<Harness['newRoom']>>; roomB: Awaited<ReturnType<Harness['newRoom']>> }> {
+  h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+  const roomA = await h.newRoom()
+  const roomB = await h.newRoom()
+  await linkedCard(h, new Client(roomA, user('試験者A', 'sid-a')), 's1')
+  await linkedCard(h, new Client(roomB, user('試験者A', 'sid-a')), 's2')
+  assert.equal(roomA.getCard('s1')!.gembaseId, '1')
+  assert.equal(roomB.getCard('s2')!.gembaseId, '2')
+  return { roomA, roomB }
+}
+const only = (id: string) => (_n: number, call: { app: string; query: string }) =>
+  call.app === 'intake' && call.query.includes(`"${id}"`) ? new GembaseError('rejected', 401, 'UNAUTHORIZED', 'token expired') : ('ok' as const)
+
+test('失敗は部屋ごとに持つ: 別の部屋の成功では消えない。始まりは一番古い失敗の時刻。自分の部屋が読めたときだけ消える', async () => {
+  await withHarness(async (h) => {
+    const { roomB } = await setupTwoRooms(h)
+    h.gembase.queryScript = only('1') // 部屋 A の受付だけ読めない。部屋 B は毎回読める
+    await h.clock.advance(60_000)
+    const startA = h.clock.t
+    await h.pull(roomB) // 部屋 B の成功が、A の失敗のあとに来る順にする
+    let s = h.sync.health()
+    assert.equal(s.pullFailing, true, '部屋 B が読めても、部屋 A の失敗は消えない')
+    assert.equal(s.pullFailingSince, iso(startA))
+
+    // 部屋 B も読めなくなる(あとから): 始まりは古い方(A)のまま
+    h.gembase.queryScript = (n, call) => (call.app === 'intake' ? new GembaseError('unavailable', 503, 'HTTP_503', 'down') : only('1')(n, call))
+    await h.clock.advance(60_000)
+    s = h.sync.health()
+    assert.equal(s.pullFailKind, 'unavailable', '一番古い失敗(A)の、いまの種類')
+    assert.equal(s.pullFailingSince, iso(startA))
+
+    // 部屋 A が読めるようになる(B はまだ)。始まりは B の失敗の時刻に変わる
+    h.gembase.queryScript = only('2')
+    await h.clock.advance(60_000)
+    await h.pull(roomB)
+    s = h.sync.health()
+    assert.equal(s.pullFailing, true)
+    assert.equal(s.pullFailKind, 'token')
+    assert.ok(s.pullFailingSince !== null && Date.parse(s.pullFailingSince) > startA)
+
+    h.gembase.queryScript = () => 'ok'
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().pullFailing, false)
+  })
+})
+
+test('受付に紐付いたカードが無くなった部屋の失敗は残らない(読むものが無いので、次の読み戻しで消える)', async () => {
+  await withHarness(async (h) => {
+    h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+    const roomA = await h.newRoom()
+    await linkedCard(h, new Client(roomA, user('試験者A', 'sid-a')), 's1')
+    h.gembase.queryScript = () => new GembaseError('rejected', 401, 'UNAUTHORIZED', 'token expired')
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().pullFailing, true)
+    roomA.shapes.delete('s1') // 紐付いたカードが 1 枚も無くなる
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().pullFailing, false, '古い失敗を出し続けない')
+  })
+})
+
+test('依頼の状態の失敗も部屋ごと: 別の部屋の依頼が読めても消えない', async () => {
+  await withHarness(async (h) => {
+    await setupTwoRooms(h)
+    h.gembase.queryScript = (_n, call) => (call.app === 'request' && call.query.includes('"1"') ? new GembaseError('rejected', 403, 'FORBIDDEN', 'no') : 'ok')
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().requestFailing, true)
+    assert.equal(h.sync.health().pullFailing, false)
+    h.gembase.queryScript = () => 'ok'
+    await h.clock.advance(60_000)
+    assert.equal(h.sync.health().requestFailing, false)
+  })
+})

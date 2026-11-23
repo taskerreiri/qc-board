@@ -30,6 +30,8 @@ export function networkFailureNote(e: unknown): string | null {
 // ---- gembase との読み戻しが止まっているときの知らせ ---------------------------------------
 /** /api/health の sync の、画面が使う部分(サーバーの SyncHealth の一部) */
 export interface SyncHealthView {
+  /** false = 失敗が猶予(5 分)を超えて続いている。知らせはこのときだけ出す */
+  ok: boolean
   lastPullOkAt: string | null
   pullFailing: boolean
   pullFailKind: string | null
@@ -47,7 +49,7 @@ const clock = (iso: string): string => {
  * 受付を読めないとき(ボード用トークンの失効・gembase の停止)は最後に読めた時刻つき。依頼の状態だけ読めないときは別の文
  */
 export function syncBannerText(h: SyncHealthView | null | undefined): string | null {
-  if (!h) return null
+  if (!h || h.ok) return null
   if (h.pullFailing) {
     const last = h.lastPullOkAt ? `最後の成功 ${clock(h.lastPullOkAt)}` : 'まだ読めていません'
     return `gembase と読み戻せていません(${last})。カードの状態が古い可能性があります`

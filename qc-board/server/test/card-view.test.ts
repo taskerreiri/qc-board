@@ -391,7 +391,7 @@ test('Landing: いつもログインの欄。文は「gembase と同じアカウ
 })
 
 // ---- syncBannerText(読み戻しが止まっているときの知らせ。③-A10) ----------------------
-const healthy = { lastPullOkAt: null, pullFailing: false, pullFailKind: null, requestFailing: false, requestFailKind: null }
+const healthy = { ok: true, lastPullOkAt: null, pullFailing: false, pullFailKind: null, requestFailing: false, requestFailKind: null }
 const hhmm = (iso: string): string => {
   const d = new Date(iso)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
@@ -403,18 +403,30 @@ test('syncBannerText: 読めている・health を読めていないときは nu
   assert.equal(syncBannerText({ ...healthy, lastPullOkAt: '2026-11-20T01:02:03.000Z' }), null)
 })
 
+test('syncBannerText: 失敗が始まっても、health の猶予(ok:false になるまで)の間は出さない。一時の失敗で脅さない', () => {
+  assert.equal(syncBannerText({ ...healthy, pullFailing: true, pullFailKind: 'unavailable' }), null)
+  assert.equal(syncBannerText({ ...healthy, requestFailing: true, requestFailKind: 'token' }), null)
+})
+
+test('BoardPage: 読み戻しの知らせは管理者のセッションだけが読む(依頼者・閲覧者には板の内部を見せない)', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/BoardPage.tsx', import.meta.url)), 'utf8')
+  assert.match(src, /user\.role !== 'admin'[\s\S]{0,80}return/)
+  const api = readFileSync(fileURLToPath(new URL('../../client/src/api.ts', import.meta.url)), 'utf8')
+  assert.ok(api.includes("fetch('/api/health/detail')"))
+})
+
 test('syncBannerText: 受付を読み戻せないときは最後の成功の時刻(HH:MM)つき。まだ一度も読めていなければ「まだ読めていません」', () => {
   const at = '2026-11-20T01:02:03.000Z'
-  const text = syncBannerText({ ...healthy, pullFailing: true, pullFailKind: 'token', lastPullOkAt: at })!
+  const text = syncBannerText({ ...healthy, ok: false, pullFailing: true, pullFailKind: 'token', lastPullOkAt: at })!
   assert.ok(text.includes('gembase と読み戻せていません'))
   assert.ok(text.includes(`最後の成功 ${hhmm(at)}`), text)
-  assert.ok(syncBannerText({ ...healthy, pullFailing: true, pullFailKind: 'unavailable' })!.includes('まだ読めていません'))
+  assert.ok(syncBannerText({ ...healthy, ok: false, pullFailing: true, pullFailKind: 'unavailable' })!.includes('まだ読めていません'))
 })
 
 test('syncBannerText: 依頼の状態だけ読めないときは別の文。受付も読めないときは受付の文が先', () => {
-  const only = syncBannerText({ ...healthy, requestFailing: true, requestFailKind: 'token' })!
+  const only = syncBannerText({ ...healthy, ok: false, requestFailing: true, requestFailKind: 'token' })!
   assert.ok(only.includes('依頼の状態を読めていません'))
-  const both = syncBannerText({ ...healthy, pullFailing: true, requestFailing: true })!
+  const both = syncBannerText({ ...healthy, ok: false, pullFailing: true, requestFailing: true })!
   assert.ok(both.includes('gembase と読み戻せていません'))
 })
 

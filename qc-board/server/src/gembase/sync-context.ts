@@ -153,10 +153,11 @@ export class SyncContext {
   private readonly states = new Map<string, CardState>()
   /** 同じ原因の失敗のログは続けて出さない(出した時刻。RELOG_MS たっても直らなければ、もう 1 回出す) */
   private readonly logged = new Map<string, number>()
-  /** 受付を最後に読めた時刻(0 = まだ無い)と、受付・依頼の今の失敗(読めていれば null) */
+  /** 受付を最後に読めた時刻(0 = まだ無い) */
   private lastPullOkAt = 0
-  private intakeFailure: PullFailure | null = null
-  private requestFailure: PullFailure | null = null
+  /** 受付・依頼の今の失敗。範囲(scope = 部屋 id)ごとに持つ: 別の部屋が読めても、その部屋の失敗は消えない */
+  private readonly intakeFailures = new Map<string, PullFailure>()
+  private readonly requestFailures = new Map<string, PullFailure>()
 
   constructor(readonly deps: BoardSyncDeps) {
     const sec = (v: number | undefined, fallback: number): number => (v !== undefined && v > 0 && Number.isFinite(v) ? v : fallback)
@@ -267,23 +268,31 @@ export class SyncContext {
   }
 
   // ---- 読み戻しの見える化(/api/health・画面の知らせ) ----
-  noteIntakeRead(e?: unknown): void {
+  noteIntakeRead(scope: string, e?: unknown): void {
     if (e === undefined) {
       this.lastPullOkAt = this.deps.now()
-      this.intakeFailure = null
-    } else this.intakeFailure = { kind: failureKind(e), since: this.intakeFailure?.since ?? this.deps.now() }
+      this.intakeFailures.delete(scope)
+    } else this.intakeFailures.set(scope, { kind: failureKind(e), since: this.intakeFailures.get(scope)?.since ?? this.deps.now() })
   }
 
-  noteRequestRead(e?: unknown): void {
-    if (e === undefined) this.requestFailure = null
-    else this.requestFailure = { kind: failureKind(e), since: this.requestFailure?.since ?? this.deps.now() }
+  noteRequestRead(scope: string, e?: unknown): void {
+    if (e === undefined) this.requestFailures.delete(scope)
+    else this.requestFailures.set(scope, { kind: failureKind(e), since: this.requestFailures.get(scope)?.since ?? this.deps.now() })
+  }
+
+  /** その範囲(部屋)の失敗の印を消す。読むものが無くなった(受付に紐付いたカードが 1 枚も無い)とき、古い失敗を残さないために使う */
+  clearReadFailures(scope: string): void {
+    this.intakeFailures.delete(scope)
+    this.requestFailures.delete(scope)
   }
 
   health(): SyncHealth {
     const now = this.deps.now()
     const iso = (ms: number): string => new Date(ms).toISOString()
-    const f = this.intakeFailure
-    const r = this.requestFailure
+    // 部屋ごとの失敗のうち、一番古い物(始まりが最も早い)を代表にする
+    const oldest = (m: Map<string, PullFailure>): PullFailure | null => [...m.values()].reduce<PullFailure | null>((a, b) => (a === null || b.since < a.since ? b : a), null)
+    const f = oldest(this.intakeFailures)
+    const r = oldest(this.requestFailures)
     const long = (x: PullFailure | null): boolean => x !== null && now - x.since >= PULL_FAIL_GRACE_MS
     return {
       ok: !long(f) && !long(r),

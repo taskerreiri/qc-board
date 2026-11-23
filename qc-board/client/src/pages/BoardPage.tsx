@@ -83,7 +83,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   // gembase との読み戻しが止まっていたら、部屋の上に知らせる(1 分ごとに /api/health を読む)
   const [syncNote, setSyncNote] = useState<string | null>(null)
   useEffect(() => {
-    if (!user) return
+    if (!user || user.role !== 'admin') return
     let alive = true
     const poll = () => {
       void fetchSyncHealth().then((h) => {
