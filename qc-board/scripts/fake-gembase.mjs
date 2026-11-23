@@ -267,6 +267,12 @@ export async function startFakeGembase({ down = false, tokens = null, now = Date
       for (const [code, value] of Object.entries(fields)) rec.fields[code] = { value: clone(value) }
       rec.revision = String(Number(rec.revision) + 1)
     },
+    /** gembase の側で受付が消えた(読み戻しで見つからず、ボードのカードが エラー になる) */
+    removeIntake(id) {
+      const i = records.findIndex((r) => r.app === 'intake' && r.id === String(id))
+      if (i < 0) throw new Error(`受付 ${id} がありません`)
+      records.splice(i, 1)
+    },
     /** その受付への次の PUT 1 回を 403 RECORD_LOCKED にする */
     lockNextPut(id, app = 'intake') {
       lockedPuts.add(`${app}\n${String(id)}`)

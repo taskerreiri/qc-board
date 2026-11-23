@@ -22,10 +22,10 @@ npm run typecheck    # tsc(client 用と server 用の 2 つ)
 npm run test:unit    # 単体・結合の試験(server/test/*.test.ts)。認証・Host/Origin・gembase との同期・ルート・起動・Windows 常駐の道具
 npm run build        # dist/client を作る
 npm start            # .env を読み込んで、ビルド済みを本番同様に起動(node --env-file-if-exists=.env)
-npm run test:security                  # 攻撃側の動きで守りを検証。30 項目
+npm run test:security                  # 攻撃側の動きで守りを検証。31 項目
 
 npx playwright-core install chromium   # 初回のみ
-npm run build && npm run test:e2e      # 作り物の gembase・Cognito で 2 ブラウザの同期を検証。231 項目
+npm run build && npm run test:e2e      # 作り物の gembase・Cognito で 2 ブラウザの同期を検証。268 項目
 node scripts/smoke-standalone.mjs      # 単一ファイル版の動作確認。20 項目
 ```
 

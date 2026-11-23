@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import type { BoardEditor } from './editor'
 import type { Point } from './types'
 import { useEditorSnapshot } from './hooks'
+import { confirmRemoveCards } from './confirmRemove'
 
 export interface MenuState {
   screen: Point
@@ -32,6 +33,7 @@ export function ContextMenu({ editor, state, onClose, onExport, onComment, onSav
   const anyLocked = sel.some((id) => snap.byId.get(id)?.locked)
   const anyGrouped = sel.some((id) => snap.byId.get(id)?.groupId)
   const ro = snap.readonly
+  const hasCard = sel.some((id) => snap.byId.get(id)?.type === 'request-card')
   const item = (label: string, fn: () => void, opts: { disabled?: boolean; key?: string; testid?: string } = {}) => (
     <button
       key={label}
@@ -52,10 +54,10 @@ export function ContextMenu({ editor, state, onClose, onExport, onComment, onSav
   return (
     <div className="menu" style={style} data-testid="context-menu" onContextMenu={(e) => e.preventDefault()}>
       {item('コピー', () => void editor.copy(), { disabled: !has, key: 'Ctrl+C', testid: 'menu-copy' })}
-      {item('切り取り', () => void editor.cut(), { disabled: !has || ro, key: 'Ctrl+X' })}
+      {item('切り取り', () => void editor.cut(), { disabled: !has || ro || hasCard, key: 'Ctrl+X' })}
       {item('貼り付け', () => void editor.paste(state.page), { disabled: ro, key: 'Ctrl+V', testid: 'menu-paste' })}
       {item('複製', () => editor.select(editor.duplicate(sel)), { disabled: !has || ro, key: 'Ctrl+D' })}
-      {item('削除', () => editor.deleteShapes(sel), { disabled: !has || ro || anyLocked, key: 'Del' })}
+      {item('削除', () => confirmRemoveCards(sel, snap.byId) && editor.deleteShapes(sel), { disabled: !has || ro || anyLocked, key: 'Del' })}
       <div className="menu__sep" />
       {item('最前面へ', () => editor.bringToFront(sel), { disabled: !has || ro, key: 'Ctrl+Shift+]', testid: 'menu-front' })}
       {item('前へ', () => editor.bringForward(sel), { disabled: !has || ro, key: 'Ctrl+]' })}

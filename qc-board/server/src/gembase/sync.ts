@@ -12,9 +12,9 @@ import { noteServerWrites, reconcileUrls } from './board-url'
 import { sweepCreates } from './create'
 import { pullCard, pullRoom, seedRoom } from './pull'
 import { noteClientEdit, retryUpdates } from './push'
-import { SyncContext, errName, type BoardSyncDeps, type SetTimer } from './sync-context'
+import { SyncContext, errName, type BoardSyncDeps, type SetTimer, type SyncHealth } from './sync-context'
 
-export type { BoardSyncConfig, BoardSyncDeps, SetTimer } from './sync-context'
+export type { BoardSyncConfig, BoardSyncDeps, SetTimer, SyncHealth } from './sync-context'
 
 /** 本番の setTimer。プロセスを止めない(unref) */
 export const realSetTimer: SetTimer = (fn, ms) => {
@@ -36,6 +36,8 @@ export interface BoardSync {
   pull(roomId: string): Promise<void>
   /** そのカード 1 枚を読み戻す(受付の確定・差戻し・取消のあと)。読めたら true。止まっている・読めない・部屋が無いときは false */
   pullCard(roomId: string, shapeId: string): Promise<boolean>
+  /** 読み戻しの状態(最後に読めた時刻・失敗中の印)。/api/health と画面の知らせに使う。失敗が数分続くと ok:false */
+  health(): SyncHealth
 }
 
 interface RoomLoop {
@@ -187,6 +189,9 @@ export function createBoardSync(deps: BoardSyncDeps): BoardSync {
     },
     pull(roomId) {
       return request(roomId, { pull: true })
+    },
+    health() {
+      return ctx.health()
     },
     async pullCard(roomId, shapeId) {
       if (!ctx.running) return false

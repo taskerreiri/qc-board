@@ -10,6 +10,13 @@ export function useEditor(): BoardEditor {
   return e
 }
 
+const NO_SUBSCRIBE = (): (() => void) => () => undefined
+
+/** エディタがまだ無い間は false。切れている間の読み取り専用(接続が戻れば false)を、パネルが読む(③-A58 follow-up) */
+export function useEditorReadonly(editor: BoardEditor | null): boolean {
+  return useSyncExternalStore(editor ? editor.subscribe : NO_SUBSCRIBE, () => (editor ? editor.getSnapshot().readonly : false))
+}
+
 /** エディタのスナップショットを購読する。セレクタは毎回呼ばれるので軽く保つ */
 export function useEditorSnapshot(editor: BoardEditor): EditorSnapshot {
   return useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)

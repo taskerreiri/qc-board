@@ -1,15 +1,15 @@
 import type { JSX } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
-import { fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
-import { isFatalPollError, isSyncStuck, pollCardNumber, syncBadge } from '../cardView'
+import { UploadAbortedError, fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
+import { attachProgressLabel, formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, pollCardNumber, syncBadge, type AttachProgress } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
 import { ErrorNote } from '../ErrorNote'
 
 type Attached = { id: string; name: string; w: number; h: number; src: string }
-type FormValues = Omit<RequestInput, 'images'>
+type FormValues = Omit<RequestInput, 'images' | 'submissionId'>
 
 const EMPTY_FORM: FormValues = {
   project: '',
@@ -36,7 +36,16 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const [form, setForm] = useState<FormValues>(EMPTY_FORM)
   const [images, setImages] = useState<Attached[]>([])
   const [busy, setBusy] = useState(false)
+  // 添付の変換・アップロードの最中(③-A66)。この間は送信を止める(上がった分だけが付いて完了画面になるのを防ぐ)
+  const [attaching, setAttaching] = useState<AttachProgress | null>(null)
+  // 今の添付の実行(中止すると番号が進み、前の実行の続きは何も書かない)と、その通信の中止用
+  const attachRun = useRef(0)
+  const attachAbort = useRef<AbortController | null>(null)
   const [error, setError] = useState<unknown>('')
+  // 提出の印。成功するまで(失敗しても)同じ物で送る: 応答だけ途中で切れて「もう一度」を押しても、サーバーが同じ依頼を返し、二重に受け付けない
+  const submission = useRef(newSubmissionId())
+  // 直前の送信が失敗したときの中身。そのあと欄や添付を直して送るなら新しい印にする(同じ印だと、前のカードの返事で済んでしまい、直しが届かない)
+  const failedSig = useRef<string | null>(null)
   const [done, setDone] = useState<{ id: string; no: string; syncState: string } | null>(null)
   // 完了画面: 番号がまだ付いていないときの、カードの今の状態と、読み取りの終わり方
   const [live, setLive] = useState<CardState | null>(null)
@@ -108,42 +117,76 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   }, [waiting, doneId, roomId, pollRun, startsStuck])
 
   const attach = async (files: FileList | null) => {
-    if (!files) return
+    if (!files || files.length === 0 || attaching) return
     setError('')
-    let expanded: File[] = []
+    const run = ++attachRun.current
+    const ctl = new AbortController()
+    attachAbort.current = ctl
+    const current = () => run === attachRun.current
+    setAttaching({ phase: 'convert', done: 0, total: 0, failed: 0 })
     try {
-      expanded = await expandFiles(Array.from(files))
-    } catch (e) {
-      setError(`PDF の変換に失敗しました: ${e instanceof Error ? e.message : String(e)}`)
-      return
-    }
-    for (const file of expanded) {
-      try {
-        const up = await uploadImage(file)
-        let w = 400
-        let h = 300
+      const { files: expanded, skipped, failed, truncated } = await expandFiles(Array.from(files))
+      if (!current()) return
+      const notes = [
+        ...failed.map((f) => `「${f.name}」: ${f.reason}`),
+        ...truncated.map((t) => `「${t.name}」は全 ${t.total} ページのうち先頭 ${t.imported} ページだけ添付しました`),
+        ...(skipped.length > 0 ? [`画像・PDF 以外は添付できません: ${skipped.map((n) => `「${n}」`).join('、')}`] : [])
+      ]
+      let done = 0
+      const lost: string[] = []
+      for (const file of expanded) {
+        if (!current()) return
+        setAttaching({ phase: 'upload', done, total: expanded.length, failed: lost.length })
         try {
-          const nat = await loadImageSize(up.src)
-          w = nat.w
-          h = nat.h
-        } catch {
-          /* サイズ不明なら既定 */
+          const up = await uploadImage(file, { signal: ctl.signal })
+          if (!current()) return
+          let w = 400
+          let h = 300
+          try {
+            const nat = await loadImageSize(up.src)
+            w = nat.w
+            h = nat.h
+          } catch {
+            /* サイズ不明なら既定 */
+          }
+          setImages((list) => [...list, { id: up.id, name: file.name, w, h, src: up.src }])
+        } catch (e) {
+          if (e instanceof UploadAbortedError || !current()) return
+          lost.push(`「${file.name}」: ${e instanceof Error ? e.message : String(e)}`)
         }
-        setImages((list) => [...list, { id: up.id, name: file.name, w, h, src: up.src }])
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
+        done++
       }
+      if (lost.length > 0) notes.push(`${lost.length} 枚を添付できませんでした(付いていません)`, ...lost)
+      if (notes.length > 0) setError(notes.join(' / '))
+    } finally {
+      if (current()) setAttaching(null)
     }
   }
 
+  // 「中止」: 待つのをやめて送信できるようにする。上げ終えた分だけが付いたままで、止まった 1 枚は付かない
+  const cancelAttach = () => {
+    attachRun.current++
+    attachAbort.current?.abort()
+    setAttaching(null)
+    setError('添付を中止しました(上げ終えた図面だけが付いています)')
+  }
+
   const submit = async () => {
+    if (attaching) return
     setBusy(true)
     setError('')
+    const sig = formSignature(form, images)
+    submission.current = pickSubmissionId(submission.current, failedSig.current, sig)
     try {
-      const r = await submitRequest(roomId, { ...form, images: images.map(({ id, name, w, h }) => ({ id, name, w, h })) })
+      const r = await submitRequest(roomId, { ...form, images: images.map(({ id, name, w, h }) => ({ id, name, w, h })), submissionId: submission.current })
+      failedSig.current = null
       setDone({ id: r.id, no: r.no, syncState: r.syncState })
     } catch (e) {
-      setError(e)
+      failedSig.current = sig
+      // 添付のファイルが失われていたら(掃除された・消えた)、その添付だけを外して、入力はそのまま残す
+      const lost = missingAttachmentIds(e)
+      if (lost.length > 0) setImages((list) => list.filter((im) => !lost.includes(im.id)))
+      setError(networkFailureNote(e) ?? e)
     } finally {
       setBusy(false)
     }
@@ -154,6 +197,8 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     setForm({ ...EMPTY_FORM, project: form.project, requester: form.requester, dept: form.dept })
     setImages([])
     setDone(null)
+    submission.current = newSubmissionId()
+    failedSig.current = null
   }
 
   if (!user) return <p className="muted center">読み込み中…</p>
@@ -330,7 +375,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
         </label>
         <label className="field">
           <span>図面・写真(画像・PDF、複数可)</span>
-          <input type="file" accept="image/*,application/pdf" multiple onChange={(e) => void attach(e.target.files)} data-testid="form-files" />
+          <input type="file" accept="image/*,application/pdf" multiple disabled={attaching !== null} onChange={(e) => void attach(e.target.files)} data-testid="form-files" />
         </label>
         {images.length > 0 && (
           <ul className="gallery" data-testid="form-gallery">
@@ -347,8 +392,13 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
             ))}
           </ul>
         )}
-        <button className="btn btn--primary btn--lg" type="submit" disabled={busy} data-testid="form-submit">
-          {busy ? '送信中…' : '依頼を送る'}
+        {attaching !== null && (
+          <button type="button" className="btn" onClick={cancelAttach} data-testid="form-attach-cancel">
+            中止(待たずに送る)
+          </button>
+        )}
+        <button className="btn btn--primary btn--lg" type="submit" disabled={busy || attaching !== null} data-testid="form-submit">
+          {busy ? '送信中…' : (attachProgressLabel(attaching) ?? '依頼を送る')}
         </button>
         <button type="button" className="link" onClick={() => navigate('/')}>
           ← ボード一覧

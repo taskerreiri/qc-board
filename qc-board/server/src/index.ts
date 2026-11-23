@@ -4,17 +4,23 @@ import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Auth, loadOrCreateSecret } from './auth'
-import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, UPLOAD_DIR, VERSION, resolveHost, resolvePublicUrl } from './config'
+import { AUTO_ARCHIVE_DAYS, BACKUP_DIR, BACKUP_INTERVAL_H, BACKUP_KEEP, BEHIND_HTTPS_PROXY, CLIENT_DIR, DATA_DIR, GEMBASE_PULL_SEC, GEMBASE_RETRY_SEC, PORT, REQUESTER_REQUESTS_PER_HOUR, UPLOAD_DIR, UPLOAD_ORPHAN_HOURS, VERSION, checkNumericEnv, resolveHost, resolvePublicUrl } from './config'
+import { sweepTemp } from './atomic-write'
+import { BackupStatus, errorName } from './backup-status'
 import { createGembaseClient } from './gembase/client'
 import { loadClientKey } from './gembase/client-key'
 import { readGembaseConfig, type GembaseConfig } from './gembase/config'
 import { createBoardSync, realSetTimer } from './gembase/sync'
+import { healthRoutes } from './health'
 import { backup } from './maintenance'
 import { originGuard } from './origin'
+import { HourlyQuota } from './quota'
 import { RoomManager } from './rooms'
 import { securityHeaders } from './security'
+import { sweepOrphanUploads } from './upload-sweep'
 import { adminRoutes } from './routes/admin'
 import { authRoutes } from './routes/auth'
+import { errorHandler } from './routes/error'
 import { intakeStateRoutes } from './routes/intake-state'
 import { roomRoutes } from './routes/rooms'
 import { templateRoutes } from './routes/templates'
@@ -29,6 +35,8 @@ function refuseToStart(why: string): never {
   process.exit(2)
 }
 if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) refuseToStart('環境変数 PORT が 1〜65535 の整数ではありません')
+const numericProblem = checkNumericEnv(process.env)
+if (numericProblem) refuseToStart(numericProblem)
 let gembase: GembaseConfig
 let publicUrl: string
 let host: string
@@ -42,6 +50,8 @@ try {
 }
 
 await mkdir(UPLOAD_DIR, { recursive: true })
+// 前の起動が書込の途中で止まって取り残した一時ファイル(templates.json など)を片付ける(部屋のフォルダは RoomManager.init が片付ける)
+await sweepTemp(DATA_DIR)
 
 const rooms = new RoomManager(join(DATA_DIR, 'rooms'))
 await rooms.init()
@@ -69,15 +79,39 @@ const sync = createBoardSync({
 })
 
 // ---- 定期保守: バックアップ・自動アーカイブ ----------------------------------
+// 最後の試行・最後の成功を覚える(定期も手動も)。成功が長く無ければ /api/health が degraded になり、詳細は管理者の /api/health/detail に出る
+const backupStatus = new BackupStatus({ enabled: Boolean(BACKUP_DIR) && BACKUP_INTERVAL_H > 0, intervalHours: BACKUP_INTERVAL_H })
 async function runBackup(): Promise<string | null> {
   if (!BACKUP_DIR) return null
-  const dest = await backup(DATA_DIR, BACKUP_DIR, BACKUP_KEEP)
-  console.log(`[backup] ${dest}`)
-  return dest
+  try {
+    const dest = await backup(DATA_DIR, BACKUP_DIR, BACKUP_KEEP)
+    backupStatus.recordSuccess()
+    console.log(`[backup] ${dest}`)
+    return dest
+  } catch (err) {
+    backupStatus.recordFailure(err)
+    throw err
+  }
 }
+// 失敗の文(絶対パス入り)はログにも出さず、種類の名前だけ(状態は health に出る)
+const onBackupFailed = (err: unknown): void => console.error('[backup] failed', errorName(err))
 if (BACKUP_DIR && BACKUP_INTERVAL_H > 0) {
-  setInterval(() => runBackup().catch((err) => console.error('[backup] failed', err)), BACKUP_INTERVAL_H * 3600_000).unref()
-  setTimeout(() => runBackup().catch((err) => console.error('[backup] failed', err)), 5000).unref()
+  setInterval(() => runBackup().catch(onBackupFailed), BACKUP_INTERVAL_H * 3600_000).unref()
+  setTimeout(() => runBackup().catch(onBackupFailed), 5000).unref()
+}
+// どのボードにも結びつかない添付(依頼者が上げたまま、依頼を出さなかった物)を、一定時間のあとに掃除する。1 時間ごと
+{
+  const tick = (): void => {
+    sweepOrphanUploads(
+      { uploadDir: UPLOAD_DIR, ownerDir: join(DATA_DIR, 'upload-owners'), roomsDir: join(DATA_DIR, 'rooms'), templatesFile: join(DATA_DIR, 'templates.json') },
+      UPLOAD_ORPHAN_HOURS * 3600_000
+    )
+      .then((n) => n && console.log(`[uploads] 結びつかない添付を ${n} 件消しました`))
+      // 参照の元を読めなければ何も消さない。文(絶対パス入り)は出さず種類だけ
+      .catch((err) => console.error('[uploads] sweep failed', errorName(err)))
+  }
+  setInterval(tick, 3600_000).unref()
+  setTimeout(tick, 60_000).unref()
 }
 if (AUTO_ARCHIVE_DAYS > 0) {
   const tick = () =>
@@ -90,18 +124,19 @@ if (AUTO_ARCHIVE_DAYS > 0) {
 }
 
 const app = express()
+// Windows の常駐(run.ps1・npm start)は NODE_ENV を設定しない。既定の development のままだと、万一の例外応答にスタックトレースが出る
+app.set('env', 'production')
 app.disable('x-powered-by')
 if (BEHIND_HTTPS_PROXY) app.set('trust proxy', 1)
 // Host と Origin の検査(同じ端末の別の頁から Cookie 付きで届く操作を断つ)。静的配信を含む全部の要求に掛けるので一番手前に置く
 app.use(originGuard(publicUrl, PORT))
 // CSP などのセキュリティヘッダ。前段(Caddy)が居ない社内 LAN 構成でも効くよう、アプリ自身が付ける
 app.use(securityHeaders(BEHIND_HTTPS_PROXY))
-// 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要、内容は最小限)
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: VERSION, rooms: rooms.openCount() })
-})
+// 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要で、ok は「プロセスが生きている」。
+// 壊れた部屋・gembase の不調は degraded と件数で知らせ、ok は落とさない。詳細は管理者だけの /api/health/detail)
+app.use(healthRoutes(auth, { rooms, sync, backup: backupStatus, version: VERSION }))
 app.use(authRoutes(auth))
-app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl }))
+app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl, requestQuota: new HourlyQuota(REQUESTER_REQUESTS_PER_HOUR) }))
 app.use(intakeStateRoutes(auth, rooms, { gembase: gembaseClient, sync }))
 app.use(templateRoutes(auth))
 app.use(versionRoutes(auth, rooms))
@@ -112,7 +147,8 @@ app.use(uploadRoutes(auth))
 if (existsSync(CLIENT_DIR)) {
   app.use(express.static(CLIENT_DIR))
   app.get(/^\/(?!api\/).*/, (_req, res) => {
-    res.sendFile(join(CLIENT_DIR, 'index.html'))
+    // root を分けて渡す(置き場の絶対パスに「.」で始まるフォルダがあると、絶対パスのままでは 404 になる)
+    res.sendFile('index.html', { root: CLIENT_DIR })
   })
 } else {
   app.get('/', (_req, res) => {
@@ -121,6 +157,9 @@ if (existsSync(CLIENT_DIR)) {
       .send('client がビルドされていません。開発時は `npm run dev` で Vite (5173) からアクセスしてください。')
   })
 }
+
+// 全部の道の最後。想定外の例外・壊れた URL・大きすぎる本体に、固定の文だけを返す(スタックトレースを出さない)
+app.use(errorHandler)
 
 const server = createServer(app)
 attachWebSocket(server, auth, rooms, { port: PORT, publicUrl })

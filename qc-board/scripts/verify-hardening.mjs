@@ -44,7 +44,9 @@ mkdirSync(DATA, { recursive: true })
 const cognito = await startFakeCognito({
   users: [
     { username: 'alice', password: PW, groups: ['requester'] },
-    { username: 'bob', password: PW, groups: ['requester'] }
+    { username: 'bob', password: PW, groups: ['requester'] },
+    // 部屋を開けるのは管理者だけ(B2)。依頼者に見えない物(無い id の 404・部屋の作成)の検査は、管理者の cookie で行う
+    { username: 'carol', password: PW, groups: ['inspection-admin'] }
   ]
 })
 const PORT = await freePort()
@@ -137,13 +139,18 @@ head('② アップロード検証')
 const c1 = await login('alice', PW)
 const cookie = (c1.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
 ok('正しい資格情報でログインできる(作り物の Cognito)', c1.status === 200 && !!cookie, `status=${c1.status}`)
+// 管理者(③ の遮断より前にログインしておく)
+const c2 = await login('carol', PW)
+const adminCookie = (c2.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
+ok('管理者でもログインできる(作り物の Cognito)', c2.status === 200 && !!adminCookie, `status=${c2.status}`)
 const put = (path, body, headers) => fetch(`${BASE}${path}`, { method: 'PUT', headers: { origin: BASE, ...headers }, body })
 {
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script></svg>')
   const r = await put('/api/uploads/evil.svg', svg, { cookie, 'content-type': 'image/svg+xml' })
   ok('SVG のアップロードを 415 で拒否する', r.status === 415, `status=${r.status}`)
-  const g = await fetch(`${BASE}/api/uploads/evil.svg`, { headers: { cookie } })
-  ok('拒否した SVG は保存されていない(404)', g.status === 404, `status=${g.status}`)
+  // 依頼者は、自分が上げていない id(保存されていない id も同じ)を 403 で断られ、有無が分からない(B2)ので、保存の有無は管理者で見る
+  const g = await fetch(`${BASE}/api/uploads/evil.svg`, { headers: { cookie: adminCookie } })
+  ok('拒否した SVG は保存されていない(404。管理者で確かめる)', g.status === 404, `status=${g.status}`)
 
   const html = Buffer.from('<html><script>alert(1)</script></html>')
   const rh = await put('/api/uploads/x.html', html, { cookie, 'content-type': 'text/html' })
@@ -200,16 +207,17 @@ head('④ 代理ログイン')
 // ---- ⑤ 別の Origin からの書込 ---------------------------------------------
 head('⑤ 別の Origin からの書込')
 {
-  // ③の遮断が解けないので、ログインは別の経路で作り直さず、②のセッション(cookie)をそのまま使う
-  const evil = await post('/api/rooms', { name: 'evil' }, { cookie, origin: 'http://evil.test' })
+  // ③の遮断が解けないので、ログインは別の経路で作り直さず、②のセッション(cookie)をそのまま使う。
+  // 部屋の作成は管理者だけ(B2)なので、依頼者の cookie では Origin 以前に役割で 403 になってしまう。Origin の検査だけを見るため、管理者の cookie で行う
+  const evil = await post('/api/rooms', { name: 'evil' }, { cookie: adminCookie, origin: 'http://evil.test' })
   ok('別の Origin の POST は 403', evil.status === 403, `status=${evil.status}`)
-  const sameHostOtherPort = await post('/api/rooms', { name: 'evil' }, { cookie, origin: `http://127.0.0.1:${PORT + 1}` })
+  const sameHostOtherPort = await post('/api/rooms', { name: 'evil' }, { cookie: adminCookie, origin: `http://127.0.0.1:${PORT + 1}` })
   ok('同じ端末の別ポートの頁からの POST も 403', sameHostOtherPort.status === 403, `status=${sameHostOtherPort.status}`)
-  const noOrigin = await fetch(`${BASE}/api/rooms`, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ name: 'evil' }) })
+  const noOrigin = await fetch(`${BASE}/api/rooms`, { method: 'POST', headers: { 'content-type': 'application/json', cookie: adminCookie }, body: JSON.stringify({ name: 'evil' }) })
   ok('Origin の無い POST も 403', noOrigin.status === 403, `status=${noOrigin.status}`)
   const loginFromElsewhere = await post('/api/auth/login', { username: 'alice', password: PW }, { origin: 'http://evil.test' })
   ok('別の Origin からのログインも 403', loginFromElsewhere.status === 403, `status=${loginFromElsewhere.status}`)
-  const good = await post('/api/rooms', { name: 'verify' }, { cookie })
+  const good = await post('/api/rooms', { name: 'verify' }, { cookie: adminCookie })
   ok('同じ Origin の POST は通る(検査が効いているだけで、道は生きている)', good.status === 201, `status=${good.status}`)
 }
 

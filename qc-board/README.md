@@ -89,7 +89,7 @@ server/src/
 - アーカイブ: 完了・取消のカードを一覧の「アーカイブ」でボードから外す。一覧(チェックで表示)には残る
 - 変更履歴: 誰がいつ何を変えたかをサーバーが `data/rooms/<id>.log.jsonl` に追記(5MB で 5 世代ローテーション)。カード編集画面の「変更履歴」と `GET /api/rooms/:id/history` で参照
 - 状態の丸め: gembase の受付と依頼の状態から 7 つの表示に丸める。規則は `server/src/gembase/mapping.ts` の `displayState` 1 箇所
-- バックアップ: `QC_BACKUP_DIR`(この PC のローカルのフォルダ)を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持、既定 14)。`data/secret` は入れず、`data/client-key` は入れる。手動は `npm run backup`(保存先は 引数 > `QC_BACKUP_DIR` > `backups`)、管理者 API `POST /api/admin/backup`
+- バックアップ: `QC_BACKUP_DIR`(この PC のローカルのフォルダ)を設定すると起動 5 秒後と `QC_BACKUP_INTERVAL_HOURS`(既定 24)ごとに `data/` をコピー(`QC_BACKUP_KEEP` 世代保持、既定 14、1 以上の整数)。コピーは `<日時>.partial` へ行い、全部できたときだけ `<日時>` に改名する(途中で失敗した半端な世代は残らず、世代数にも数えない)。失敗・成功が 24 時間(間隔が長ければ 間隔 + 1 時間)無いことは、管理者の `/api/health/detail` の `backup`(最後の試行・最後の成功)と管理者の画面の知らせに出て、認証なしの `/api/health` は `degraded` になる。`data/secret` は入れず、`data/client-key` は入れる。手動は `npm run backup`(保存先は 引数 > `QC_BACKUP_DIR` > `backups`)、管理者 API `POST /api/admin/backup`
 - 自動アーカイブ: `QC_AUTO_ARCHIVE_DAYS=N` で、完了・取消になってから(読み戻しがそれを見た時刻 `closedAt` から)N 日経ったカードを毎時アーカイブ。既定は 0(しない)。手動は `POST /api/admin/archive {days}`
 - PDF 図面: ドロップ・貼り付け・依頼フォーム添付で PDF をページごとに画像化して取り込む(ブラウザ側で変換、最大 10 ページ)
 - タブレット: 900px 以下でサイドバーを折りたたみ(☰)、2 本指でピンチズーム
@@ -131,7 +131,9 @@ npm run backup       # data/ を <QC_BACKUP_DIR か backups>/<日時>/ にコピ
 | `QC_GEMBASE_RETRY_SEC` / `QC_GEMBASE_PULL_SEC` | 30 / 60 | gembase への送り直しの間隔 / 状態を読み戻す間隔(秒) |
 | `QC_COGNITO_ENDPOINT` / `QC_COGNITO_JWKS_URI` | | **試験専用**(Cognito を作り物に差し替える)。本番の `.env` に書かない |
 | `QC_DATA_DIR` | data | ボード・画像・履歴の保存先 |
-| `QC_BACKUP_DIR` / `QC_BACKUP_KEEP` / `QC_BACKUP_INTERVAL_HOURS` | 無効 / 14 / 24 | 定期バックアップ |
+| `QC_REQUESTER_UPLOADS_PER_HOUR` / `QC_REQUESTER_UPLOAD_MB_PER_HOUR` / `QC_REQUESTER_REQUESTS_PER_HOUR` | 300 / 500 / 30 | 依頼者(管理者でない人)1 人あたり、1 時間に上げてよい添付の回数・合計 MB と、出してよい依頼フォームの件数。超えると 429(管理者には掛けない)。回数は 1 以上の整数、MB は 0 より大きい数 |
+| `QC_UPLOAD_ORPHAN_HOURS` | 168(7 日) | どのボード・版・雛形にも結びつかない添付を消すまでの時間(1 以上)。1 時間ごとに掃除する。ボードの保存ファイルを 1 つでも読めなければ何も消さない |
+| `QC_BACKUP_DIR` / `QC_BACKUP_KEEP` / `QC_BACKUP_INTERVAL_HOURS` | 無効 / 14 / 24 | 定期バックアップ。KEEP は 1 以上の整数、INTERVAL・`QC_AUTO_ARCHIVE_DAYS` は 0 以上の数(数として読めなければ起動を止める) |
 | `QC_AUTO_ARCHIVE_DAYS` | 0(無効) | 完了・取消カードの自動アーカイブまでの日数 |
 | `QC_BEHIND_HTTPS_PROXY` | | HTTPS の前段を置くときだけ `1`(Cookie に Secure、`X-Forwarded-*` を信用) |
 | `QC_FRAME_ANCESTORS` | 自分自身のみ | 別のサイトの iframe に載せるときだけ、そのオリジン |
@@ -147,8 +149,8 @@ npm run backup       # data/ を <QC_BACKUP_DIR か backups>/<日時>/ にコピ
 
 ```
 npm run test:unit       # 単体・結合の試験(認証・Host/Origin・gembase との同期・ルート・起動・Windows 常駐の道具)
-npm run test:security   # 上の設計どおりに守れているかを攻撃側の動きで検証(30 項目)
-npm run build && npm run test:e2e   # 2 ブラウザで同時編集・権限・gembase との同期を検証(231 項目)
+npm run test:security   # 上の設計どおりに守れているかを攻撃側の動きで検証(31 項目)
+npm run build && npm run test:e2e   # 2 ブラウザで同時編集・権限・gembase との同期を検証(268 項目)
 ```
 
 ```powershell
@@ -173,11 +175,11 @@ npm run test:e2e
 ```
 
 作り物の Cognito と作り物の gembase(どちらもこのスクリプトの中で立てる。本物には触れない)+ バックアップ先を指定してサーバーを起動し、
-2 つのブラウザで同じボードを開いて次を確認する(231 項目):
+2 つのブラウザで同じボードを開いて次を確認する(268 項目):
 同期(カード・ペン)、gembase の受付の作成と受付番号、取り消し/やり直し、スナップ・矢印の吸着と追従・描画途中のリアルタイム表示、相手の選択範囲・文字装飾・グループ/ロック・複数ページ・コメント、コピー/貼り付け・右クリック・整列・重なり順・微調整・直線/線種/矢頭/図形の種類/ラベル・PNG 保存・検索・追従、区画・ミニマップ・版の保存と復元・雛形、表(セル編集・Tab・行列の増減)・レーザーポインター・自作の雛形(保存・共有・権限)・画像のトリミングと解除、サイドバーと一覧セルの編集、検索・フィルタ、CSV 出力、画像アップロードとギャラリー、
 図面の紐付け、カードの欄の変更の gembase への送信(本人のトークン)と読み戻し、受付の確定・差戻し・取消、机の URL のリンク、読み取り専用の接続の書込拒否(サーバーで拒否)、未ログイン時の 401、
 一覧のキーボード移動・範囲コピー/貼り付け・一括変更・納期超過の強調・部門と期間の絞り込み・集計ビュー・表示列と列幅、
-依頼フォーム(画像添付・至急・受付番号表示)、変更履歴(操作者名)、削除(アーカイブ)と再表示、
+依頼フォーム(画像添付・至急・受付番号表示)、依頼者(B2: 部屋の一覧・部屋を開く入口の 403・WebSocket の upgrade 拒否・フォームの一巡・自分のカードと添付だけ読める)、変更履歴(操作者名)、削除(アーカイブ)と再表示、
 管理者 API の権限、バックアップ作成、自動アーカイブ、
 PDF の画像化、タブレット幅のサイドバーとピンチズーム、永続化と再接続時の復元、サーバーのログと保存データにトークン・パスワードが無いこと。
 `SHOT_DIR` を指定すると両画面のスクリーンショットを保存する。

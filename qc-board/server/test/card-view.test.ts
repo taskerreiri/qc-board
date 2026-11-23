@@ -6,14 +6,23 @@ import {
   cardParamRequested,
   intakeActions,
   isFatalPollError,
+  adminBannerLines,
+  missingAttachmentIds,
+  uploadFailureMessage,
+  formSignature,
+  networkFailureNote,
+  newSubmissionId,
+  pickSubmissionId,
   isSyncStuck,
   parseCardParam,
   pollCardNumber,
   recordHref,
   syncBadge,
+  syncBannerText,
   syncNote,
   type PollClock
 } from '../../client/src/cardView'
+import { ApiError } from '../../client/src/api'
 import { deskHref, webHref } from '../../shared/links'
 import { DISPLAY_STATES, LINK_SCHEMES, WS_SESSION_ENDED, type SyncState } from '../../shared/vocab'
 
@@ -384,4 +393,181 @@ test('Landing: いつもログインの欄。文は「gembase と同じアカウ
   assert.ok(src.includes('gembase と同じアカウントでログインします'))
   assert.ok(!src.includes('オープンモード'))
   assert.ok(!src.includes('users.json'))
+})
+
+// ---- syncBannerText(読み戻しが止まっているときの知らせ。③-A10) ----------------------
+const healthy = { ok: true, lastPullOkAt: null, pullFailing: false, pullFailKind: null, requestFailing: false, requestFailKind: null }
+const hhmm = (iso: string): string => {
+  const d = new Date(iso)
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+test('syncBannerText: 読めている・health を読めていないときは null(知らせない)', () => {
+  assert.equal(syncBannerText(null), null)
+  assert.equal(syncBannerText(undefined), null)
+  assert.equal(syncBannerText({ ...healthy, lastPullOkAt: '2026-11-20T01:02:03.000Z' }), null)
+})
+
+test('syncBannerText: 失敗が始まっても、health の猶予(ok:false になるまで)の間は出さない。一時の失敗で脅さない', () => {
+  assert.equal(syncBannerText({ ...healthy, pullFailing: true, pullFailKind: 'unavailable' }), null)
+  assert.equal(syncBannerText({ ...healthy, requestFailing: true, requestFailKind: 'token' }), null)
+})
+
+test('BoardPage: 読み戻しの知らせは管理者のセッションだけが読む(依頼者・閲覧者には板の内部を見せない)', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/BoardPage.tsx', import.meta.url)), 'utf8')
+  assert.match(src, /user\.role !== 'admin'[\s\S]{0,80}return/)
+  const api = readFileSync(fileURLToPath(new URL('../../client/src/api.ts', import.meta.url)), 'utf8')
+  assert.ok(api.includes("fetch('/api/health/detail')"))
+})
+
+test('syncBannerText: 受付を読み戻せないときは最後の成功の時刻(HH:MM)つき。まだ一度も読めていなければ「まだ読めていません」', () => {
+  const at = '2026-11-20T01:02:03.000Z'
+  const text = syncBannerText({ ...healthy, ok: false, pullFailing: true, pullFailKind: 'token', lastPullOkAt: at })!
+  assert.ok(text.includes('gembase と読み戻せていません'))
+  assert.ok(text.includes(`最後の成功 ${hhmm(at)}`), text)
+  assert.ok(syncBannerText({ ...healthy, ok: false, pullFailing: true, pullFailKind: 'unavailable' })!.includes('まだ読めていません'))
+})
+
+test('syncBannerText: 依頼の状態だけ読めないときは別の文。受付も読めないときは受付の文が先', () => {
+  const only = syncBannerText({ ...healthy, ok: false, requestFailing: true, requestFailKind: 'token' })!
+  assert.ok(only.includes('依頼の状態を読めていません'))
+  const both = syncBannerText({ ...healthy, ok: false, pullFailing: true, requestFailing: true })!
+  assert.ok(both.includes('gembase と読み戻せていません'))
+})
+
+// ---- 依頼フォームの提出の印(③-A12) --------------------------------------------------
+test('newSubmissionId: サーバーが受け付ける形(英数・_・-、8〜64 文字)で、呼ぶたびに違う', () => {
+  const ids = new Set(Array.from({ length: 50 }, () => newSubmissionId()))
+  assert.equal(ids.size, 50)
+  for (const id of ids) assert.match(id, /^[A-Za-z0-9_-]{8,64}$/)
+})
+
+test('networkFailureNote: 応答が届かなかった(fetch が投げた)ときだけ、受け付けられている可能性と再送の文を返す。サーバーの断り(ApiError)は null', () => {
+  const note = networkFailureNote(new TypeError('Failed to fetch'))
+  assert.ok(note && note.includes('受け付けられている場合があります') && note.includes('もう一度'), String(note))
+  assert.equal(networkFailureNote(new ApiError(400, '工事名を入れてください')), null)
+  assert.equal(networkFailureNote(new ApiError(401, 'x')), null)
+  assert.equal(networkFailureNote(''), null)
+})
+
+test('RequestForm: 提出の印は送信のたびに作り直さず、成功して「続けて依頼する」までは同じ物を送る', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/RequestForm.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('submissionId: submission.current'), '送信の本文に提出の印を入れる')
+  assert.ok(src.includes('useRef(newSubmissionId())'), '開いたときに 1 つ作る')
+  assert.ok(src.includes('submission.current = newSubmissionId()'), '続けて依頼するときだけ作り直す')
+})
+
+test('pickSubmissionId: 失敗した送信のあと、中身(欄・添付)が変わっていれば新しい印。変わっていなければ同じ印(再送は重ねない)。失敗がまだ無ければそのまま', () => {
+  const form = { project: '試験工事', note: 'a' }
+  const sig = formSignature(form, [{ id: 'u_1' }])
+  assert.equal(pickSubmissionId('sub_current_01', null, sig), 'sub_current_01', '失敗が無ければそのまま')
+  assert.equal(pickSubmissionId('sub_current_01', sig, sig), 'sub_current_01', '同じ中身の再送は同じ印')
+  const edited = pickSubmissionId('sub_current_01', sig, formSignature({ ...form, note: 'b' }, [{ id: 'u_1' }]))
+  assert.notEqual(edited, 'sub_current_01', '欄を直したら新しい印')
+  assert.match(edited, /^[A-Za-z0-9_-]{8,64}$/)
+  assert.notEqual(pickSubmissionId('sub_current_01', sig, formSignature(form, [{ id: 'u_1' }, { id: 'u_2' }])), 'sub_current_01', '添付を足したら新しい印')
+  assert.notEqual(pickSubmissionId('sub_current_01', sig, formSignature(form, [])), 'sub_current_01', '添付を外したら新しい印')
+})
+
+test('formSignature: 欄と添付の id・順が同じなら同じ、違えば違う(添付の見た目の名前や大きさは含めない)', () => {
+  const f = { a: '1', b: '2' }
+  assert.equal(formSignature(f, [{ id: 'u_1' }, { id: 'u_2' }]), formSignature({ ...f }, [{ id: 'u_1' }, { id: 'u_2' }]))
+  assert.notEqual(formSignature(f, [{ id: 'u_1' }, { id: 'u_2' }]), formSignature(f, [{ id: 'u_2' }, { id: 'u_1' }]))
+  assert.notEqual(formSignature(f, []), formSignature({ ...f, b: '3' }, []))
+})
+
+test('RequestForm: 失敗した送信の中身を覚え、直して送るときは pickSubmissionId で新しい印にする。成功・続けて依頼で忘れる', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/RequestForm.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('pickSubmissionId(submission.current, failedSig.current, sig)'))
+  assert.ok(src.includes('failedSig.current = sig'), '失敗したら、そのときの中身を覚える')
+  assert.ok(src.includes('failedSig.current = null'), '成功・続けて依頼で忘れる')
+})
+
+test('BoardPage: 依頼者(管理者でない人)が /b/<id> を開いたら、接続を始めず「依頼フォームから出してください」を出す', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/BoardPage.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('依頼フォームから出してください'))
+  assert.match(src, /if \(user\.role !== 'admin'\) \{?\s*return/)
+  // 部屋の一覧・設定を読む effect も管理者だけ(依頼者は 403 を受けない)
+  const effects = src.split('useEffect(').filter((e) => e.includes('listRooms()') || e.includes('fetchBoardConfig()'))
+  assert.equal(effects.length, 2)
+  for (const e of effects) assert.ok(e.includes("user.role !== 'admin'"), e.slice(0, 80))
+})
+
+// ---- adminBannerLines(管理者の画面の知らせ。③-A08・A10 follow-up) -------------------------------
+const calm = {
+  degraded: false,
+  roomStore: { failed: [], persistFailures: 0, persistFailing: false },
+  sync: { ok: true, lastPullOkAt: null, pullFailing: false, pullFailKind: null, requestFailing: false, requestFailKind: null }
+}
+
+test('adminBannerLines: 何も無ければ空・読めていない(null)ときも空', () => {
+  assert.deepEqual(adminBannerLines(null), [])
+  assert.deepEqual(adminBannerLines(calm), [])
+})
+
+test('adminBannerLines: 壊れて開けない部屋(再起動まで閉じたまま・写しの名前・戻し方)と、読めないだけの部屋は別の文', () => {
+  const lines = adminBannerLines({
+    ...calm,
+    degraded: true,
+    roomStore: { ...calm.roomStore, failed: [{ id: 'b_abc', kind: 'corrupt', reason: 'RangeError', quarantine: 'b_abc.yjs.corrupt-0123456789ab' }, { id: 'b_def', kind: 'unreadable', reason: 'Error (EPERM)', quarantine: '' }] }
+  })
+  assert.equal(lines.length, 2)
+  assert.ok(lines[0]!.includes('b_abc') && lines[0]!.includes('壊れて') && lines[0]!.includes('再起動') && lines[0]!.includes('b_abc.yjs.corrupt-0123456789ab') && lines[0]!.includes('deploy.md'), lines[0])
+  assert.ok(lines[1]!.includes('b_def') && lines[1]!.includes('読めません') && lines[1]!.includes('EPERM') && !lines[1]!.includes('再起動'), lines[1])
+})
+
+test('adminBannerLines: 保存の失敗は、残っていない可能性と回数。失敗が過去のもの(persistFailing でない)なら出さない', () => {
+  const now = adminBannerLines({ ...calm, degraded: true, roomStore: { ...calm.roomStore, persistFailing: true, persistFailures: 3 } })
+  assert.equal(now.length, 1)
+  assert.ok(now[0]!.includes('保存に失敗') && now[0]!.includes('3 回'), now[0])
+  assert.deepEqual(adminBannerLines({ ...calm, roomStore: { ...calm.roomStore, persistFailures: 3 } }), [])
+})
+
+test('adminBannerLines: gembase の読み戻しは猶予(sync.ok:false)を過ぎてから。3 種の文は重ねて出る', () => {
+  const sync = { ok: false, lastPullOkAt: null, pullFailing: true, pullFailKind: 'token', requestFailing: false, requestFailKind: null }
+  const lines = adminBannerLines({
+    degraded: true,
+    roomStore: { failed: [{ id: 'b_abc', kind: 'corrupt', reason: 'x', quarantine: 'q' }], persistFailures: 1, persistFailing: true },
+    sync
+  })
+  assert.equal(lines.length, 3)
+  assert.ok(lines[2]!.includes('gembase と読み戻せていません'))
+  assert.deepEqual(adminBannerLines({ ...calm, sync: { ...sync, ok: true } }), [])
+})
+
+test('adminBannerLines: 定期バックアップが長く成功していなければ 1 文(直近が失敗ならその種類)。degraded でなければ出さない(③-A56)', () => {
+  const okAt = '2026-11-20T03:00:00.000Z'
+  const failed = { at: '2026-11-23T03:00:00.000Z', ok: false, errorName: 'ENOSPC' }
+  const lines = adminBannerLines({ ...calm, degraded: true, backup: { degraded: true, lastBackup: failed, lastOkAt: okAt } })
+  assert.equal(lines.length, 1)
+  assert.ok(lines[0]!.includes('バックアップ') && lines[0]!.includes('最後の成功') && lines[0]!.includes('ENOSPC'), lines[0])
+  const never = adminBannerLines({ ...calm, degraded: true, backup: { degraded: true, lastBackup: null, lastOkAt: null } })
+  assert.ok(never[0]!.includes('まだ成功していません'), never[0])
+  assert.deepEqual(adminBannerLines({ ...calm, backup: { degraded: false, lastBackup: failed, lastOkAt: okAt } }), [])
+})
+
+test('uploadFailureMessage: 429 はサーバーの文に待ち時間(Retry-After)を添える。413・その他はサーバーの文か状態(③-A51 follow-up)', () => {
+  assert.equal(uploadFailureMessage(429, '45', '上限を超えました'), '上限を超えました(あと約 45 秒で再開できます)')
+  assert.equal(uploadFailureMessage(429, '1500', '上限を超えました'), '上限を超えました(あと約 25 分で再開できます)')
+  assert.equal(uploadFailureMessage(429, '3599', '上限を超えました'), '上限を超えました(あと約 60 分で再開できます)')
+  assert.equal(uploadFailureMessage(429, '7300', '上限を超えました'), '上限を超えました(あと約 3 時間で再開できます)')
+  assert.equal(uploadFailureMessage(429, null, '上限を超えました'), '上限を超えました')
+  assert.equal(uploadFailureMessage(429, 'abc', null), 'アップロードの上限を超えました')
+  assert.equal(uploadFailureMessage(413, null, null), '画像が大きすぎます')
+  assert.equal(uploadFailureMessage(415, null, 'この形式は受け付けません'), 'この形式は受け付けません')
+  assert.equal(uploadFailureMessage(500, null, null), 'upload failed: 500')
+})
+
+test('missingAttachmentIds: 添付が失われたという断り(ApiError.missing)の id だけを返す。それ以外の失敗は空', () => {
+  assert.deepEqual(missingAttachmentIds(new ApiError(400, 'ファイルが失われました。もう一度添付してください', [], ['u_a', 'u_b'])), ['u_a', 'u_b'])
+  assert.deepEqual(missingAttachmentIds(new ApiError(400, 'x', ['不足'])), [])
+  assert.deepEqual(missingAttachmentIds(new TypeError('Failed to fetch')), [])
+  assert.deepEqual(missingAttachmentIds(undefined), [])
+})
+
+test('docs/deploy.md: 壊れたボードが再起動まで閉じたままであることと、戻し方(控え・写し・バックアップ)を書いてある', () => {
+  const doc = readFileSync(fileURLToPath(new URL('../../docs/deploy.md', import.meta.url)), 'utf8')
+  assert.ok(doc.includes('壊れたボード'))
+  assert.ok(doc.includes('再起動するまで'))
+  assert.ok(doc.includes('.yjs.bak') && doc.includes('.corrupt-') && doc.includes('backups'))
 })

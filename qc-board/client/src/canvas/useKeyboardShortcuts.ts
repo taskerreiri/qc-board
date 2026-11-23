@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { BoardEditor } from './editor'
 import { KEY_TOOLS } from './tools'
+import { confirmRemoveCards } from './confirmRemove'
+import { CUT_CARD_NOTE } from '../cardView'
 
 const isTyping = (t: EventTarget | null): boolean =>
   t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
@@ -48,7 +50,9 @@ export function useKeyboardShortcuts(editor: BoardEditor, onFind: () => void): b
       if (mod && key === 'x') {
         if (s.selection.length) {
           e.preventDefault()
-          void editor.cut()
+          // 依頼カードを含む選択は切り取らない。黙って何も起きない、をせず、理由と代わりの操作を知らせる
+          if (!s.readonly && s.selection.some((id) => s.byId.get(id)?.type === 'request-card')) window.alert(CUT_CARD_NOTE)
+          else void editor.cut()
         }
         return
       }
@@ -90,7 +94,7 @@ export function useKeyboardShortcuts(editor: BoardEditor, onFind: () => void): b
         return
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (!s.readonly && s.selection.length) editor.deleteShapes(s.selection)
+        if (!s.readonly && s.selection.length && confirmRemoveCards(s.selection, s.byId)) editor.deleteShapes(s.selection)
         return
       }
       if (e.key === 'Escape') {

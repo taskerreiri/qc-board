@@ -3,7 +3,10 @@ import { canOpenRooms, type Auth } from '../auth'
 import type { BoardSync } from '../gembase/sync'
 import { validateCard } from '../gembase/mapping'
 import type { Room, RoomManager } from '../rooms'
-import { SAFE_ID } from '../config'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { REQUESTER_REQUESTS_PER_HOUR, SAFE_ID, UPLOAD_DIR } from '../config'
+import { HourlyQuota } from '../quota'
 import { defaultsFor, type RequestCardShape } from '../../../shared/shapes'
 import { badBody } from './body'
 import { cardView } from './card-view'
@@ -25,12 +28,22 @@ export interface RoomRouteDeps {
   /** gembase の画面の URL(`{id}` を受付の $id に置き換えて使う)。カードから受付を開くため画面に渡す */
   recordUrl: string
   clock?: WaitClock
+  /** 依頼者(管理者でない人)ごとの、1 時間あたりの依頼フォームの件数の上限(③-A51)。無ければ環境変数の既定 */
+  requestQuota?: HourlyQuota
+  /** 添付の置き場(フォームの添付のファイルが、まだあるかを見る)。無ければ既定の置き場 */
+  uploadDir?: string
 }
+
+export const MSG_ATTACHMENT_LOST = 'ファイルが失われました。もう一度添付してください'
+const MSG_REQUEST_QUOTA = '1 時間に出せる依頼の件数の上限を超えました。しばらくしてからやり直してください'
 
 export const MSG_SEND_LINKED = 'このカードは gembase に送ってあります'
 export const MSG_SEND_LEGACY = '古い番号のカードは gembase へ送りません'
 export const MSG_SEND_ARCHIVED = 'ボードから外したカードは送れません。先にボードに戻してください'
 export const MSG_SEND_NOT_HELD = 'このカードは止めていません(送信は自動で進みます)'
+
+/** 提出ごとの印の形(英数・_・-、8〜64 文字) */
+const SUBMISSION_ID = /^[A-Za-z0-9_-]{8,64}$/
 
 /** フォームの応答が、gembase の番号を待つ長さ(ミリ秒) */
 export const NUMBER_WAIT_MS = 10_000
@@ -55,13 +68,15 @@ async function waitForNumber(room: Room, shapeId: string, clock: WaitClock): Pro
 export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps): Router {
   const r = Router()
   const clock = deps.clock ?? realWaitClock
+  const uploadDir = deps.uploadDir ?? UPLOAD_DIR
+  const requestQuota = deps.requestQuota ?? new HourlyQuota(REQUESTER_REQUESTS_PER_HOUR)
 
   // 部屋を開くものは、依頼者(requester)には断る(論点 B2。依頼者は /form/:roomId だけ)。部屋の一覧・カードの一覧・履歴・部屋の作成は管理者だけ
   r.get('/api/rooms', auth.require('admin'), async (_req, res) => {
     res.json(await rooms.list())
   })
 
-  r.post('/api/rooms', auth.require('admin'), express.json(), async (req, res) => {
+  r.post('/api/rooms', auth.require('admin'), express.json(), badBody, async (req: Request, res: Response) => {
     const name = String(req.body?.name ?? '').trim()
     if (!name || name.length > 60) {
       res.status(400).json({ error: 'name は 1〜60 文字' })
@@ -134,9 +149,35 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
         w: Number(i.w) || 400,
         h: Number(i.h) || 300
       }))
+    // 提出ごとの印(フォームを開いたとき画面が作る)。応答が切れて再送されても、カードを重ねないために使う。無ければ(古い画面)従来どおり
+    if (b.submissionId !== undefined && !(typeof b.submissionId === 'string' && SUBMISSION_ID.test(b.submissionId))) {
+      res.status(400).json({ error: 'submissionId の形が正しくありません' })
+      return
+    }
+    const submissionId = typeof b.submissionId === 'string' ? b.submissionId : undefined
     const roomId = String(req.params['id'])
+    // 受け付け済みの提出の再送(応答が切れた画面が同じ印で送り直す)は、新しく何も作らず同じカードを返す。
+    // 添付の有無・枠の検査より先に見る(受け付けたあとで添付が掃除されても、再送が 400 になってカードがあるのに失敗と見えない)
+    const resend = submissionId !== undefined && (await rooms.get(roomId))?.submissionCard(`${req.user!.name}:${submissionId}`) !== undefined
+    // 添付のファイルが失われていたら(上げてから時間が経って掃除された・消えた)、壊れた画像のカードを作らず、画面に失われた id を返す。
+    // 画面は入力を残したまま、その添付だけを外して付け直しを促す
+    const missing = resend ? [] : images.map((i: { src: string }) => i.src.slice('/api/uploads/'.length)).filter((id: string) => !existsSync(join(uploadDir, id)))
+    if (missing.length > 0) {
+      res.status(400).json({ error: MSG_ATTACHMENT_LOST, missing })
+      return
+    }
+    // 依頼者の件数の上限。1 回ごとにボードのカードと gembase の受付が 1 件でき、応答は最大 10 秒接続を握るので、出し続けられないようにする
+    // (形の誤りで断った分は数えない)。管理者には掛けない
+    if (!resend && !canOpenRooms(req.user!)) {
+      const reservation = requestQuota.reserve(req.user!.name)
+      if (!reservation.ok) {
+        res.setHeader('Retry-After', String(reservation.retryAfterSec))
+        res.status(429).json({ error: MSG_REQUEST_QUOTA })
+        return
+      }
+    }
     // カードを置くと、置いた人のセッションでの gembase への送信が始まる。下の kick は、その巡回に合流する(二重には送らない)
-    const card = await rooms.createRequest(roomId, req.user!, input, images)
+    const card = await rooms.createRequest(roomId, req.user!, input, images, submissionId)
     const room = card ? await rooms.get(roomId) : null
     if (!card || !room) {
       res.status(404).json({ error: 'not found' })

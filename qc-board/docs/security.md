@@ -166,7 +166,7 @@ Strict-Transport-Security: max-age=31536000   ← HTTPS 配信時のみ
 | ブラウザ ↔ ボード | 同じ端末の中(`127.0.0.1`)だけ。平文 HTTP だが、端末の外に出ない。前段を置く場合は前段で TLS を終端する(`docs/deploy.md` §5) |
 | ボード ↔ Cognito・gembase | HTTPS(`apiBase` に書いたアドレス)。転送に従わない・15 秒で打ち切る |
 | 外からの到達 | **開いていない**(`127.0.0.1` のみ)。ファイアウォールの穴も要らない |
-| 死活監視 | `/api/health` は認証不要だが、返すのは `ok` / バージョン / 開いているルーム数のみ |
+| 死活監視 | `/api/health` は認証不要だが、返すのは `ok`(プロセスが生きている)/ バージョン / `degraded`(真偽)/ 件数(開いているルーム・読めなかった部屋・控えから戻した部屋・保存の失敗)のみ。部屋の id・エラーの種類・写しのファイル名・gembase の読み戻しの状態(最後に読めた時刻・失敗の種類と始まり)は、管理者のセッションがある `/api/health/detail` だけ(端末のパス・トークン・URL は出さない) |
 
 ---
 
@@ -212,8 +212,8 @@ Strict-Transport-Security: max-age=31536000   ← HTTPS 配信時のみ
 ```bash
 npm run typecheck      # 型検査(クライアント・サーバー)
 npm run test:unit      # 単体・結合の試験(認証・Host/Origin・gembase との同期・ルート・起動)
-npm run test:security  # 本書の対策が効くことを攻撃側の動きで検証   30 項目
-npm run build && npm run test:e2e   # 2 ブラウザで同時編集・権限・gembase との同期を検証  231 項目
+npm run test:security  # 本書の対策が効くことを攻撃側の動きで検証   31 項目
+npm run build && npm run test:e2e   # 2 ブラウザで同時編集・権限・gembase との同期を検証   268 項目
 npm audit --omit=dev   # 依存の脆弱性
 ```
 

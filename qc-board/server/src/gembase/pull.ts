@@ -34,6 +34,10 @@ export function closedAtPatch(card: Pick<RequestCardShape, 'closedAt'>, status: 
 /** 1 回の検索に入れる受付の数 */
 const PULL_CHUNK = 100
 
+/** 読み戻しの失敗の印の範囲。部屋の読み戻しは塊ごと、カード 1 枚の読みは部屋ごとに 1 つ(SyncContext.settleRoom が片付ける) */
+const chunkScope = (roomId: string, i: number): string => `${roomId}#${i}`
+const cardScope = (roomId: string): string => `${roomId}#c`
+
 /** 読み戻しで読んだ 1 まとまり */
 export interface Pulled {
   intakes: Map<string, GembaseRecord>
@@ -44,7 +48,8 @@ export interface Pulled {
 /** その受付の依頼。依頼を読めていないときは null、読めていて無ければ空 */
 const requestsFor = (got: Pulled, gembaseId: string): GembaseRecord[] | null => (got.requests === null ? null : (got.requests.get(gembaseId) ?? []))
 
-export function logPullFailure(ctx: SyncContext, e: unknown): void {
+export function logPullFailure(ctx: SyncContext, e: unknown, scope: string): void {
+  ctx.noteIntakeRead(scope, e)
   if (e instanceof GembaseError) {
     if (e.status === 401 || e.status === 403) {
       ctx.logOnce('pull-token', `[sync] ボード用トークンで受付を読めません(HTTP ${e.status})。.env の QC_GEMBASE_INTAKE_TOKEN を確かめてください`)
@@ -56,7 +61,7 @@ export function logPullFailure(ctx: SyncContext, e: unknown): void {
   }
 }
 
-export async function fetchIntakes(ctx: SyncContext, gembaseIds: string[]): Promise<Map<string, GembaseRecord>> {
+export async function fetchIntakes(ctx: SyncContext, gembaseIds: string[], scope: string): Promise<Map<string, GembaseRecord>> {
   const records = await ctx.deps.gembase.query('intake', intakesByIdQuery(gembaseIds), ctx.intakeCred())
   const out = new Map<string, GembaseRecord>()
   for (const r of records) {
@@ -65,11 +70,12 @@ export async function fetchIntakes(ctx: SyncContext, gembaseIds: string[]): Prom
   }
   ctx.clearLog('pull-token')
   ctx.clearLog('pull-failed')
+  ctx.noteIntakeRead(scope)
   return out
 }
 
 /** 依頼の状態。読めなければ null(状態の書き換えを諦めるだけで、受付の欄は読み戻す) */
-async function fetchRequests(ctx: SyncContext, gembaseIds: string[]): Promise<Map<string, GembaseRecord[]> | null> {
+async function fetchRequests(ctx: SyncContext, gembaseIds: string[], scope: string): Promise<Map<string, GembaseRecord[]> | null> {
   try {
     const records = await ctx.deps.gembase.query('request', requestsByIntakeQuery(gembaseIds), ctx.requestCred())
     const out = new Map<string, GembaseRecord[]>()
@@ -81,17 +87,19 @@ async function fetchRequests(ctx: SyncContext, gembaseIds: string[]): Promise<Ma
       out.set(id, list)
     }
     ctx.clearLog('request-failed')
+    ctx.noteRequestRead(scope)
     return out
   } catch (e) {
+    ctx.noteRequestRead(scope, e)
     const status = e instanceof GembaseError ? ` HTTP ${e.status}` : ''
     ctx.logOnce('request-failed', `[sync] 依頼の状態を読めません(${e instanceof GembaseError ? e.kind : errName(e)}${status})。.env の QC_GEMBASE_REQUEST_TOKEN を確かめてください`)
     return null
   }
 }
 
-async function fetchPulled(ctx: SyncContext, gembaseIds: string[]): Promise<Pulled> {
-  const intakes = await fetchIntakes(ctx, gembaseIds)
-  return { intakes, requests: await fetchRequests(ctx, gembaseIds) }
+async function fetchPulled(ctx: SyncContext, gembaseIds: string[], scope: string): Promise<Pulled> {
+  const intakes = await fetchIntakes(ctx, gembaseIds, scope)
+  return { intakes, requests: await fetchRequests(ctx, gembaseIds, scope) }
 }
 
 /** 読んだ受付をカードへ書く。比べる元・明細の行も合わせる。extra は同じ書込に足す欄 */
@@ -138,19 +146,22 @@ export async function pullRoom(ctx: SyncContext, room: Room): Promise<void> {
     const card = room.getCard(id)
     if (card && card.gembaseId !== '') targets.push({ shapeId: id, gembaseId: card.gembaseId, revision: card.gembaseRevision })
   }
-  for (let i = 0; i < targets.length; i += PULL_CHUNK) {
+  const chunks = Math.ceil(targets.length / PULL_CHUNK)
+  for (let n = 0; n < chunks; n++) {
     if (!ctx.running) return
-    const part = targets.slice(i, i + PULL_CHUNK)
+    const part = targets.slice(n * PULL_CHUNK, (n + 1) * PULL_CHUNK)
     let got: Pulled
     try {
-      got = await fetchPulled(ctx, [...new Set(part.map((t) => t.gembaseId))])
+      got = await fetchPulled(ctx, [...new Set(part.map((t) => t.gembaseId))], chunkScope(room.id, n))
     } catch (e) {
-      logPullFailure(ctx, e)
+      logPullFailure(ctx, e, chunkScope(room.id, n))
       return
     }
     if (!ctx.running) return
     for (const t of part) applyPulled(ctx, room, t.shapeId, t.gembaseId, t.revision, got)
   }
+  // 全部の塊を読み終えた。読まなくなった塊・カード 1 枚の読みの古い印を片付ける(読むものが無い部屋の印もここで消える)
+  ctx.settleRoom(room.id, chunks)
 }
 
 /**
@@ -162,9 +173,9 @@ export async function pullCard(ctx: SyncContext, room: Room, shapeId: string): P
   if (!card || card.gembaseId === '') return true
   let got: Pulled
   try {
-    got = await fetchPulled(ctx, [card.gembaseId])
+    got = await fetchPulled(ctx, [card.gembaseId], cardScope(room.id))
   } catch (e) {
-    logPullFailure(ctx, e)
+    logPullFailure(ctx, e, cardScope(room.id))
     return false
   }
   if (!ctx.running) return false
@@ -179,9 +190,9 @@ export async function refreshCard(ctx: SyncContext, room: Room, shapeId: string,
   const key = ctx.keyOf(room.id, shapeId)
   let got: Pulled
   try {
-    got = await fetchPulled(ctx, [card.gembaseId])
+    got = await fetchPulled(ctx, [card.gembaseId], cardScope(room.id))
   } catch (e) {
-    logPullFailure(ctx, e)
+    logPullFailure(ctx, e, cardScope(room.id))
     return false
   }
   const current = room.getCard(shapeId)
@@ -218,9 +229,9 @@ export function seedRoom(ctx: SyncContext, room: Room): void {
 export async function ensureIntake(ctx: SyncContext, room: Room, shapeId: string, gembaseId: string): Promise<'ok' | 'retry' | 'gone'> {
   let intakes: Map<string, GembaseRecord>
   try {
-    intakes = await fetchIntakes(ctx, [gembaseId])
+    intakes = await fetchIntakes(ctx, [gembaseId], cardScope(room.id))
   } catch (e) {
-    logPullFailure(ctx, e)
+    logPullFailure(ctx, e, cardScope(room.id))
     return 'retry'
   }
   const intake = intakes.get(gembaseId)

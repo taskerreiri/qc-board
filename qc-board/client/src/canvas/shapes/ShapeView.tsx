@@ -1,11 +1,11 @@
 import type { JSX } from 'react'
 import type Konva from 'konva'
 import type { KonvaEventObject } from 'konva/lib/Node'
-import { Arrow, Ellipse, Group, Image as KImage, Line, Rect, Text } from 'react-konva'
+import { Arrow, Circle, Ellipse, Group, Image as KImage, Line, Rect, Text } from 'react-konva'
 import { getStroke } from 'perfect-freehand'
 import { dashArray, type DrawShape, type EllipseShape, type FrameShape, type ImageShape, type NoteShape, type RectShape, type RequestCardShape, type Shape, type TableShape, type TextShape } from '@shared/shapes'
 import type { DisplayState } from '@shared/vocab'
-import { syncBadge, type BadgeTone } from '../../cardView'
+import { FLAG_GLYPH, syncBadge, syncFlag, type BadgeTone, type SyncFlag } from '../../cardView'
 import { useImage } from '../useImage'
 
 export interface ShapeHandlers {
@@ -34,6 +34,15 @@ const TONE_COLORS: Record<BadgeTone, { bg: string; fg: string }> = {
   info: { bg: '#dfe9f2', fg: '#3f6f9e' },
   warn: { bg: '#f7ebcf', fg: '#8a5a14' },
   error: { bg: '#f3dcd4', fg: '#b5462b' }
+}
+/**
+ * 同期の失敗・待ちの印(③-A67)。札は縮小で読めないので、枠の形(破線・点線)と色、右上の「!」で見せる。
+ * 至急(実線の赤枠と左の赤帯)とは形で見分ける。枠の太さは画面の画素で固定し(strokeScaleEnabled=false)、縮小しても細らない
+ */
+const FLAG_STYLE: Record<SyncFlag, { stroke: string; wash: string | null; dash: number[]; glyph: boolean }> = {
+  error: { stroke: '#b5462b', wash: '#fbe3dc', dash: [8, 5], glyph: true },
+  warn: { stroke: '#c58a1b', wash: '#fdf3d9', dash: [4, 4], glyph: true },
+  pending: { stroke: '#3f6f9e', wash: null, dash: [2, 5], glyph: false }
 }
 /** 受付の状態(確定以外)の札の色 */
 const INTAKE_COLORS: Record<string, { bg: string; fg: string }> = {
@@ -387,12 +396,14 @@ function CardView({ shape: s }: { shape: RequestCardShape }): JSX.Element {
   const urgent = s.priority === '至急'
   const cancelled = s.status === '取消'
   const head = s.no ? `${s.no}` : s.title
+  const flag = syncFlag(s)
+  const fs = flag ? FLAG_STYLE[flag] : null
   return (
     <>
       <Rect
         width={w}
         height={h}
-        fill={cancelled ? '#f3f1ea' : '#fdf8ee'}
+        fill={cancelled ? '#f3f1ea' : (fs?.wash ?? '#fdf8ee')}
         stroke={urgent ? '#b5462b' : cancelled ? '#d6d3c6' : '#dfcaa4'}
         strokeWidth={urgent ? 2 : 1}
         cornerRadius={6}
@@ -402,6 +413,17 @@ function CardView({ shape: s }: { shape: RequestCardShape }): JSX.Element {
         opacity={cancelled ? 0.7 : 1}
       />
       {urgent && <Rect x={0} y={0} width={6} height={h} fill="#b5462b" cornerRadius={[6, 0, 0, 6]} />}
+      {flag && fs && (
+        <>
+          <Rect name={`sync-flag-${flag}`} width={w} height={h} cornerRadius={6} stroke={fs.stroke} strokeWidth={3} strokeScaleEnabled={false} dash={fs.dash} listening={false} />
+          {fs.glyph && (
+            <Group name={`sync-flag-glyph-${flag}`} listening={false}>
+              <Circle x={w - 2} y={2} radius={11} fill={fs.stroke} />
+              <Text text={FLAG_GLYPH[flag]} x={w - 13} y={-9} width={22} height={22} align="center" verticalAlign="middle" fontSize={16} fontStyle="bold" fontFamily={FONT} fill="#ffffff" />
+            </Group>
+          )}
+        </>
+      )}
       <Text text={head} x={12} y={10} width={w - 80} fontSize={14} fontStyle="bold" fontFamily={DISPLAY} fill="#141413" ellipsis wrap="none" />
       {s.no && s.title && s.title !== '検査依頼' && (
         <Text text={s.title} x={12} y={27} width={w - 80} fontSize={10} fontFamily={FONT} fill="#6f6d64" ellipsis wrap="none" />

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { RequestCardShape } from '@shared/shapes'
 import type { Role } from '../api'
 import type { BoardEditor as Editor } from '../canvas/editor'
+import { OFFLINE_PANEL_HINT } from '../cardView'
 import { addCardAtCenter, focusShape, updateCard, useCards, useImages, useSingleSelection } from './useCards'
 import { CardEditor } from './CardEditor'
 
@@ -49,6 +50,11 @@ export function Sidebar({ editor, roomId, readonly, role, recordUrl }: { editor:
 
   return (
     <div className="panel">
+      {readonly && (
+        <p className="offline-hint" role="status" data-testid="offline-hint">
+          {OFFLINE_PANEL_HINT}
+        </p>
+      )}
       {card ? (
         <CardEditor
           key={card.id}

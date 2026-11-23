@@ -25,9 +25,11 @@ import { LaserTrails } from './LaserOverlay'
 import { CropOverlay } from './CropOverlay'
 import { exportPng } from './exportPng'
 import { useKeyboardShortcuts } from './useKeyboardShortcuts'
+import { OFFLINE_NOTE } from '../cardView'
 import { useImageImport } from './useImageImport'
+import { importNoteLines, needsLogin, type ImportReport } from './importReport'
 import { usePinchZoom } from './usePinchZoom'
-import { saveTemplate } from '../api'
+import { loginPath, saveTemplate } from '../api'
 
 export type BoardStatus = 'connecting' | 'online' | 'offline'
 
@@ -77,7 +79,7 @@ type Gesture =
   | { kind: 'laser' }
 
 /** Konva ステージと周辺 UI。ポインタ操作を図形の作成・選択・移動に変換する */
-function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: BoardEditor }): JSX.Element {
+function Canvas({ editor, demo, readonly: baseReadonly, onStatus, onPeers }: BoardProps & { editor: BoardEditor }): JSX.Element {
   const snap = useEditorSnapshot(editor)
   const containerRef = useRef<HTMLDivElement>(null)
   const stageRef = useRef<Konva.Stage>(null)
@@ -98,7 +100,8 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
 
   const openFind = useCallback(() => setFindOpen(true), [])
   const spaceDown = useKeyboardShortcuts(editor, openFind)
-  const { onDrop } = useImageImport(editor, containerRef, size)
+  const [importReport, setImportReport] = useState<ImportReport | null>(null)
+  const { onDrop } = useImageImport(editor, containerRef, size, setImportReport)
   const touch = usePinchZoom(editor, containerRef, () => {
     gesture.current = null
     setDraft(null)
@@ -444,7 +447,9 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
     if (!pos) return
     const node = stage.getIntersection(pos)
     const id = shapeIdOf(node)
-    if (id && id !== 'draft' && !editor.getShape(id)?.locked) editor.deleteShapes([id])
+    // 依頼カードは消しゴムの対象にしない(なぞっただけで受付の「ボードで見る」が消える: ③-A60)
+    const target = id && id !== 'draft' ? editor.getShape(id) : undefined
+    if (target && !target.locked && target.type !== 'request-card') editor.deleteShapes([target.id])
   }
 
   // ---- ホイール: パン / Ctrl+ホイール: ズーム ---------------------------------
@@ -470,6 +475,8 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
     return exportPng(editor, layer, shapes, size, scope === 'selection' ? '選択範囲' : 'ボード')
   }
   ;(window as unknown as { __qcExport?: typeof doExport }).__qcExport = doExport
+  // 試験用: 盤面に描かれている同期の印(名前 sync-flag-<種類>)の図形 id(Konva は DOM に出ないので、ここから読む)
+  ;(window as unknown as { __qcSyncFlags?: (kind: string) => Array<string | null> }).__qcSyncFlags = (kind) => (stageRef.current?.find(`.sync-flag-${kind}`) ?? []).map((n) => shapeIdOf(n))
 
   const onSaveTemplate = () => {
     const sel = editor.getSelectedShapes()
@@ -612,9 +619,24 @@ function Canvas({ editor, demo, onStatus, onPeers }: BoardProps & { editor: Boar
       <PageBar />
       <Minimap editor={editor} />
       <ZoomBar />
+      {importReport && importNoteLines(importReport).length > 0 && (
+        <div className="import-note" role="alert" data-testid="import-note">
+          {importNoteLines(importReport).map((t, i) => (
+            <div key={i}>{t}</div>
+          ))}
+          {needsLogin(importReport) && (
+            <a className="link" href={loginPath()} data-testid="login-again">
+              もう一度ログイン
+            </a>
+          )}{' '}
+          <button className="link" onClick={() => setImportReport(null)} data-testid="import-note-close">
+            閉じる
+          </button>
+        </div>
+      )}
       {snap.status !== 'online' && (
         <div className="board-banner" data-status={snap.status}>
-          {snap.status === 'connecting' ? 'サーバーに接続中…' : 'サーバーとの接続が切れました。再接続を試みています'}
+          {snap.status === 'connecting' && snap.readonly === baseReadonly ? 'サーバーに接続中…' : OFFLINE_NOTE}
         </div>
       )}
     </div>

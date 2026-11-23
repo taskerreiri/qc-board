@@ -4,13 +4,13 @@ import type { RequestCardShape } from '@shared/shapes'
 import { WS_SESSION_ENDED } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { navigate } from '../App'
-import { fetchBoardConfig, listRooms, loginPath, me, type Me } from '../api'
-import { cardParamRequested, parseCardParam } from '../cardView'
+import { fetchAdminHealth, fetchBoardConfig, listRooms, loginPath, me, type Me } from '../api'
+import { adminBannerLines, cardParamRequested, parseCardParam, sessionCheckDue } from '../cardView'
 import { Board, type BoardStatus } from '../canvas/Board'
 import { Sidebar } from '../panel/Sidebar'
 import { RequestSheet } from '../panel/RequestSheet'
 import { roleLabel } from './Landing'
-import { useEditorSnapshot } from '../canvas/hooks'
+import { useEditorReadonly, useEditorSnapshot } from '../canvas/hooks'
 import { VersionsMenu } from '../canvas/VersionsMenu'
 
 const DRAWER_KEY = 'qc.drawerOpen'
@@ -23,6 +23,8 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   const [status, setStatus] = useState<BoardStatus>('connecting')
   const [peers, setPeers] = useState(0)
   const [editor, setEditor] = useState<Editor | null>(null)
+  // 切れている間は、盤面だけでなく一覧・サイドバーも読み取り専用にする(入力欄が生きたまま、打った文字が戻る、をしない)
+  const offlineLocked = useEditorReadonly(editor)
   // gembase の画面の URL の型({id} を受付の $id に置き換える)。読めるまでは空、読めなかったら null(編集欄にその旨を出す)
   const [recordUrl, setRecordUrl] = useState<string | null>('')
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 900)
@@ -74,24 +76,67 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   }, [])
 
   useEffect(() => {
-    if (!user) return
+    if (!user || user.role !== 'admin') return
     fetchBoardConfig()
       .then((c) => setRecordUrl(c.recordUrl))
       .catch(() => setRecordUrl(null))
   }, [user])
 
-  // ログインの期限が切れるとサーバーが接続を WS_SESSION_ENDED で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す
+  // 壊れて開けない部屋・保存の失敗・gembase との読み戻しの停止を、管理者の画面の上に知らせる(1 分ごとに /api/health/detail を読む)
+  const [healthNotes, setHealthNotes] = useState<string[]>([])
+  useEffect(() => {
+    if (!user || user.role !== 'admin') return
+    let alive = true
+    const poll = () => {
+      void fetchAdminHealth().then((h) => {
+        if (alive) setHealthNotes(adminBannerLines(h))
+      })
+    }
+    poll()
+    const t = window.setInterval(poll, 60_000)
+    return () => {
+      alive = false
+      window.clearInterval(t)
+    }
+  }, [user])
+
+  // ログインの期限が切れるとサーバーが接続を WS_SESSION_ENDED で閉じる。ログイン画面へ送り、入り直したらこの頁(?card= を含む)へ戻す。
+  // サーバーを再起動するとセッションが消え、再接続の upgrade は応答も close コードも無く捨てられる(ブラウザには 1006)。
+  // つながらないまま WS_SESSION_ENDED 以外で 2 回以上閉じられたら、ログインが生きているかを読み、401 ならログイン画面へ送る(③-A58)
   useEffect(() => {
     if (!editor) return
+    let streak = 0
+    let checking = false
     const onClose = (ev: CloseEvent | null) => {
-      if (ev?.code === WS_SESSION_ENDED) navigate(loginPath())
+      if (ev?.code === WS_SESSION_ENDED) {
+        navigate(loginPath())
+        return
+      }
+      streak++
+      if (!sessionCheckDue(ev?.code, streak) || checking) return
+      checking = true
+      me()
+        .then((u) => {
+          if (!u) navigate(loginPath())
+        })
+        .catch(() => undefined) // サーバーがまだ起きていない: 次の切れでもう一度見る
+        .finally(() => {
+          checking = false
+        })
+    }
+    const onStatus = ({ status }: { status: string }) => {
+      if (status === 'connected') streak = 0
     }
     editor.provider.on('connection-close', onClose)
-    return () => editor.provider.off('connection-close', onClose)
+    editor.provider.on('status', onStatus)
+    return () => {
+      editor.provider.off('connection-close', onClose)
+      editor.provider.off('status', onStatus)
+    }
   }, [editor])
 
   useEffect(() => {
-    if (!user) return
+    if (!user || user.role !== 'admin') return
     listRooms()
       .then((rooms) => setTitle(rooms.find((r) => r.id === roomId)?.name ?? roomId))
       .catch(() => undefined)
@@ -109,9 +154,23 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   }
 
   if (!user) return <p className="muted center">読み込み中…</p>
+  // 依頼者(管理者でない人)は部屋を開けない(B2。依頼フォームだけ)。接続を始めて 403 のまま「接続中…」を見せ続けず、行き先を示す
+  if (user.role !== 'admin') {
+    return (
+      <div className="landing">
+        <div className="landing__card" data-testid="board-requester">
+          <h1>依頼フォームから出してください</h1>
+          <p className="muted">依頼はフォームから受け付けます。ボードは検査を受け付ける担当の画面です。</p>
+          <button className="btn btn--primary" onClick={() => navigate(`/form/${encodeURIComponent(roomId)}`)} data-testid="board-requester-form">
+            依頼フォームを開く
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   const demo = new URLSearchParams(window.location.search).get('demo') === '1'
-  const readonly = user.role === 'viewer'
+  const readonly = false // ここへ来るのは管理者だけ(閲覧者・依頼者は上で断る。部屋を開けない)
 
   return (
     <div className="app" data-drawer={drawerOpen} data-sidebar={sidebarOpen} style={{ ['--drawer-h' as string]: `${drawerH}px` }}>
@@ -141,7 +200,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
         </span>
       </header>
       <aside className="app__sidebar">
-        {editor ? <Sidebar editor={editor} roomId={roomId} readonly={readonly} role={user.role} recordUrl={recordUrl} /> : <p className="muted">読み込み中…</p>}
+        {editor ? <Sidebar editor={editor} roomId={roomId} readonly={readonly || offlineLocked} role={user.role} recordUrl={recordUrl} /> : <p className="muted">読み込み中…</p>}
       </aside>
       <main className="app__board">
         <Board
@@ -153,13 +212,20 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
           onPeers={setPeers}
           onEditor={setEditor}
         />
+        {healthNotes.length > 0 && (
+          <div className="sync-banner" role="status" data-testid="sync-banner">
+            {healthNotes.map((t) => (
+              <div key={t}>{t}</div>
+            ))}
+          </div>
+        )}
         {editor && <DeepLink editor={editor} />}
       </main>
       {drawerOpen && (
         <section className="app__drawer">
           <div className="app__drawer-handle" onPointerDown={startResize} title="ドラッグで高さを変更" data-testid="drawer-handle" />
           {editor ? (
-            <RequestSheet editor={editor} roomId={roomId} boardName={title} readonly={readonly} />
+            <RequestSheet editor={editor} roomId={roomId} boardName={title} readonly={readonly || offlineLocked} />
           ) : null}
         </section>
       )}

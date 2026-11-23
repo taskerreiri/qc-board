@@ -9,7 +9,7 @@
 import type { Auth } from '../auth'
 import type { Room, RoomManager } from '../rooms'
 import type { SyncState } from '../../../shared/vocab'
-import type { Credential, GembaseClient } from './client'
+import { GembaseError, type Credential, type GembaseClient } from './client'
 import type { ItemRow, TwoWay } from './mapping'
 
 /** 時計の差し替え口。fn を ms 後に 1 回呼ぶ(fn が Promise を返すなら、試験はそれを待てる)。返す関数で取り消す */
@@ -38,6 +38,11 @@ export interface BoardSyncDeps {
   now: () => number
   setTimer: SetTimer
 }
+
+/** 同じ原因の失敗のログを、直らないまま再掲する間隔(ミリ秒) */
+export const RELOG_MS = 3600_000
+/** 読み戻しの失敗がこれだけ続いたら /api/health を ok:false にする(一時の失敗では止めない) */
+export const PULL_FAIL_GRACE_MS = 5 * 60_000
 
 export const DEFAULT_RETRY_SEC = 30
 export const DEFAULT_PULL_SEC = 60
@@ -112,6 +117,31 @@ export interface CardState {
   queue?: Promise<void>
 }
 
+/** 読み戻しの失敗の印: 種類(token = 401・403、ほかは GembaseError の kind、通信以外の失敗は error)と、続けて失敗し始めた時刻 */
+export interface PullFailure {
+  kind: string
+  since: number
+}
+
+/** /api/health に出す、読み戻しの状態(トークン・URL・本文は入れない)。時刻は ISO(UTC) */
+export interface SyncHealth {
+  ok: boolean
+  /** 受付を最後に読めた時刻。まだ一度も読んでいなければ null */
+  lastPullOkAt: string | null
+  pullFailing: boolean
+  pullFailKind: string | null
+  pullFailingSince: string | null
+  requestFailing: boolean
+  requestFailKind: string | null
+  requestFailingSince: string | null
+}
+
+/** 読み戻しの失敗の種類。トークンの失効(401・403)は直し方が違うので分ける */
+export function failureKind(e: unknown): string {
+  if (e instanceof GembaseError) return e.status === 401 || e.status === 403 ? 'token' : e.kind
+  return 'error'
+}
+
 /** 資格の取れ方。bearer = 使える / unavailable = セッションはあるが今は取れない(待てば取れる)/ null = セッションが無い */
 export type Bearer = { bearer: string } | 'unavailable' | null
 
@@ -121,8 +151,13 @@ export class SyncContext {
   readonly retryMs: number
   readonly pullMs: number
   private readonly states = new Map<string, CardState>()
-  /** 同じ原因の失敗のログは続けて出さない */
-  private readonly logged = new Set<string>()
+  /** 同じ原因の失敗のログは続けて出さない(出した時刻。RELOG_MS たっても直らなければ、もう 1 回出す) */
+  private readonly logged = new Map<string, number>()
+  /** 受付を最後に読めた時刻(0 = まだ無い) */
+  private lastPullOkAt = 0
+  /** 受付・依頼の今の失敗。範囲(scope = 部屋 id)ごとに持つ: 別の部屋が読めても、その部屋の失敗は消えない */
+  private readonly intakeFailures = new Map<string, PullFailure>()
+  private readonly requestFailures = new Map<string, PullFailure>()
 
   constructor(readonly deps: BoardSyncDeps) {
     const sec = (v: number | undefined, fallback: number): number => (v !== undefined && v > 0 && Number.isFinite(v) ? v : fallback)
@@ -221,13 +256,65 @@ export class SyncContext {
   }
 
   logOnce(topic: string, text: string): void {
-    if (this.logged.has(topic)) return
-    this.logged.add(topic)
+    const now = this.deps.now()
+    const at = this.logged.get(topic)
+    if (at !== undefined && now - at < RELOG_MS) return
+    this.logged.set(topic, now)
     console.error(text)
   }
 
   clearLog(topic: string): void {
     this.logged.delete(topic)
+  }
+
+  // ---- 読み戻しの見える化(/api/health・画面の知らせ) ----
+  noteIntakeRead(scope: string, e?: unknown): void {
+    if (e === undefined) {
+      this.lastPullOkAt = this.deps.now()
+      this.intakeFailures.delete(scope)
+    } else this.intakeFailures.set(scope, { kind: failureKind(e), since: this.intakeFailures.get(scope)?.since ?? this.deps.now() })
+  }
+
+  noteRequestRead(scope: string, e?: unknown): void {
+    if (e === undefined) this.requestFailures.delete(scope)
+    else this.requestFailures.set(scope, { kind: failureKind(e), since: this.requestFailures.get(scope)?.since ?? this.deps.now() })
+  }
+
+  /**
+   * 部屋の読み戻しが、全部の塊(chunks 個)を読み終えたあとの片付け。失敗の印は塊ごと(`<部屋>#<番号>`)とカード 1 枚の読み(`<部屋>#c`)にあり、
+   * 成功した塊は自分の印だけを消す(1 つ目の塊が読めても、読めない 2 つ目の塊の「いつから」を戻さない)。
+   * ここでは、塊が減って読まなくなった番号の印と、カード 1 枚の読みの印を消す(全部の塊の受付が読めたので、受付の印は残さない。
+   * 依頼の塊の失敗が残っているときは、カード 1 枚の依頼の印も残す)。chunks が 0(読むものが無い)なら、その部屋の印は全部消える
+   */
+  settleRoom(roomId: string, chunks: number): void {
+    const stale = (key: string): boolean => {
+      if (!key.startsWith(`${roomId}#`)) return false
+      const n = Number(key.slice(roomId.length + 1))
+      return key.endsWith('#c') || (Number.isInteger(n) && n >= chunks)
+    }
+    for (const key of [...this.intakeFailures.keys()]) if (stale(key)) this.intakeFailures.delete(key)
+    const requestChunkFailing = [...this.requestFailures.keys()].some((k) => k.startsWith(`${roomId}#`) && !k.endsWith('#c') && Number(k.slice(roomId.length + 1)) < chunks)
+    for (const key of [...this.requestFailures.keys()]) if (stale(key) && !(key.endsWith('#c') && requestChunkFailing)) this.requestFailures.delete(key)
+  }
+
+  health(): SyncHealth {
+    const now = this.deps.now()
+    const iso = (ms: number): string => new Date(ms).toISOString()
+    // 部屋ごとの失敗のうち、一番古い物(始まりが最も早い)を代表にする
+    const oldest = (m: Map<string, PullFailure>): PullFailure | null => [...m.values()].reduce<PullFailure | null>((a, b) => (a === null || b.since < a.since ? b : a), null)
+    const f = oldest(this.intakeFailures)
+    const r = oldest(this.requestFailures)
+    const long = (x: PullFailure | null): boolean => x !== null && now - x.since >= PULL_FAIL_GRACE_MS
+    return {
+      ok: !long(f) && !long(r),
+      lastPullOkAt: this.lastPullOkAt > 0 ? iso(this.lastPullOkAt) : null,
+      pullFailing: f !== null,
+      pullFailKind: f?.kind ?? null,
+      pullFailingSince: f ? iso(f.since) : null,
+      requestFailing: r !== null,
+      requestFailKind: r?.kind ?? null,
+      requestFailingSince: r ? iso(r.since) : null
+    }
   }
 
   boardCred(): Credential {

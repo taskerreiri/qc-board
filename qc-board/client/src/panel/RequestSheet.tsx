@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { CLOSED_STATUSES, PRIORITIES, sortedLocked, todayString, toCsv, toRequestRecord, type Priority, type RequestCardShape, type RequestRecord } from '@shared/shapes'
 import { DISPLAY_STATES, type DisplayState } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
-import { syncBadge, type BadgeTone } from '../cardView'
+import { OFFLINE_PANEL_HINT, needsAction, syncBadge, type BadgeTone } from '../cardView'
 import { addCardAtCenter, focusShape, updateCard, useCards, useSingleSelection } from './useCards'
 
 import { COLUMNS, COLS_KEY, WIDTHS_KEY, dueState, loadJson, saveJson, type Column, type SortKey } from './sheetColumns'
@@ -29,6 +29,8 @@ export function RequestSheet({
   const [statusFilter, setStatusFilter] = useState<DisplayState | ''>('')
   const [deptFilter, setDeptFilter] = useState('')
   const [overdueOnly, setOverdueOnly] = useState(false)
+  // 要対応(同期のエラー・下書き・旧番号)だけに絞る(③-A67)
+  const [attentionOnly, setAttentionOnly] = useState(false)
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'no', dir: -1 })
   const [showArchived, setShowArchived] = useState(false)
   const [from, setFrom] = useState('')
@@ -54,6 +56,7 @@ export function RequestSheet({
       .filter(({ rec }) => !statusFilter || rec.status === statusFilter)
       .filter(({ rec }) => !deptFilter || rec.dept === deptFilter)
       .filter(({ due }) => !overdueOnly || due === 'overdue')
+      .filter(({ card }) => !attentionOnly || needsAction(card, Date.now()))
       .filter(({ rec }) => !from || (rec.requestedAt && rec.requestedAt >= from))
       .filter(({ rec }) => !to || (rec.requestedAt && rec.requestedAt <= to))
       .filter(({ rec }) => !q || Object.values(rec).some((v) => String(v).toLowerCase().includes(q)))
@@ -63,7 +66,7 @@ export function RequestSheet({
       return av.localeCompare(bv, 'ja') * sort.dir
     })
     return list
-  }, [cards, boardName, query, statusFilter, deptFilter, overdueOnly, from, to, sort, showArchived, today])
+  }, [cards, boardName, query, statusFilter, deptFilter, overdueOnly, attentionOnly, from, to, sort, showArchived, today])
 
   // 表示から消えた行のチェックは外す
   useEffect(() => {
@@ -207,6 +210,7 @@ export function RequestSheet({
   const active = cards.filter((c) => !c.archived)
   const counts = DISPLAY_STATES.map((st) => [st, active.filter((c) => c.status === st).length] as const).filter(([, n]) => n > 0)
   const overdue = active.filter((c) => dueState(c, today) === 'overdue').length
+  const attention = active.filter((c) => needsAction(c, Date.now())).length
   const archivable = active.filter((c) => CLOSED_STATUSES.includes(c.status))
   const archiveClosed = () => editor.updateShapes(archivable.map((c) => ({ id: c.id, patch: { archived: true } })))
 
@@ -231,6 +235,11 @@ export function RequestSheet({
             <span className="counts__item counts__item--overdue" data-testid="overdue-count">
               納期超過 {overdue}
             </span>
+          )}
+          {attention > 0 && (
+            <button className="counts__item counts__item--attention" data-active={attentionOnly} onClick={() => setAttentionOnly((v) => !v)} title="同期のエラーと、長く送れていないカードだけに絞る" data-testid="attention-count">
+              要対応 {attention}
+            </button>
           )}
         </span>
         {view === 'list' && (
@@ -262,6 +271,11 @@ export function RequestSheet({
               アーカイブも表示
             </label>
           </>
+        )}
+        {readonly && (
+          <span className="offline-hint" role="status" data-testid="offline-hint">
+            {OFFLINE_PANEL_HINT}
+          </span>
         )}
         <span className="sheet__spacer" />
         {!readonly && archivable.length > 0 && (

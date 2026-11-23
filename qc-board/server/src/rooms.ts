@@ -3,13 +3,16 @@ import * as syncProtocol from 'y-protocols/sync'
 import * as awarenessProtocol from 'y-protocols/awareness'
 import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { WebSocket } from 'ws'
 import { appendFile } from 'node:fs/promises'
+import { atomicCopy, atomicWrite, readFileIfExists, sweepTemp } from './atomic-write'
 import type { SessionUser } from './auth'
 import { rotateLog, rotatedName } from './maintenance'
+import { jstToday } from './jst'
 import {
   CARD_H,
   CARD_W,
@@ -34,6 +37,52 @@ export interface RoomMeta {
 
 const DEFAULT_ROOMS = ['ボード1']
 const PERSIST_DELAY_MS = 1000
+/** 読めた .yjs の控え(.yjs.bak)を作り直す間隔。.yjs が壊れていたら、ここまでの控えから開く */
+const BACKUP_INTERVAL_MS = 5 * 60_000
+/** 依頼フォームの提出の覚え(submissionId)を残す期間 */
+const SUBMISSION_KEEP_MS = 7 * 86400_000
+
+/** 保存の読込で起きたこと(/api/health に出す)。写し = 壊れていたファイルの退避先(ファイル名だけ) */
+export interface RoomIssue {
+  id: string
+  at: string
+  reason: string
+  quarantine: string
+  /** corrupt = 読めたが壊れていた(再起動まで閉じたまま)/ unreadable = 読めなかっただけ(あとで自動でやり直す) */
+  kind: 'corrupt' | 'unreadable'
+}
+
+/** 読込に失敗し、控えからも戻せなかった(部屋を開いてはいけない)。unreadable = ファイルを読めなかっただけ(壊れとは言えない。あとでやり直す) */
+export class RoomLoadError extends Error {
+  constructor(
+    message: string,
+    readonly quarantine: string,
+    readonly unreadable = false
+  ) {
+    super(message)
+  }
+}
+
+/** /api/health(認証不要)に出す理由。エラーの種類(と errno)だけで、メッセージ(端末のパスが入りうる)は出さない。詳細はログへ */
+const errKind = (e: unknown): string => {
+  if (!(e instanceof Error)) return 'Error'
+  const code = (e as NodeJS.ErrnoException).code
+  return code ? `${e.name} (${code})` : e.name
+}
+
+/**
+ * 保存データが読めて、欠けが無いことを、本物の Doc に入れる前に確かめる。切れた更新は例外になるか、依存先の無い断片(pending)になる。
+ * どちらも壊れとして扱う。本物の Doc は、一部だけ入ってしまうことがない
+ */
+function checkUpdate(bytes: Uint8Array): void {
+  const probe = new Y.Doc()
+  try {
+    Y.applyUpdate(probe, bytes)
+    if (probe.store.pendingStructs || probe.store.pendingDs) throw new Error('更新が途中で切れています')
+  } finally {
+    probe.destroy()
+  }
+}
 const ROOM_ID = /^[A-Za-z0-9_-]{1,40}$/
 
 // y-websocket 互換のメッセージ種別
@@ -186,12 +235,78 @@ export class Room {
     )
   }
 
-  async load(): Promise<void> {
-    if (!existsSync(this.file)) return
+  /**
+   * 保存データを読む。読めなければ壊れた物を .corrupt-<時刻> に写し(元のファイルは書き換えない)、直前の良い控え(.yjs.bak)から開く。
+   * 控えも無い・読めないときは RoomLoadError を投げる(空の部屋として開くと、最初の編集で空の状態が上書き保存されるため)。
+   * 返り値は、控えから戻したときだけその印
+   */
+  async load(): Promise<{ reason: string; quarantine: string } | null> {
+    // 読めない(使用中・権限)ことと、読めたが壊れていることを分ける。読めないだけなら、壊れた扱い(写し・控えからの復旧)にはしない:
+    // 一時の失敗で、良い .yjs を古い控えで置き換えてしまわないため。使用中の一時の失敗は短く待って再試行する。
+    // 「まだ無い」は ENOENT のときだけ(existsSync は EPERM などでも false になり、空の部屋で開いて良い .yjs を上書きしてしまう)
+    let bytes: Uint8Array | null
     try {
-      Y.applyUpdate(this.doc, new Uint8Array(await readFile(this.file)), 'load')
+      bytes = await readFileIfExists(this.file)
     } catch (err) {
+      console.error(`[room] unreadable ${this.id}`, err)
+      throw new RoomLoadError(errKind(err), '', true)
+    }
+    if (bytes === null) return null
+    let reason: string
+    try {
+      checkUpdate(bytes)
+      Y.applyUpdate(this.doc, bytes, 'load')
+      await this.refreshBackup()
+      return null
+    } catch (err) {
+      reason = errKind(err)
       console.error(`[room] load failed ${this.id}`, err)
+    }
+    let quarantine = ''
+    try {
+      // 写しの名前は中身の印(同じ壊れたファイルなら再起動しても同じ名前 = 増やさない)
+      quarantine = `${this.id}.yjs.corrupt-${createHash('sha1').update(bytes).digest('hex').slice(0, 12)}`
+      const copy = join(dirname(this.file), quarantine)
+      // すでにある写しは、大きさが合うときだけ受け入れる(前回、写しの途中で止まった物を完全な写しとして扱わない)
+      const have = await stat(copy).then((s) => s.size, () => -1)
+      if (have !== bytes.length) await atomicWrite(copy, bytes)
+    } catch (err) {
+      quarantine = ''
+      console.error(`[room] quarantine failed ${this.id}`, err)
+    }
+    let bak: Uint8Array | null
+    try {
+      bak = await readFileIfExists(`${this.file}.bak`)
+    } catch (err) {
+      // 控えを読めなかっただけ(一時の失敗が続く)。控えが無いと決めつけず、あとでやり直す
+      console.error(`[room] backup unreadable ${this.id}`, err)
+      throw new RoomLoadError(`${reason} / 控えを読めません: ${errKind(err)}`, quarantine, true)
+    }
+    if (bak !== null) {
+      try {
+        checkUpdate(bak)
+        Y.applyUpdate(this.doc, bak, 'load')
+        console.error(`[room] recovered ${this.id} from backup`)
+        return { reason, quarantine }
+      } catch (err) {
+        reason += ` / 控えも壊れています: ${errKind(err)}`
+        console.error(`[room] backup corrupt ${this.id}`, err)
+      }
+    }
+    throw new RoomLoadError(reason, quarantine)
+  }
+
+  private lastBackupAt = 0
+  /** 保存の失敗の回数(起動から)と、直近の保存が失敗したままか(/api/health の degraded) */
+  persistFailures = 0
+  persistFailing = false
+  /** いま読めた(または書き終えた)`.yjs` を控えにする。控えの更新に失敗しても保存は続ける */
+  private async refreshBackup(): Promise<void> {
+    try {
+      await atomicCopy(this.file, `${this.file}.bak`)
+      this.lastBackupAt = Date.now()
+    } catch (err) {
+      console.error(`[room] backup failed ${this.id}`, err)
     }
   }
 
@@ -239,6 +354,27 @@ export class Room {
       for (const [k, v] of changed) m.set(k, v)
     }, { server: true, user } satisfies ServerOrigin)
     return true
+  }
+
+  /**
+   * 依頼フォームの提出の覚え(submissionId → 作ったカードの id)。Doc の別の Map に置くので、保存され、再起動のあとでも再送を見分けられる。
+   * キーは「提出した人:submissionId」(submissionId に : は入らないので、別の人の提出と取り違えない)。カードが消えていれば無いものとして扱う
+   */
+  private get submissions(): Y.Map<{ cardId: string; at: number }> {
+    return this.doc.getMap('submissions') as Y.Map<{ cardId: string; at: number }>
+  }
+
+  submissionCard(key: string): string | undefined {
+    const cardId = this.submissions.get(key)?.cardId
+    return cardId && this.shapes.has(cardId) ? cardId : undefined
+  }
+
+  noteSubmission(key: string, cardId: string, now: number): void {
+    this.doc.transact(() => {
+      this.submissions.set(key, { cardId, at: now })
+      // 古い覚えは捨てる(再送は数分のうちに来る。1 週間で十分)
+      for (const [k, v] of [...this.submissions.entries()]) if (now - v.at > SUBMISSION_KEEP_MS) this.submissions.delete(k)
+    }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
   }
 
   /** そのカードを最後に書いたクライアントのセッション(作成の資格に使う)。分からなければ undefined */
@@ -450,8 +586,8 @@ export class Room {
     await mkdir(this.snapDir, { recursive: true })
     const id = `v_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     const info: VersionInfo = { id, name: name || new Date().toLocaleString('ja-JP'), by, ts: Date.now(), shapes: this.shapes.size }
-    await writeFile(join(this.snapDir, `${id}.yjs`), Y.encodeStateAsUpdate(this.doc))
-    await writeFile(join(this.snapDir, `${id}.json`), JSON.stringify(info))
+    await atomicWrite(join(this.snapDir, `${id}.yjs`), Y.encodeStateAsUpdate(this.doc))
+    await atomicWrite(join(this.snapDir, `${id}.json`), JSON.stringify(info))
     return info
   }
   /** 版の内容で図形・ページ・コメントを置き換える(全接続者に同期される) */
@@ -594,16 +730,35 @@ export class Room {
       this.timer = null
     }
     try {
-      await writeFile(this.file, Y.encodeStateAsUpdate(this.doc))
+      await atomicWrite(this.file, Y.encodeStateAsUpdate(this.doc))
+      this.persistFailing = false
+      if (Date.now() - this.lastBackupAt >= BACKUP_INTERVAL_MS) await this.refreshBackup()
     } catch (err) {
+      this.persistFailures++
+      this.persistFailing = true
       console.error(`[room] persist failed ${this.id}`, err)
     }
   }
 
   destroy(): void {
+    if (this.timer) {
+      clearTimeout(this.timer)
+      this.timer = null
+    }
     this.awareness.destroy()
     this.doc.destroy()
   }
+}
+
+interface Rect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+function intersects(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
 /** ボード(ルーム)の生成・読込・永続化を担当 */
@@ -611,6 +766,13 @@ export class RoomManager {
   private readonly live = new Map<string, Room>()
   /** 読込中のルーム。同じ id を同時に 2 回開いて別々の Room ができるのを防ぐ */
   private readonly opening = new Map<string, Promise<Room | null>>()
+  /** 読み込めず、開かなかった部屋(再起動までそのまま。壊れた物の写しを増やさない)と、控えから戻した部屋 */
+  private readonly failed = new Map<string, RoomIssue>()
+  private readonly recovered = new Map<string, RoomIssue>()
+  /** 読めなかっただけ(壊れではない)の部屋を、やり直してよい時刻 */
+  private readonly retryAt = new Map<string, number>()
+  /** 読めなかった部屋を開き直すまでの待ち(ミリ秒。試験で変える) */
+  retryAfterMs = 30_000
   /** クライアントの更新・依頼フォームの投入で依頼カードが変わったときに呼ばれる(gembase への送信用)。shapeIds は依頼カードだけ */
   onClientUpdate: ((roomId: string, shapeIds: string[], user: SessionUser, room: Room) => void) | null = null
   /** 版の復元が終わったときに呼ばれる(復元で古くなった値を gembase から読み直す) */
@@ -624,6 +786,9 @@ export class RoomManager {
 
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true })
+    // 前の起動が書込の途中で止まって取り残した一時ファイルを片付ける
+    const swept = await sweepTemp(this.dir)
+    if (swept > 0) console.log(`[room] 取り残された一時ファイルを ${swept} 個消しました`)
     if ((await this.list()).length === 0) {
       for (const name of DEFAULT_ROOMS) await this.create(name)
     }
@@ -640,7 +805,7 @@ export class RoomManager {
   async create(name: string): Promise<RoomMeta> {
     const id = `b_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     const meta: RoomMeta = { id, name, createdAt: new Date().toISOString() }
-    await writeFile(join(this.dir, `${id}.meta.json`), JSON.stringify(meta, null, 2))
+    await atomicWrite(join(this.dir, `${id}.meta.json`), JSON.stringify(meta, null, 2))
     return meta
   }
 
@@ -657,6 +822,13 @@ export class RoomManager {
   async get(id: string): Promise<Room | null> {
     const existing = this.live.get(id)
     if (existing) return existing
+    if (this.failed.has(id)) {
+      // 壊れていた部屋は再起動まで開かない。読めなかっただけの部屋は、待ちを過ぎたら開き直す
+      const at = this.retryAt.get(id)
+      if (at === undefined || Date.now() < at) return null
+      this.failed.delete(id)
+      this.retryAt.delete(id)
+    }
     const pending = this.opening.get(id)
     if (pending) return pending
     const opened = this.open(id).finally(() => this.opening.delete(id))
@@ -670,7 +842,18 @@ export class RoomManager {
     room.onClientUpdate = (shapeIds, user) => this.onClientUpdate?.(id, shapeIds, user, room)
     room.onRestored = () => this.onRestored?.(id)
     room.onServerChange = (shapeIds) => this.onServerChange?.(id, shapeIds, room)
-    await room.load()
+    try {
+      const recovered = await room.load()
+      if (recovered) this.recovered.set(id, { id, at: new Date().toISOString(), kind: 'corrupt', ...recovered })
+    } catch (err) {
+      // 空の部屋として開かない(最初の編集で、壊れた物が空の状態に置き換わってしまう)。ファイルはそのまま残す
+      room.destroy()
+      const quarantine = err instanceof RoomLoadError ? err.quarantine : ''
+      const unreadable = err instanceof RoomLoadError && err.unreadable
+      this.failed.set(id, { id, at: new Date().toISOString(), reason: err instanceof RoomLoadError ? err.message : errKind(err), quarantine, kind: unreadable ? 'unreadable' : 'corrupt' })
+      if (unreadable) this.retryAt.set(id, Date.now() + this.retryAfterMs)
+      return null
+    }
     this.live.set(id, room)
     try {
       this.onOpen?.(room)
@@ -705,29 +888,52 @@ export class RoomManager {
     id: string,
     user: SessionUser,
     input: Partial<RequestCardShape>,
-    images: Array<{ src: string; name: string; w: number; h: number }>
+    images: Array<{ src: string; name: string; w: number; h: number }>,
+    submissionId?: string
   ): Promise<RequestCardShape | null> {
     const room = await this.get(id)
     if (!room) return null
-    const cards = room.listShapes().filter((s) => s.type === 'request-card' && !(s as RequestCardShape).archived)
-    const index = cards.length
-    const col = index % 4
-    const row = Math.floor(index / 4)
-    const x = 40 + col * (CARD_W + 30)
-    const y = 40 + row * (CARD_H + 30)
+    // 同じ提出の再送(応答が途中で切れた・待っている間にもう一度押した)は、作り直さず同じカードを返す。
+    // 調べてから覚えるまでの間に await を挟まない(同時に来た 2 本が両方作らない)
+    const submissionKey = submissionId ? `${user.name}:${submissionId}` : undefined
+    if (submissionKey) {
+      const known = room.submissionCard(submissionKey)
+      const existing = known ? room.getCard(known) : null
+      if (existing) return existing
+    }
+    // 置き場所は「件数」ではなく、ボードに見えている依頼カード・画像の外接矩形を見て、空いている最初の升に決める
+    // (途中のカードをアーカイブしたあとも、動かされたカードの上にも重ならない)。アーカイブしたカードは見えないので避けない
+    const obstacles: Rect[] = room
+      .listShapes()
+      .filter((s) => (s.type === 'request-card' && !(s as RequestCardShape).archived) || s.type === 'image')
+      .map((s) => ({ x: s.x, y: s.y, w: s.w, h: s.h }))
+    let x = 0
+    let y = 0
+    // 障害物 1 つが塞ぐ升は限られるので、障害物の数 + 1 升目までに必ず空きがある。念のため上限も置く
+    for (let index = 0; index <= Math.min(obstacles.length * 4 + 8, 100_000); index++) {
+      x = 40 + (index % 4) * (CARD_W + 30)
+      y = 40 + Math.floor(index / 4) * (CARD_H + 30)
+      const cell = { x, y, w: CARD_W, h: CARD_H }
+      if (!obstacles.some((o) => intersects(cell, o))) break
+    }
     let z = room.maxZ() + 1
     const now = Date.now()
     const linkedShapeIds: string[] = []
     let ix = 40 + 4 * (CARD_W + 30) + 40
     for (const img of images) {
       const k = Math.min(1, 300 / Math.max(img.w, img.h, 1))
+      const w = Math.round(img.w * k)
+      const h = Math.round(img.h * k)
+      // 画像は、カードの右の列から順に、先に置かれた物に重ならない位置へ(重なったら、その物の右へ送る)
+      // 右へしか動かないので、同じ障害物に 2 度は当たらない(障害物の数で打ち切る)
+      for (let n = 0, hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o)); hit && n <= obstacles.length; n++, hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o))) ix = hit.x + hit.w + 20
       const shape: Shape = {
         ...defaultsFor('image'),
         id: `s_${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`,
         x: ix,
         y,
-        w: Math.round(img.w * k),
-        h: Math.round(img.h * k),
+        w,
+        h,
         z: z++,
         by: user.name,
         updatedAt: now,
@@ -736,7 +942,8 @@ export class RoomManager {
       } as Shape
       room.putShape(shape, user.name)
       linkedShapeIds.push(shape.id)
-      ix += shape.w + 20
+      obstacles.push({ x: ix, y, w, h })
+      ix += w + 20
     }
     const card: RequestCardShape = {
       ...defaultsFor('request-card'),
@@ -751,11 +958,12 @@ export class RoomManager {
       by: user.name,
       updatedAt: now,
       requester: input.requester || user.name,
-      requestedAt: input.requestedAt || new Date().toISOString().slice(0, 10),
+      requestedAt: input.requestedAt || jstToday(now),
       linkedShapeIds,
       archived: false
     } as RequestCardShape
     room.putShape(card, user.name)
+    if (submissionKey) room.noteSubmission(submissionKey, card.id, now)
     // 作った人のセッションで gembase へ送る。番号はまだ付いていない(送信が終わると、サーバーがカードに書く)
     room.noteWriter(card.id, user.sid)
     this.onClientUpdate?.(id, [card.id], user, room)
@@ -772,17 +980,34 @@ export class RoomManager {
     return n
   }
 
+  /**
+   * 保存の状態(/api/health 用)。failed = 読めずに開かなかった部屋、recovered = 控えから戻した部屋、
+   * persistFailures = 保存の失敗の回数(開いている部屋の合計)、persistFailing = いま保存に失敗している部屋がある
+   */
+  health(): { failed: RoomIssue[]; recovered: RoomIssue[]; persistFailures: number; persistFailing: boolean } {
+    const rooms = [...this.live.values()]
+    return {
+      failed: [...this.failed.values()],
+      recovered: [...this.recovered.values()],
+      persistFailures: rooms.reduce((n, r) => n + r.persistFailures, 0),
+      persistFailing: rooms.some((r) => r.persistFailing)
+    }
+  }
+
   /** 開いているルーム数(死活監視の表示用) */
   openCount(): number {
     return this.live.size
   }
 
+  /** 全部屋を保存して閉じる。部屋ごとに並行して保存する(一時の失敗の再試行が部屋の数だけ続いて、停止の猶予を超えないように) */
   async closeAll(): Promise<void> {
-    for (const r of this.live.values()) {
-      await r.flushLog()
-      await r.persist()
-      r.destroy()
-    }
+    await Promise.all(
+      [...this.live.values()].map(async (r) => {
+        await r.flushLog()
+        await r.persist()
+        r.destroy()
+      })
+    )
     this.live.clear()
   }
 }
