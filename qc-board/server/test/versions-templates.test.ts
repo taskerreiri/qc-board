@@ -4,7 +4,8 @@
  */
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import fsp, { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -126,5 +127,33 @@ test('版: 30 日を過ぎた壊れた版の JSON は、次の保存で(保存�
     assert.equal(existsSync(join(snap, 'v_old1.yjs')), false)
     assert.equal(existsSync(join(snap, 'v_new1.json')), true, '最近の壊れた版は残す')
     assert.equal((await room.listVersions()).length, 2)
+  })
+})
+
+test('版: 壊れた版の掃除で、調べている間に消えたファイル(stat が ENOENT)は飛ばして、あとのファイルの掃除を続ける', async () => {
+  await withRoom(async (room, dir) => {
+    const snap = snapDirOf(dir, room)
+    await room.saveVersion('良い版', 'x')
+    for (const id of ['v_aaa_vanish', 'v_bbb_old']) {
+      await writeFile(join(snap, `${id}.json`), '{ broken')
+      await writeFile(join(snap, `${id}.yjs`), 'x')
+    }
+    const old = new Date(Date.now() - 31 * 24 * 3600_000)
+    await utimes(join(snap, 'v_bbb_old.json'), old, old)
+    // v_aaa_vanish.json だけ、stat の時点で無くなっていた(別の掃除が先に消した)ことにする
+    const realStat = fsp.stat
+    const m = mock.method(fsp, 'stat', async (p: string, ...rest: never[]) => {
+      if (String(p).endsWith('v_aaa_vanish.json')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      return (realStat as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
+    })
+    syncBuiltinESMExports()
+    try {
+      await room.saveVersion('次', 'x')
+    } finally {
+      m.mock.restore()
+      syncBuiltinESMExports()
+    }
+    assert.equal(existsSync(join(snap, 'v_bbb_old.json')), false, '消えたファイルで掃除が止まった')
+    assert.equal(existsSync(join(snap, 'v_bbb_old.yjs')), false)
   })
 })

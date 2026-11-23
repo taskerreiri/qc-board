@@ -679,10 +679,15 @@ export class Room {
       } catch {
         /* 壊れている */
       }
-      if (now - (await stat(path)).mtimeMs <= BROKEN_VERSION_KEEP_MS) continue
-      await rm(path, { force: true })
-      await rm(path.replace(/\.json$/, '.yjs'), { force: true })
-      console.warn(`[room] 30 日を過ぎた壊れた版を消しました ${this.id} ${f}`)
+      try {
+        if (now - (await stat(path)).mtimeMs <= BROKEN_VERSION_KEEP_MS) continue
+        await rm(path, { force: true })
+        await rm(path.replace(/\.json$/, '.yjs'), { force: true })
+        console.warn(`[room] 30 日を過ぎた壊れた版を消しました ${this.id} ${f}`)
+      } catch (err) {
+        // 調べている間に消えた(別の掃除・手で消した)ファイルは飛ばす。ほかの失敗も、あとのファイルの掃除を止めない
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.error(`[room] 壊れた版の掃除に失敗 ${this.id} ${f}`, err)
+      }
     }
   }
   /** 版の内容で図形・ページ・コメントを置き換える(全接続者に同期される) */
