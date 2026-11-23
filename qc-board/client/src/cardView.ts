@@ -343,3 +343,19 @@ export function requestCardsToRemove(ids: string[], byId: ReadonlyMap<string, { 
 export function removeCardsMessage(count: number): string {
   return `${count} 枚の依頼カードをボードから外します。gembase の受付は残りますが、朝の画面の「ボードで見る」からは開けなくなります。よろしいですか?`
 }
+
+// ---- 依頼フォームの添付(③-A66) ----------------------------------------------------------------
+/** 添付の進み具合。convert = PDF を画像にしている間、upload = 1 枚ずつ上げている間(done は処理を終えた枚数。失敗も含む) */
+export interface AttachProgress {
+  phase: 'convert' | 'upload'
+  done: number
+  total: number
+  failed: number
+}
+
+/** 添付の進みの文(送信ボタンに出す)。添付していなければ null。この間は送信を止める */
+export function attachProgressLabel(p: AttachProgress | null): string | null {
+  if (!p) return null
+  if (p.phase === 'convert') return '図面を準備しています…'
+  return `図面を上げています(${p.done}/${p.total}${p.failed > 0 ? `・失敗 ${p.failed} 枚` : ''})`
+}

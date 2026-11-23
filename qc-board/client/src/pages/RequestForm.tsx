@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
 import { fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
-import { formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, pollCardNumber, syncBadge } from '../cardView'
+import { attachProgressLabel, formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, pollCardNumber, syncBadge, type AttachProgress } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
 import { ErrorNote } from '../ErrorNote'
@@ -36,6 +36,8 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const [form, setForm] = useState<FormValues>(EMPTY_FORM)
   const [images, setImages] = useState<Attached[]>([])
   const [busy, setBusy] = useState(false)
+  // 添付の変換・アップロードの最中(③-A66)。この間は送信を止める(上がった分だけが付いて完了画面になるのを防ぐ)
+  const [attaching, setAttaching] = useState<AttachProgress | null>(null)
   const [error, setError] = useState<unknown>('')
   // 提出の印。成功するまで(失敗しても)同じ物で送る: 応答だけ途中で切れて「もう一度」を押しても、サーバーが同じ依頼を返し、二重に受け付けない
   const submission = useRef(newSubmissionId())
@@ -112,36 +114,46 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   }, [waiting, doneId, roomId, pollRun, startsStuck])
 
   const attach = async (files: FileList | null) => {
-    if (!files) return
+    if (!files || files.length === 0 || attaching) return
     setError('')
-    const { files: expanded, skipped, failed, truncated } = await expandFiles(Array.from(files))
-    const notes = [
-      ...failed.map((f) => `「${f.name}」: ${f.reason}`),
-      ...truncated.map((t) => `「${t.name}」は全 ${t.total} ページのうち先頭 ${t.imported} ページだけ添付しました`),
-      ...(skipped.length > 0 ? [`画像・PDF 以外は添付できません: ${skipped.map((n) => `「${n}」`).join('、')}`] : [])
-    ]
-    if (notes.length > 0) setError(notes.join(' / '))
-    if (expanded.length === 0) return
-    for (const file of expanded) {
-      try {
-        const up = await uploadImage(file)
-        let w = 400
-        let h = 300
+    setAttaching({ phase: 'convert', done: 0, total: 0, failed: 0 })
+    try {
+      const { files: expanded, skipped, failed, truncated } = await expandFiles(Array.from(files))
+      const notes = [
+        ...failed.map((f) => `「${f.name}」: ${f.reason}`),
+        ...truncated.map((t) => `「${t.name}」は全 ${t.total} ページのうち先頭 ${t.imported} ページだけ添付しました`),
+        ...(skipped.length > 0 ? [`画像・PDF 以外は添付できません: ${skipped.map((n) => `「${n}」`).join('、')}`] : [])
+      ]
+      let done = 0
+      const lost: string[] = []
+      for (const file of expanded) {
+        setAttaching({ phase: 'upload', done, total: expanded.length, failed: lost.length })
         try {
-          const nat = await loadImageSize(up.src)
-          w = nat.w
-          h = nat.h
-        } catch {
-          /* サイズ不明なら既定 */
+          const up = await uploadImage(file)
+          let w = 400
+          let h = 300
+          try {
+            const nat = await loadImageSize(up.src)
+            w = nat.w
+            h = nat.h
+          } catch {
+            /* サイズ不明なら既定 */
+          }
+          setImages((list) => [...list, { id: up.id, name: file.name, w, h, src: up.src }])
+        } catch (e) {
+          lost.push(`「${file.name}」: ${e instanceof Error ? e.message : String(e)}`)
         }
-        setImages((list) => [...list, { id: up.id, name: file.name, w, h, src: up.src }])
-      } catch (e) {
-        setError(e instanceof Error ? e.message : String(e))
+        done++
       }
+      if (lost.length > 0) notes.push(`${lost.length} 枚を添付できませんでした(付いていません)`, ...lost)
+      if (notes.length > 0) setError(notes.join(' / '))
+    } finally {
+      setAttaching(null)
     }
   }
 
   const submit = async () => {
+    if (attaching) return
     setBusy(true)
     setError('')
     const sig = formSignature(form, images)
@@ -344,7 +356,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
         </label>
         <label className="field">
           <span>図面・写真(画像・PDF、複数可)</span>
-          <input type="file" accept="image/*,application/pdf" multiple onChange={(e) => void attach(e.target.files)} data-testid="form-files" />
+          <input type="file" accept="image/*,application/pdf" multiple disabled={attaching !== null} onChange={(e) => void attach(e.target.files)} data-testid="form-files" />
         </label>
         {images.length > 0 && (
           <ul className="gallery" data-testid="form-gallery">
@@ -361,8 +373,8 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
             ))}
           </ul>
         )}
-        <button className="btn btn--primary btn--lg" type="submit" disabled={busy} data-testid="form-submit">
-          {busy ? '送信中…' : '依頼を送る'}
+        <button className="btn btn--primary btn--lg" type="submit" disabled={busy || attaching !== null} data-testid="form-submit">
+          {busy ? '送信中…' : (attachProgressLabel(attaching) ?? '依頼を送る')}
         </button>
         <button type="button" className="link" onClick={() => navigate('/')}>
           ← ボード一覧

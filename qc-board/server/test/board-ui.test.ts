@@ -5,6 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { OFFLINE_NOTE, removeCardsMessage, requestCardsToRemove, sessionCheckDue, uploadFailureMessage } from '../../client/src/cardView'
+import { attachProgressLabel } from '../../client/src/cardView'
 import { MAX_PDF_PAGES, emptyReport, importNoteLines, needsLogin, pagesToImport } from '../../client/src/canvas/importReport'
 import { WS_SESSION_ENDED } from '../../shared/vocab'
 
@@ -72,4 +73,11 @@ test('pagesToImport: 上限を超えた PDF は先頭の上限までで、超え
 test('importNoteLines: 切り捨てた PDF は「全 N ページのうち先頭 M ページだけ」と出す。取り込めた物だけでも知らせる(③-A65)', () => {
   const lines = importNoteLines({ placed: 10, skipped: [], failures: [], truncated: [{ name: '図面.pdf', imported: 10, total: 12 }] })
   assert.deepEqual(lines, ['「図面.pdf」は全 12 ページのうち先頭 10 ページだけ取り込みました'])
+})
+
+test('attachProgressLabel: 変換中・上げている最中(2/5)・失敗の枚数を出す。何もしていなければ null(③-A66)', () => {
+  assert.equal(attachProgressLabel(null), null)
+  assert.equal(attachProgressLabel({ phase: 'convert', done: 0, total: 0, failed: 0 }), '図面を準備しています…')
+  assert.equal(attachProgressLabel({ phase: 'upload', done: 2, total: 5, failed: 0 }), '図面を上げています(2/5)')
+  assert.equal(attachProgressLabel({ phase: 'upload', done: 3, total: 5, failed: 1 }), '図面を上げています(3/5・失敗 1 枚)')
 })
