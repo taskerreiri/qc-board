@@ -18,6 +18,19 @@ export function newSubmissionId(): string {
   return `sub_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`
 }
 
+/** 送信する中身(欄と、添付の id の並び)の印。見た目の名前・大きさは含めない */
+export function formSignature(form: object, images: ReadonlyArray<{ id: string }>): string {
+  return JSON.stringify({ form, images: images.map((i) => i.id) })
+}
+
+/**
+ * 今回送る提出の印。直前の送信が失敗していて(failedSig があり)、中身がそのときと変わっていたら新しい印にする
+ * (直して送った中身を、前の依頼のカードの返事で黙って済ませない)。変わっていなければ同じ印(応答が切れただけの再送は重ねない)
+ */
+export function pickSubmissionId(current: string, failedSig: string | null, sig: string): string {
+  return failedSig === null || failedSig === sig ? current : newSubmissionId()
+}
+
 /**
  * 送信が「応答が届かない」で失敗したときの文(サーバーの断り = ApiError ではないとき)。受け付けられている場合があるので、
  * 同じ印でもう一度送れば、重ねずに結果を確かめられると伝える。サーバーの断りなら null(その文をそのまま出す)

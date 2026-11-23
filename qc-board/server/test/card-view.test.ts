@@ -6,8 +6,10 @@ import {
   cardParamRequested,
   intakeActions,
   isFatalPollError,
+  formSignature,
   networkFailureNote,
   newSubmissionId,
+  pickSubmissionId,
   isSyncStuck,
   parseCardParam,
   pollCardNumber,
@@ -450,4 +452,40 @@ test('RequestForm: 提出の印は送信のたびに作り直さず、成功し�
   assert.ok(src.includes('submissionId: submission.current'), '送信の本文に提出の印を入れる')
   assert.ok(src.includes('useRef(newSubmissionId())'), '開いたときに 1 つ作る')
   assert.ok(src.includes('submission.current = newSubmissionId()'), '続けて依頼するときだけ作り直す')
+})
+
+test('pickSubmissionId: 失敗した送信のあと、中身(欄・添付)が変わっていれば新しい印。変わっていなければ同じ印(再送は重ねない)。失敗がまだ無ければそのまま', () => {
+  const form = { project: '試験工事', note: 'a' }
+  const sig = formSignature(form, [{ id: 'u_1' }])
+  assert.equal(pickSubmissionId('sub_current_01', null, sig), 'sub_current_01', '失敗が無ければそのまま')
+  assert.equal(pickSubmissionId('sub_current_01', sig, sig), 'sub_current_01', '同じ中身の再送は同じ印')
+  const edited = pickSubmissionId('sub_current_01', sig, formSignature({ ...form, note: 'b' }, [{ id: 'u_1' }]))
+  assert.notEqual(edited, 'sub_current_01', '欄を直したら新しい印')
+  assert.match(edited, /^[A-Za-z0-9_-]{8,64}$/)
+  assert.notEqual(pickSubmissionId('sub_current_01', sig, formSignature(form, [{ id: 'u_1' }, { id: 'u_2' }])), 'sub_current_01', '添付を足したら新しい印')
+  assert.notEqual(pickSubmissionId('sub_current_01', sig, formSignature(form, [])), 'sub_current_01', '添付を外したら新しい印')
+})
+
+test('formSignature: 欄と添付の id・順が同じなら同じ、違えば違う(添付の見た目の名前や大きさは含めない)', () => {
+  const f = { a: '1', b: '2' }
+  assert.equal(formSignature(f, [{ id: 'u_1' }, { id: 'u_2' }]), formSignature({ ...f }, [{ id: 'u_1' }, { id: 'u_2' }]))
+  assert.notEqual(formSignature(f, [{ id: 'u_1' }, { id: 'u_2' }]), formSignature(f, [{ id: 'u_2' }, { id: 'u_1' }]))
+  assert.notEqual(formSignature(f, []), formSignature({ ...f, b: '3' }, []))
+})
+
+test('RequestForm: 失敗した送信の中身を覚え、直して送るときは pickSubmissionId で新しい印にする。成功・続けて依頼で忘れる', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/RequestForm.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('pickSubmissionId(submission.current, failedSig.current, sig)'))
+  assert.ok(src.includes('failedSig.current = sig'), '失敗したら、そのときの中身を覚える')
+  assert.ok(src.includes('failedSig.current = null'), '成功・続けて依頼で忘れる')
+})
+
+test('BoardPage: 依頼者(管理者でない人)が /b/<id> を開いたら、接続を始めず「依頼フォームから出してください」を出す', () => {
+  const src = readFileSync(fileURLToPath(new URL('../../client/src/pages/BoardPage.tsx', import.meta.url)), 'utf8')
+  assert.ok(src.includes('依頼フォームから出してください'))
+  assert.match(src, /if \(user\.role !== 'admin'\) \{?\s*return/)
+  // 部屋の一覧・設定を読む effect も管理者だけ(依頼者は 403 を受けない)
+  const effects = src.split('useEffect(').filter((e) => e.includes('listRooms()') || e.includes('fetchBoardConfig()'))
+  assert.equal(effects.length, 2)
+  for (const e of effects) assert.ok(e.includes("user.role !== 'admin'"), e.slice(0, 80))
 })

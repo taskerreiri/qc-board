@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
 import { fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
-import { isFatalPollError, isSyncStuck, networkFailureNote, newSubmissionId, pollCardNumber, syncBadge } from '../cardView'
+import { formSignature, isFatalPollError, isSyncStuck, networkFailureNote, newSubmissionId, pickSubmissionId, pollCardNumber, syncBadge } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
 import { ErrorNote } from '../ErrorNote'
@@ -39,6 +39,8 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const [error, setError] = useState<unknown>('')
   // 提出の印。成功するまで(失敗しても)同じ物で送る: 応答だけ途中で切れて「もう一度」を押しても、サーバーが同じ依頼を返し、二重に受け付けない
   const submission = useRef(newSubmissionId())
+  // 直前の送信が失敗したときの中身。そのあと欄や添付を直して送るなら新しい印にする(同じ印だと、前のカードの返事で済んでしまい、直しが届かない)
+  const failedSig = useRef<string | null>(null)
   const [done, setDone] = useState<{ id: string; no: string; syncState: string } | null>(null)
   // 完了画面: 番号がまだ付いていないときの、カードの今の状態と、読み取りの終わり方
   const [live, setLive] = useState<CardState | null>(null)
@@ -141,10 +143,14 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const submit = async () => {
     setBusy(true)
     setError('')
+    const sig = formSignature(form, images)
+    submission.current = pickSubmissionId(submission.current, failedSig.current, sig)
     try {
       const r = await submitRequest(roomId, { ...form, images: images.map(({ id, name, w, h }) => ({ id, name, w, h })), submissionId: submission.current })
+      failedSig.current = null
       setDone({ id: r.id, no: r.no, syncState: r.syncState })
     } catch (e) {
+      failedSig.current = sig
       setError(networkFailureNote(e) ?? e)
     } finally {
       setBusy(false)
@@ -157,6 +163,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     setImages([])
     setDone(null)
     submission.current = newSubmissionId()
+    failedSig.current = null
   }
 
   if (!user) return <p className="muted center">読み込み中…</p>

@@ -74,7 +74,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   }, [])
 
   useEffect(() => {
-    if (!user) return
+    if (!user || user.role !== 'admin') return
     fetchBoardConfig()
       .then((c) => setRecordUrl(c.recordUrl))
       .catch(() => setRecordUrl(null))
@@ -109,7 +109,7 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   }, [editor])
 
   useEffect(() => {
-    if (!user) return
+    if (!user || user.role !== 'admin') return
     listRooms()
       .then((rooms) => setTitle(rooms.find((r) => r.id === roomId)?.name ?? roomId))
       .catch(() => undefined)
@@ -127,9 +127,23 @@ export function BoardPage({ roomId }: { roomId: string }): JSX.Element {
   }
 
   if (!user) return <p className="muted center">読み込み中…</p>
+  // 依頼者(管理者でない人)は部屋を開けない(B2。依頼フォームだけ)。接続を始めて 403 のまま「接続中…」を見せ続けず、行き先を示す
+  if (user.role !== 'admin') {
+    return (
+      <div className="landing">
+        <div className="landing__card" data-testid="board-requester">
+          <h1>依頼フォームから出してください</h1>
+          <p className="muted">依頼はフォームから受け付けます。ボードは検査を受け付ける担当の画面です。</p>
+          <button className="btn btn--primary" onClick={() => navigate(`/form/${encodeURIComponent(roomId)}`)} data-testid="board-requester-form">
+            依頼フォームを開く
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   const demo = new URLSearchParams(window.location.search).get('demo') === '1'
-  const readonly = user.role === 'viewer'
+  const readonly = false // ここへ来るのは管理者だけ(閲覧者・依頼者は上で断る。部屋を開けない)
 
   return (
     <div className="app" data-drawer={drawerOpen} data-sidebar={sidebarOpen} style={{ ['--drawer-h' as string]: `${drawerH}px` }}>
