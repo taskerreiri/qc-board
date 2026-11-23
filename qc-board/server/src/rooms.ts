@@ -12,6 +12,7 @@ import { appendFile } from 'node:fs/promises'
 import { atomicCopy, atomicWrite, readFileIfExists, sweepTemp } from './atomic-write'
 import type { SessionUser } from './auth'
 import { rotateLog, rotatedName } from './maintenance'
+import { jstToday } from './jst'
 import {
   CARD_H,
   CARD_W,
@@ -931,7 +932,7 @@ export class RoomManager {
       by: user.name,
       updatedAt: now,
       requester: input.requester || user.name,
-      requestedAt: input.requestedAt || new Date().toISOString().slice(0, 10),
+      requestedAt: input.requestedAt || jstToday(now),
       linkedShapeIds,
       archived: false
     } as RequestCardShape
