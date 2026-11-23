@@ -77,6 +77,22 @@ export function coerceCell(col: Column, raw: string): Partial<RequestCardShape> 
   }
 }
 
+/**
+ * 一括変更(優先度・担当・アーカイブ)を適用する patch の一覧と、飛ばしたカードの数。
+ * 仕分け済みの受付のカードで、patch の欄が両方向の欄(優先度など)なら飛ばす(サーバーが戻すので、書いても変わらない)。
+ * ボードだけの欄(担当・アーカイブ)は仕分け済みでも通る
+ */
+export function bulkPatches(cards: Array<Pick<RequestCardShape, 'id' | 'sortedAt'>>, patch: Partial<RequestCardShape>): { patches: Array<{ id: string; patch: Partial<RequestCardShape> }>; skipped: number } {
+  const keys = Object.keys(patch)
+  const ok = cards.filter((c) => !keys.some((k) => sortedLocked(c, k)))
+  return { patches: ok.map((c) => ({ id: c.id, patch })), skipped: cards.length - ok.length }
+}
+
+/** 一括変更で飛ばしたカードの知らせ(貼り付けの知らせと同じく、理由と行き先を添える)。無ければ空 */
+export function bulkSkipNote(skipped: number): string {
+  return skipped > 0 ? `一括変更: 仕分け済みの受付のカード ${skipped} 枚は飛ばしました(その欄は朝の画面で直します。ボードでは変えられません)` : ''
+}
+
 export interface PasteResult {
   patches: Array<{ id: string; patch: Partial<RequestCardShape> }>
   /** 書けないので飛ばしたセルの数(読むだけの列・守る欄・受け付けない値・仕分け済みの受付の両方向の欄)。貼る範囲の外にはみ出した分は数えない */

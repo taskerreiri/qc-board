@@ -10,7 +10,7 @@ import { addCardAtCenter, focusShape, updateCard, useCards, useSingleSelection }
 import { COLUMNS, COLS_KEY, WIDTHS_KEY, dueState, loadJson, saveJson, type Column, type SortKey } from './sheetColumns'
 import { Summary } from './Summary'
 import { Cell } from './SheetCell'
-import { isMulti, parseTsv, pastePatches, rectOf, toTsv, type CellPos, type CellRange } from './sheetRange'
+import { bulkPatches, bulkSkipNote, isMulti, parseTsv, pastePatches, rectOf, toTsv, type CellPos, type CellRange } from './sheetRange'
 
 /** 下部ドロワー: 依頼カードのスプレッドシート(セル直接編集・キーボード移動・一括変更・並べ替え・絞り込み・集計・CSV 出力)。受付番号・状態・同期は読むだけ */
 export function RequestSheet({
@@ -170,8 +170,12 @@ export function RequestSheet({
   // ---- 一括変更 ----------------------------------------------------------
   const checkedCards = rows.filter((r) => checked.has(r.card.id)).map((r) => r.card)
   const allChecked = rows.length > 0 && rows.every((r) => checked.has(r.card.id))
+  // 一括変更で飛ばしたカードの知らせ(貼り付けと同じく、黙って「全部変わった」と思わせない)(③-A148)
+  const [bulkMsg, setBulkMsg] = useState('')
   const bulk = (patch: Partial<RequestCardShape>) => {
-    editor.updateShapes(checkedCards.map((c) => ({ id: c.id, patch })))
+    const { patches, skipped } = bulkPatches(checkedCards, patch)
+    if (patches.length) editor.updateShapes(patches)
+    setBulkMsg(bulkSkipNote(skipped))
   }
   const [bulkAssignee, setBulkAssignee] = useState('')
 
@@ -328,6 +332,14 @@ export function RequestSheet({
         <div className="sheet__msg sheet__msg--warn" data-testid="paste-msg">
           <span>{pasteMsg}</span>
           <button className="link" onClick={() => setPasteMsg('')}>
+            閉じる
+          </button>
+        </div>
+      )}
+      {bulkMsg && (
+        <div className="sheet__msg sheet__msg--warn" data-testid="bulk-msg">
+          <span>{bulkMsg}</span>
+          <button className="link" onClick={() => setBulkMsg('')}>
             閉じる
           </button>
         </div>

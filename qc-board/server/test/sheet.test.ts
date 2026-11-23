@@ -4,7 +4,7 @@ import { defaultsFor, toRequestRecord, type RequestCardShape } from '../../share
 import { DISPLAY_STATES, INSP_METHODS } from '../../shared/vocab'
 import { PROTECTED_CARD_FIELDS } from '../../shared/shapes'
 import { COLUMNS, WRITABLE_KINDS, dueState } from '../../client/src/panel/sheetColumns'
-import { coerceCell, pastePatches, parseTsv, rectOf, toTsv } from '../../client/src/panel/sheetRange'
+import { bulkPatches, bulkSkipNote, coerceCell, pastePatches, parseTsv, rectOf, toTsv } from '../../client/src/panel/sheetRange'
 import { summaryStats } from '../../client/src/panel/summaryStats'
 
 const card = (id: string, o: Partial<RequestCardShape> = {}): RequestCardShape =>
@@ -256,4 +256,28 @@ test('leadTimeNote: 測れなかった完了があれば「ほか M 件は時刻
   const { leadTimeNote } = await import('../../client/src/panel/summaryStats')
   assert.equal(leadTimeNote(3, 0), '完了 3 件から')
   assert.equal(leadTimeNote(3, 2), '完了 3 件から · ほか 2 件は時刻不明')
+})
+
+// ---- bulkPatches(③-A148) ---------------------------------------------------------
+test('bulkPatches: 仕分け済みの受付のカードは、両方向の欄(優先度)の一括変更から飛ばして数える。ボードだけの欄(担当・アーカイブ)は通る', () => {
+  const cards = [
+    { id: 'a', sortedAt: '' },
+    { id: 'b', sortedAt: '2026-11-20T01:00:00.000Z' },
+    { id: 'c', sortedAt: '' }
+  ]
+  const pri = bulkPatches(cards, { priority: '至急' })
+  assert.deepEqual(pri.patches.map((p) => p.id), ['a', 'c'])
+  assert.equal(pri.skipped, 1)
+  assert.deepEqual(pri.patches[0]!.patch, { priority: '至急' })
+  const assignee = bulkPatches(cards, { assignee: '試験者' })
+  assert.equal(assignee.patches.length, 3)
+  assert.equal(assignee.skipped, 0)
+  assert.equal(bulkPatches(cards, { archived: true }).skipped, 0)
+  assert.equal(bulkPatches([], { priority: '通常' }).skipped, 0)
+})
+
+test('bulkSkipNote: 飛ばした枚数と理由・行き先を言う。0 枚なら空', () => {
+  assert.equal(bulkSkipNote(0), '')
+  assert.match(bulkSkipNote(2), /^一括変更: 仕分け済みの受付のカード 2 枚は飛ばしました/)
+  assert.match(bulkSkipNote(2), /朝の画面/)
 })
