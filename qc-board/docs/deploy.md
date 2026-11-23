@@ -79,7 +79,7 @@ npm start
 
 | ファイル | 役目 |
 |---|---|
-| `run.ps1` | `qc-board/` に移って `node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs server/src/index.ts` を流し、出力を `data/logs/board-YYYYMMDD.log` へ追記する。`.env` に `PORT` が無い・`dist/client` が無い・`node` が無いときは、理由を出して終了コード 2 |
+| `run.ps1` | `qc-board/` に移って `node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs server/src/index.ts` を流し、出力を `<QC_DATA_DIR>/logs/board-YYYYMMDD.log`(`QC_DATA_DIR` は環境変数、無ければ `.env`、どちらも無ければ `qc-board/data`。相対なら `qc-board/` から)へ追記し、起動のたびに 30 日より古い `board-*.log` を消す。`.env` の読み方は `env-helper.ps1` に 1 つだけ(BOM・引用符・CRLF を許し、`PORT=""` は無いものとして扱う)。`.env` に `PORT` が無い・`dist/client` が無い・`node` が無いときは、理由を出して終了コード 2 |
 | `install-task.ps1` | タスク `QcBoard` を登録する(同名があれば置き換え)。`-Mode LoggedOn`(既定。ログオン時に起動・サインイン中だけ動く)か `-Mode Always`(起動時に開始・サインアウト中も動く)。落ちたら 1 分後に 3 回まで再起動。作業フォルダは `qc-board/` |
 | `uninstall-task.ps1` | タスクを消す(動いていれば止めてから) |
 
@@ -91,7 +91,7 @@ Start-ScheduledTask -TaskName QcBoard
 ```
 
 - 登録せずに引数だけ確かめるときは `-WhatIf` を付ける
-- 動いているか: `data/logs/board-YYYYMMDD.log` に `run start` と起動の表示(`host=`・`port=`)が出る。`http://127.0.0.1:<PORT>/api/health` が `{"ok":true,...}` を返す
+- 動いているか: `<QC_DATA_DIR>/logs/board-YYYYMMDD.log`(既定は `data/logs/`)に `run start` と起動の表示(`host=`・`port=`)が出る。`http://127.0.0.1:<PORT>/api/health` が `{"ok":true,...}` を返す
 - 終了コード 2 で止まったときは、ログの 1 行目の指示に従う(`.env` に `PORT` を書く・`npm run build` を先に実行する)
 - **止めるとき**: タスクスケジューラの停止は `SIGTERM` を送らずにプロセスを終わらせることがある。保存は編集の約 1 秒後なので、止める直前の約 1 秒の編集は失われうる。先に画面での編集を止めてから、`uninstall-task.ps1` か `Stop-ScheduledTask -TaskName QcBoard` で止める
 - 再起動するとセッションは消える(メモリ上のため)。開きっぱなしの画面は、再接続が 2 回続けて切れた時点でログインの有無を確かめ、無ければログイン画面へ戻る(数秒)。つながらない間は編集を止め、帯に「この間の変更は保存されません」と出す
