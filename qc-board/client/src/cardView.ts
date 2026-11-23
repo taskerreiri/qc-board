@@ -382,9 +382,20 @@ export function syncFlag(card: Pick<RequestCardShape, 'syncState' | 'syncError'>
   }
 }
 
-/** 統括の手が要るカード(エラー・下書き・旧番号)。送信待ち・更新待ちは待てば済むので含めない。ボードから外したカードは含めない */
-export function needsAction(card: Pick<RequestCardShape, 'syncState' | 'archived'>): boolean {
-  return !card.archived && (card.syncState === 'エラー' || card.syncState === '下書き' || card.syncState === '旧番号')
+/** 送信待ち・更新待ちが、これより長く続いたら「送れていない」とみなす(ミリ秒)。gembase の読み戻しの猶予(5 分)に合わせる */
+export const PENDING_STUCK_MS = 5 * 60_000
+
+/** 印の中の字。色だけで見分けない(エラーは !、下書き・旧番号は ?、待ちは字なし) */
+export const FLAG_GLYPH: Record<SyncFlag, string> = { error: '!', warn: '?', pending: '' }
+
+/**
+ * 統括の手が要るカード: エラーと、長く送れていない送信待ち・更新待ち(最後の編集から PENDING_STUCK_MS を超えた物)。
+ * 下書き(入力中・送る前)と旧番号は数えない(盤面の印は出る)。ボードから外したカードは数えない
+ */
+export function needsAction(card: Pick<RequestCardShape, 'syncState' | 'archived' | 'updatedAt'>, now: number): boolean {
+  if (card.archived) return false
+  if (card.syncState === 'エラー') return true
+  return (card.syncState === '送信待ち' || card.syncState === '更新待ち') && now - card.updatedAt > PENDING_STUCK_MS
 }
 
 // ---- 依頼カードの切り取り(③-A60 follow-up) ---------------------------------------------------

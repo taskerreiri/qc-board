@@ -5,7 +5,7 @@ import { Arrow, Circle, Ellipse, Group, Image as KImage, Line, Rect, Text } from
 import { getStroke } from 'perfect-freehand'
 import { dashArray, type DrawShape, type EllipseShape, type FrameShape, type ImageShape, type NoteShape, type RectShape, type RequestCardShape, type Shape, type TableShape, type TextShape } from '@shared/shapes'
 import type { DisplayState } from '@shared/vocab'
-import { syncBadge, syncFlag, type BadgeTone, type SyncFlag } from '../../cardView'
+import { FLAG_GLYPH, syncBadge, syncFlag, type BadgeTone, type SyncFlag } from '../../cardView'
 import { useImage } from '../useImage'
 
 export interface ShapeHandlers {
@@ -41,7 +41,7 @@ const TONE_COLORS: Record<BadgeTone, { bg: string; fg: string }> = {
  */
 const FLAG_STYLE: Record<SyncFlag, { stroke: string; wash: string | null; dash: number[]; glyph: boolean }> = {
   error: { stroke: '#b5462b', wash: '#fbe3dc', dash: [8, 5], glyph: true },
-  warn: { stroke: '#c58a1b', wash: '#fdf3d9', dash: [8, 5], glyph: true },
+  warn: { stroke: '#c58a1b', wash: '#fdf3d9', dash: [4, 4], glyph: true },
   pending: { stroke: '#3f6f9e', wash: null, dash: [2, 5], glyph: false }
 }
 /** 受付の状態(確定以外)の札の色 */
@@ -419,7 +419,7 @@ function CardView({ shape: s }: { shape: RequestCardShape }): JSX.Element {
           {fs.glyph && (
             <Group name={`sync-flag-glyph-${flag}`} listening={false}>
               <Circle x={w - 2} y={2} radius={11} fill={fs.stroke} />
-              <Text text="!" x={w - 13} y={-9} width={22} height={22} align="center" verticalAlign="middle" fontSize={16} fontStyle="bold" fontFamily={FONT} fill="#ffffff" />
+              <Text text={FLAG_GLYPH[flag]} x={w - 13} y={-9} width={22} height={22} align="center" verticalAlign="middle" fontSize={16} fontStyle="bold" fontFamily={FONT} fill="#ffffff" />
             </Group>
           )}
         </>

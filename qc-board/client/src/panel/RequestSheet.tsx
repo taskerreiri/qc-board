@@ -56,7 +56,7 @@ export function RequestSheet({
       .filter(({ rec }) => !statusFilter || rec.status === statusFilter)
       .filter(({ rec }) => !deptFilter || rec.dept === deptFilter)
       .filter(({ due }) => !overdueOnly || due === 'overdue')
-      .filter(({ card }) => !attentionOnly || needsAction(card))
+      .filter(({ card }) => !attentionOnly || needsAction(card, Date.now()))
       .filter(({ rec }) => !from || (rec.requestedAt && rec.requestedAt >= from))
       .filter(({ rec }) => !to || (rec.requestedAt && rec.requestedAt <= to))
       .filter(({ rec }) => !q || Object.values(rec).some((v) => String(v).toLowerCase().includes(q)))
@@ -210,7 +210,7 @@ export function RequestSheet({
   const active = cards.filter((c) => !c.archived)
   const counts = DISPLAY_STATES.map((st) => [st, active.filter((c) => c.status === st).length] as const).filter(([, n]) => n > 0)
   const overdue = active.filter((c) => dueState(c, today) === 'overdue').length
-  const attention = active.filter(needsAction).length
+  const attention = active.filter((c) => needsAction(c, Date.now())).length
   const archivable = active.filter((c) => CLOSED_STATUSES.includes(c.status))
   const archiveClosed = () => editor.updateShapes(archivable.map((c) => ({ id: c.id, patch: { archived: true } })))
 
@@ -237,7 +237,7 @@ export function RequestSheet({
             </span>
           )}
           {attention > 0 && (
-            <button className="counts__item counts__item--attention" data-active={attentionOnly} onClick={() => setAttentionOnly((v) => !v)} title="同期のエラー・下書き・旧番号のカードだけに絞る" data-testid="attention-count">
+            <button className="counts__item counts__item--attention" data-active={attentionOnly} onClick={() => setAttentionOnly((v) => !v)} title="同期のエラーと、長く送れていないカードだけに絞る" data-testid="attention-count">
               要対応 {attention}
             </button>
           )}

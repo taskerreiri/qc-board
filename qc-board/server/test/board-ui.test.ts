@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { OFFLINE_NOTE, removeCardsMessage, requestCardsToRemove, sessionCheckDue, uploadFailureMessage } from '../../client/src/cardView'
-import { needsAction, syncFlag } from '../../client/src/cardView'
+import { PENDING_STUCK_MS, needsAction, syncFlag } from '../../client/src/cardView'
 import { attachProgressLabel } from '../../client/src/cardView'
 import { MAX_PDF_PAGES, emptyReport, importNoteLines, needsLogin, pagesToImport } from '../../client/src/canvas/importReport'
 import { WS_SESSION_ENDED, type SyncState } from '../../shared/vocab'
@@ -94,15 +94,24 @@ test('syncFlag: エラーは error、下書き・旧番号は warn、送信待�
   assert.equal(syncFlag({ syncState: '', syncError: '仕分け後は朝の画面で直してください' }), null, '同期済みで理由だけある(札は出る)カードは印にしない')
 })
 
-test('needsAction: 要対応はエラー・下書き・旧番号(送信待ち・更新待ちは待てば済むので数えない)。ボードから外したカードは数えない(③-A67)', () => {
-  const c = (syncState: SyncState, archived = false) => ({ syncState, archived })
-  assert.equal(needsAction(c('エラー')), true)
-  assert.equal(needsAction(c('下書き')), true)
-  assert.equal(needsAction(c('旧番号')), true)
-  assert.equal(needsAction(c('送信待ち')), false)
-  assert.equal(needsAction(c('更新待ち')), false)
-  assert.equal(needsAction(c('')), false)
-  assert.equal(needsAction(c('エラー', true)), false)
+test('needsAction: 要対応はエラーと、長く送れていない送信待ち・更新待ち。下書き・旧番号と、待ち始めたばかりの物は数えない。外したカードも数えない(③-A67 follow-up)', () => {
+  const now = 10 * 60_000
+  const c = (syncState: SyncState, updatedAt = now, archived = false) => ({ syncState, archived, updatedAt })
+  assert.equal(needsAction(c('エラー'), now), true)
+  assert.equal(needsAction(c('送信待ち', now - PENDING_STUCK_MS - 1), now), true, '長く送れていない送信待ち')
+  assert.equal(needsAction(c('更新待ち', now - PENDING_STUCK_MS - 1), now), true)
+  assert.equal(needsAction(c('送信待ち', now - 1000), now), false, '待ち始めたばかり')
+  assert.equal(needsAction(c('下書き', 0), now), false, '下書きは人が入力中・送信前なので数えない')
+  assert.equal(needsAction(c('旧番号', 0), now), false)
+  assert.equal(needsAction(c(''), now), false)
+  assert.equal(needsAction(c('エラー', now, true), now), false)
+})
+
+test('syncFlag: 印は色だけで区別しない(エラーは !、下書き・旧番号は ?、待ちは字なしの点線)(③-A67 follow-up)', async () => {
+  const { FLAG_GLYPH } = await import('../../client/src/cardView')
+  assert.equal(FLAG_GLYPH.error, '!')
+  assert.equal(FLAG_GLYPH.warn, '?')
+  assert.equal(FLAG_GLYPH.pending, '')
 })
 
 test('addFiles: 接続が切れている(読み取り専用)間は、どのファイルも置けたことにせず、理由つきで知らせる(③-A64 follow-up)', async () => {
