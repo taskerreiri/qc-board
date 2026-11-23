@@ -298,3 +298,29 @@ test('RequestSheet(③-A147): today は useToday() から取る(描画のたび�
   assert.match(src, /const today = useToday\(\)/)
   assert.doesNotMatch(src, /const today = todayString\(\)/)
 })
+
+test('deepLinkStep(③-A149): 同期が済むまで何も言わない。無ければ待ち、形が不正なら即「無い」。「無い」と言ったあとに届いたカードは選ぶ', async () => {
+  const { deepLinkStep } = await import('../../client/src/cardView')
+  const base = { requested: true, online: true, cardId: 's_1', card: null, settled: false, notice: 'none' as const }
+  assert.equal(deepLinkStep({ ...base, online: false }), 'idle', '同期の前は言わない')
+  assert.equal(deepLinkStep({ ...base, requested: false }), 'idle')
+  assert.equal(deepLinkStep(base), 'wait', '形が合って無い: 少し待つ')
+  assert.equal(deepLinkStep({ ...base, cardId: null }), 'missing', '形が不正は待たない')
+  assert.equal(deepLinkStep({ ...base, card: { archived: false } }), 'select')
+  assert.equal(deepLinkStep({ ...base, card: { archived: true } }), 'archived')
+  // 「見つかりません」を出したあと
+  const after = { ...base, settled: true, notice: 'missing' as const }
+  assert.equal(deepLinkStep(after), 'idle', '届かないあいだは何もしない')
+  assert.equal(deepLinkStep({ ...after, card: { archived: false } }), 'select', '遅れて届いたカードを選ぶ')
+  assert.equal(deepLinkStep({ ...after, card: { archived: true } }), 'archived')
+  // 選んだあとは 1 回だけ(利用者が動かした画面を引き戻さない)
+  assert.equal(deepLinkStep({ ...base, settled: true, card: { archived: false } }), 'idle')
+  assert.equal(deepLinkStep({ ...base, settled: true, notice: 'archived', card: { archived: true } }), 'idle')
+})
+
+test('BoardPage(③-A149): DeepLink は deepLinkStep で決める(online は最初の同期のあと)', async () => {
+  const src = await readClient('pages/BoardPage.tsx')
+  assert.ok(src.includes('deepLinkStep({ requested, online: snap.status === \'online\''))
+  const editorSrc = await readClient('canvas/editor.ts')
+  assert.match(editorSrc, /status === 'connected' && this\.provider\.synced\) this\.setLink\('online'\)/)
+})

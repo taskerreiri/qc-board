@@ -254,6 +254,29 @@ export function cardParamRequested(search: string): boolean {
   return new URLSearchParams(search).has('card')
 }
 
+/** `?card=` の次の一手(③-A149)。決める材料だけを受け取る純関数で、BoardPage の DeepLink が effect で使う */
+export type DeepLinkStep = 'idle' | 'select' | 'archived' | 'missing' | 'wait'
+export function deepLinkStep(a: {
+  requested: boolean
+  /** 接続が済み、最初の同期(provider.synced)も終わっている。この前に「見つかりません」は言わない */
+  online: boolean
+  cardId: string | null
+  /** ボードにある依頼カード(無ければ null) */
+  card: { archived: boolean } | null
+  /** もう結論を出した(選んだ・外されていると言った・見つからないと言った) */
+  settled: boolean
+  notice: 'none' | 'missing' | 'archived'
+}): DeepLinkStep {
+  if (!a.requested || !a.online) return 'idle'
+  if (a.card) {
+    // 「見つかりません」と言ったあとでカードが届いたら、選び直す(ほかの人が作った・遅れて届いた)。それ以外は 1 回だけ
+    if (a.settled && a.notice !== 'missing') return 'idle'
+    return a.card.archived ? 'archived' : 'select'
+  }
+  if (a.settled) return 'idle'
+  return a.cardId === null ? 'missing' : 'wait'
+}
+
 // ---- 番号待ちの読み取り(依頼フォームの完了画面) --------------------------------------
 export interface PollClock {
   now(): number

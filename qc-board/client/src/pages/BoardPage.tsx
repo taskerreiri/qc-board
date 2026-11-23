@@ -5,7 +5,7 @@ import { WS_SESSION_ENDED } from '@shared/vocab'
 import type { BoardEditor as Editor } from '../canvas/editor'
 import { navigate } from '../App'
 import { fetchAdminHealth, fetchBoardConfig, listRooms, loginPath, me, type Me } from '../api'
-import { adminBannerLines, cardParamRequested, parseCardParam, sessionCheckDue } from '../cardView'
+import { adminBannerLines, cardParamRequested, deepLinkStep, parseCardParam, sessionCheckDue } from '../cardView'
 import { Board, type BoardStatus } from '../canvas/Board'
 import { Sidebar } from '../panel/Sidebar'
 import { RequestSheet } from '../panel/RequestSheet'
@@ -254,18 +254,21 @@ function DeepLink({ editor }: { editor: Editor }): JSX.Element | null {
   }
 
   useEffect(() => {
-    if (!requested || handled.current || snap.status !== 'online') return
     const shape = cardId ? snap.byId.get(cardId) : undefined
     const card = shape?.type === 'request-card' ? (shape as RequestCardShape) : null
-    if (card) {
+    // status が online になるのは最初の同期(provider.synced)が済んでから。それより前に「見つかりません」は言わない(③-A149)
+    const step = deepLinkStep({ requested, online: snap.status === 'online', cardId, card, settled: handled.current, notice })
+    if (step === 'idle') return
+    if (step === 'select' || step === 'archived') {
       handled.current = true
       stopTimer()
-      if (card.archived) setNotice('archived')
-      else editor.zoomTo(card.id)
+      // 先に「見つかりません」を出していたなら、遅れて届いたこのカードを選んで消す
+      setNotice(step === 'archived' ? 'archived' : 'none')
+      if (step === 'select' && card) editor.zoomTo(card.id)
       return
     }
     // 形が不正なら待たずに「無い」。形が合うのに見つからないときは、同期の続きが届くのを少し待ってから「無い」
-    if (cardId === null) {
+    if (step === 'missing') {
       handled.current = true
       setNotice('missing')
       return
@@ -278,7 +281,7 @@ function DeepLink({ editor }: { editor: Editor }): JSX.Element | null {
         setNotice('missing')
       }, 1500)
     }
-  }, [requested, cardId, snap.status, snap.byId, editor])
+  }, [requested, cardId, snap.status, snap.byId, editor, notice])
   // 画面を離れるときに待ちを残さない
   useEffect(() => stopTimer, [])
 
