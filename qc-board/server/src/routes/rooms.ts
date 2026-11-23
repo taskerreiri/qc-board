@@ -149,13 +149,6 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
         w: Number(i.w) || 400,
         h: Number(i.h) || 300
       }))
-    // 添付のファイルが失われていたら(上げてから時間が経って掃除された・消えた)、壊れた画像のカードを作らず、画面に失われた id を返す。
-    // 画面は入力を残したまま、その添付だけを外して付け直しを促す
-    const missing = images.map((i: { src: string }) => i.src.slice('/api/uploads/'.length)).filter((id: string) => !existsSync(join(uploadDir, id)))
-    if (missing.length > 0) {
-      res.status(400).json({ error: MSG_ATTACHMENT_LOST, missing })
-      return
-    }
     // 提出ごとの印(フォームを開いたとき画面が作る)。応答が切れて再送されても、カードを重ねないために使う。無ければ(古い画面)従来どおり
     if (b.submissionId !== undefined && !(typeof b.submissionId === 'string' && SUBMISSION_ID.test(b.submissionId))) {
       res.status(400).json({ error: 'submissionId の形が正しくありません' })
@@ -163,9 +156,19 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
     }
     const submissionId = typeof b.submissionId === 'string' ? b.submissionId : undefined
     const roomId = String(req.params['id'])
+    // 受け付け済みの提出の再送(応答が切れた画面が同じ印で送り直す)は、新しく何も作らず同じカードを返す。
+    // 添付の有無・枠の検査より先に見る(受け付けたあとで添付が掃除されても、再送が 400 になってカードがあるのに失敗と見えない)
+    const resend = submissionId !== undefined && (await rooms.get(roomId))?.submissionCard(`${req.user!.name}:${submissionId}`) !== undefined
+    // 添付のファイルが失われていたら(上げてから時間が経って掃除された・消えた)、壊れた画像のカードを作らず、画面に失われた id を返す。
+    // 画面は入力を残したまま、その添付だけを外して付け直しを促す
+    const missing = resend ? [] : images.map((i: { src: string }) => i.src.slice('/api/uploads/'.length)).filter((id: string) => !existsSync(join(uploadDir, id)))
+    if (missing.length > 0) {
+      res.status(400).json({ error: MSG_ATTACHMENT_LOST, missing })
+      return
+    }
     // 依頼者の件数の上限。1 回ごとにボードのカードと gembase の受付が 1 件でき、応答は最大 10 秒接続を握るので、出し続けられないようにする
     // (形の誤りで断った分は数えない)。管理者には掛けない
-    if (!canOpenRooms(req.user!)) {
+    if (!resend && !canOpenRooms(req.user!)) {
       const reservation = requestQuota.reserve(req.user!.name)
       if (!reservation.ok) {
         res.setHeader('Retry-After', String(reservation.retryAfterSec))

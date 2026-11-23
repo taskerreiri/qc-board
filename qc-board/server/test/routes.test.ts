@@ -910,6 +910,27 @@ test('依頼フォーム: 添付のファイルが失われていたら(掃除�
   )
 })
 
+test('依頼フォーム: 受け付け済みの submissionId の再送は、そのあと添付が掃除されても 400 にならず同じカードを返す。枠も使わない(③-A12 follow-up)', async () => {
+  await withFixture(
+    async (f) => {
+      await writeFile(join(f.uploadDir, 'u_alive2'), 'x')
+      const body = { ...FORM, submissionId: 'sub_resend_after_sweep', images: [{ id: 'u_alive2', name: 'a.png', w: 10, h: 10 }] }
+      const first = await f.post(formPath(f), f.member, body)
+      assert.equal(first.status, 201, first.text)
+      // 孤児の掃除などで添付のファイルが消えたあとに、応答が切れていた画面が同じ提出を再送する
+      await rm(join(f.uploadDir, 'u_alive2'))
+      const again = await f.post(formPath(f), f.member, body)
+      assert.equal(again.status, 201, again.text)
+      assert.equal((again.json() as { id: string }).id, (first.json() as { id: string }).id, '同じカード')
+      assert.equal(f.room.listShapes().filter((s) => s.type === 'request-card').length, 1, 'カードは 1 枚')
+      // 新しい提出で同じ失われた添付なら、従来どおり 400
+      const fresh = await f.post(formPath(f), f.member, { ...body, submissionId: 'sub_another_one_0001' })
+      assert.equal(fresh.status, 400)
+    },
+    { requestQuota: new HourlyQuota(5) }
+  )
+})
+
 // ---- 「gembase へ送る」(ボードで作ったカード) -----------------------------------------
 const sendPath = (f: Fixture, shapeId: string): string => `${cardPath(f, shapeId)}/send`
 const VALID_CARD = { project: '試験工事', requester: '試験者', dueDate: '2026-12-01', partNo: 'Z9-M0001', inspMethod: '外観' }
