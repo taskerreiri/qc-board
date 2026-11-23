@@ -1361,6 +1361,22 @@ trailer << /Root 1 0 R >>
     ok(`PDF がページ画像として取り込まれる (${img.w}x${img.h})`, img.w === 600 && img.h === 300)
   }
 
+  // 10 ページを超える PDF は、先頭 10 ページだけ取り込み、何ページ中いくつかを知らせる(③-A65)
+  {
+    const kids = Array.from({ length: 12 }, (_, i) => `${5 + i} 0 R`).join(' ')
+    const pages = Array.from({ length: 12 }, (_, i) => `${5 + i} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R >> endobj`).join('\n')
+    const pdf12 = `%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [${kids}] /Count 12 >> endobj\n${pages}\n4 0 obj << /Length 30 >> stream\n0 0 1 rg 10 10 180 80 re f\nendstream\nendobj\ntrailer << /Root 1 0 R >>\n%%EOF`
+    await b.evaluate(async (pdfText) => {
+      const dt = new DataTransfer()
+      dt.items.add(new File([pdfText], 'multi-p.pdf', { type: 'application/pdf' }))
+      document.querySelector('.board').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true, clientX: 300, clientY: 300 }))
+    }, pdf12)
+    const note = await waitFor(() => b.evaluate(() => document.querySelector('[data-testid="import-note"]')?.textContent ?? ''), 60000, '切り捨ての知らせ')
+    ok(`12 ページの PDF は「全 12 ページのうち先頭 10 ページだけ取り込みました」と知らせる(${note.slice(0, 50)})`, /multi-p\.pdf/.test(note) && /全 12 ページのうち先頭 10 ページ/.test(note))
+    ok('取り込まれた画像は 10 枚', await waitFor(() => b.evaluate(() => window.__qcEditor.getShapes().filter((s) => s.type === 'image' && /^multi-p_p\d+\.png$/.test(s.name)).length === 10), 60000, '画像 10 枚'))
+    await b.click('[data-testid="import-note-close"]')
+  }
+
   // 取り込めなかったファイルは、黙らず理由を出す(③-A64): SVG はサーバーが断る(415)、txt は画像でも PDF でもない
   {
     const before = await b.evaluate(() => window.__qcEditor.getShapes().filter((s) => s.type === 'image').length)

@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { OFFLINE_NOTE, removeCardsMessage, requestCardsToRemove, sessionCheckDue, uploadFailureMessage } from '../../client/src/cardView'
-import { emptyReport, importNoteLines, needsLogin } from '../../client/src/canvas/importReport'
+import { MAX_PDF_PAGES, emptyReport, importNoteLines, needsLogin, pagesToImport } from '../../client/src/canvas/importReport'
 import { WS_SESSION_ENDED } from '../../shared/vocab'
 
 test('sessionCheckDue: 4001 以外で 2 回続けて切れたら確かめる。1 回の瞬断・4001(別経路)では確かめない(③-A58)', () => {
@@ -59,4 +59,17 @@ test('needsLogin: 401 の失敗があるときだけ、入り直しの案内を�
 
 test('uploadFailureMessage: 401 はログインが切れたと伝える(③-A64)', () => {
   assert.match(uploadFailureMessage(401, null, null), /ログイン/)
+})
+
+test('pagesToImport: 上限を超えた PDF は先頭の上限までで、超えたことを返す(12 ページ → 10 ページ・切り捨てあり)(③-A65)', () => {
+  assert.equal(MAX_PDF_PAGES, 10)
+  assert.deepEqual(pagesToImport(12), { count: 10, total: 12, truncated: true })
+  assert.deepEqual(pagesToImport(10), { count: 10, total: 10, truncated: false })
+  assert.deepEqual(pagesToImport(3), { count: 3, total: 3, truncated: false })
+  assert.deepEqual(pagesToImport(12, 20), { count: 12, total: 12, truncated: false }, '上限は引数で変えられる')
+})
+
+test('importNoteLines: 切り捨てた PDF は「全 N ページのうち先頭 M ページだけ」と出す。取り込めた物だけでも知らせる(③-A65)', () => {
+  const lines = importNoteLines({ placed: 10, skipped: [], failures: [], truncated: [{ name: '図面.pdf', imported: 10, total: 12 }] })
+  assert.deepEqual(lines, ['「図面.pdf」は全 12 ページのうち先頭 10 ページだけ取り込みました'])
 })

@@ -114,11 +114,14 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const attach = async (files: FileList | null) => {
     if (!files) return
     setError('')
-    const { files: expanded, skipped, failed } = await expandFiles(Array.from(files))
-    if (failed.length > 0 || skipped.length > 0) {
-      setError([...failed.map((f) => `「${f.name}」: ${f.reason}`), ...(skipped.length > 0 ? [`画像・PDF 以外は添付できません: ${skipped.map((n) => `「${n}」`).join('、')}`] : [])].join(' / '))
-      if (expanded.length === 0) return
-    }
+    const { files: expanded, skipped, failed, truncated } = await expandFiles(Array.from(files))
+    const notes = [
+      ...failed.map((f) => `「${f.name}」: ${f.reason}`),
+      ...truncated.map((t) => `「${t.name}」は全 ${t.total} ページのうち先頭 ${t.imported} ページだけ添付しました`),
+      ...(skipped.length > 0 ? [`画像・PDF 以外は添付できません: ${skipped.map((n) => `「${n}」`).join('、')}`] : [])
+    ]
+    if (notes.length > 0) setError(notes.join(' / '))
+    if (expanded.length === 0) return
     for (const file of expanded) {
       try {
         const up = await uploadImage(file)

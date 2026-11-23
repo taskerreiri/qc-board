@@ -41,8 +41,9 @@ export async function addImageFile(editor: BoardEditor, file: File, at: Point): 
  */
 export async function addFiles(editor: BoardEditor, files: File[], at: Point): Promise<ImportReport> {
   const report = emptyReport()
-  const { files: imgs, skipped, failed } = await expandFiles(files)
+  const { files: imgs, skipped, failed, truncated } = await expandFiles(files)
   report.skipped = skipped
+  report.truncated = truncated
   report.failures.push(...failed)
   for (let i = 0; i < imgs.length; i++) {
     const f = imgs[i]!

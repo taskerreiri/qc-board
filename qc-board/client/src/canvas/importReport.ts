@@ -10,12 +10,29 @@ export interface ImportFailure {
   status?: number
 }
 
+/** PDF から画像にするページ数の上限(1 つの PDF あたり)。超えた分は取り込まない */
+export const MAX_PDF_PAGES = 10
+
+/** ページ数 total の PDF のうち、画像にするページ数と、切り捨てがあるか */
+export function pagesToImport(total: number, max = MAX_PDF_PAGES): { count: number; total: number; truncated: boolean } {
+  return { count: Math.min(total, max), total, truncated: total > max }
+}
+
+/** 上限で切り捨てた PDF */
+export interface TruncatedPdf {
+  name: string
+  imported: number
+  total: number
+}
+
 export interface ImportReport {
   /** ボードに置けた枚数 */
   placed: number
   /** 画像でも PDF でもないので、取り込まなかったファイルの名前 */
   skipped: string[]
   failures: ImportFailure[]
+  /** ページ数の上限で、先頭だけ取り込んだ PDF */
+  truncated?: TruncatedPdf[]
 }
 
 export const emptyReport = (): ImportReport => ({ placed: 0, skipped: [], failures: [] })
@@ -36,6 +53,7 @@ export function importNoteLines(r: ImportReport): string[] {
     for (const f of r.failures.slice(0, LISTED)) lines.push(`「${f.name}」: ${f.reason}`)
     if (r.failures.length > LISTED) lines.push(`ほか ${r.failures.length - LISTED} 件`)
   }
+  for (const t of r.truncated ?? []) lines.push(`「${t.name}」は全 ${t.total} ページのうち先頭 ${t.imported} ページだけ取り込みました`)
   if (r.skipped.length > 0) lines.push(`画像・PDF 以外は取り込めません: ${listed(r.skipped)}`)
   return lines
 }
