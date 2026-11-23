@@ -5,7 +5,7 @@
 // 依頼者の経路(部屋の一覧が出ない・部屋を開く入口の 403・フォームの一巡・自分のカードと添付だけ読める)は、「依頼者(B2)」の節で別に検査する。
 // 本物の Cognito・gembase には触れない。一時フォルダ(データ・設定・バックアップ)は終了時に消える(画面の写真は SHOT_DIR を指定したときだけ残る)。
 // 時間: gembase からの読み戻しと送り直しは QC_GEMBASE_PULL_SEC / QC_GEMBASE_RETRY_SEC で 2 秒に縮める(変更の送信の 2 秒のまとめ待ちは固定)。
-// ポート: ボードの公開 URL(Origin の検査に使う)を決めるため、ボードは固定の 3123(使用中なら OS の空きポート)。作り物は OS の空きポート。
+// ポート: ボードも作り物も OS が選んだ空きポート(固定の値は台帳に無く、ほかのサーバーや同時に流した E2E と取り合う)。ボードの公開 URL(Origin の検査に使う)は、起動前に決めたそのポートから作る。
 import { spawn, spawnSync } from 'node:child_process'
 import { createHmac } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -17,7 +17,6 @@ import { WebSocket } from 'ws'
 import { startFakeCognito } from './fake-cognito.mjs'
 import { startFakeGembase } from './fake-gembase.mjs'
 
-const FIXED_PORT = 3123
 const PW = 'e2e-pw-0001'
 // ボード用トークンと依頼用トークン(見せかけ。作り物の gembase がこの 2 つだけを受ける)
 const INTAKE_TOKEN = 'e2e-intake-token-not-real'
@@ -25,13 +24,6 @@ const REQUEST_TOKEN = 'e2e-request-token-not-real'
 const NO_RE = /^\d{8}-\d{3}$/
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-/** そのポートで待ち受けられるか(ボード本体と同じく全アドレスで試す) */
-const listenable = (port) =>
-  new Promise((resolve) => {
-    const s = createServer()
-    s.once('error', () => resolve(false))
-    s.listen(port, () => s.close(() => resolve(true)))
-  })
 const osPort = () =>
   new Promise((resolve, reject) => {
     const s = createServer()
@@ -41,7 +33,7 @@ const osPort = () =>
       s.close(() => resolve(port))
     })
   })
-const PORT = (await listenable(FIXED_PORT)) ? FIXED_PORT : await osPort()
+const PORT = await osPort()
 const BASE = `http://127.0.0.1:${PORT}`
 
 const root = mkdtempSync(join(process.env.SCRATCH_DIR ?? tmpdir(), 'qc-e2e-'))

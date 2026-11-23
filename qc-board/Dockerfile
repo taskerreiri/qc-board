@@ -1,6 +1,7 @@
 # QC Board: クライアントをビルドし、Node 22 でサーバーを動かす 1 コンテナ構成
 # ビルド: docker build -t qc-board .
-# 実行:   docker run -p 3000:3000 -v qc-data:/data qc-board   (実運用は deploy/docker-compose.yml を使う)
+# 実行:   docker run -p <ホストのポート>:3000 -v qc-data:/data qc-board   (実運用は deploy/docker-compose.yml を使う)
+#         ホストのポートは決め打ちせず、~/.claude/PORTS.md の台帳から採番する。コンテナの中の 3000 は、コンテナの中だけの値(下の ENV PORT)
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
