@@ -80,7 +80,7 @@ npm start
 | ファイル | 役目 |
 |---|---|
 | `run.ps1` | `qc-board/` に移って `node --env-file-if-exists=.env node_modules/tsx/dist/cli.mjs server/src/index.ts` を流し、出力を `<QC_DATA_DIR>/logs/board-YYYYMMDD.log`(`QC_DATA_DIR` は環境変数、無ければ `.env`、どちらも無ければ `qc-board/data`。相対なら `qc-board/` から)へ追記し、起動のたびに 30 日より古い `board-*.log` を消す。`.env` の読み方は `env-helper.ps1` に 1 つだけ(BOM・引用符・CRLF を許し、`PORT=""` は無いものとして扱う)。`.env` に `PORT` が無い・`dist/client` が無い・`node` が無いときは、理由を出して終了コード 2 |
-| `install-task.ps1` | タスク `QcBoard` を登録する(同名があれば置き換え。置き換えの前に今のタスクを XML に退避し(`%TEMP%/QcBoard-task-backup.xml` にも残す)、動いていれば止めてから外す。新しい登録が失敗したら、退避した XML で元のタスクを戻す)。`-Mode LoggedOn`(既定。ログオン時に起動・サインイン中だけ動く)か `-Mode Always`(起動時に開始・サインアウト中も動く)。落ちたら 1 分後に 3 回まで再起動。作業フォルダは `qc-board/`。`-WithMonitor` で監視のタスクも登録する(下) |
+| `install-task.ps1` | タスク `QcBoard` を登録する(同名があれば置き換え。置き換えの前に今のタスクを XML に退避し(`%TEMP%/QcBoard-task-backup.xml` にも残す)、動いていれば止めてから外す。15 秒待っても止まらないときは外さず、元のタスクをそのままにして失敗する(古い node がポートを持ったまま新しいタスクを起動して衝突するのを避ける)。新しい登録が失敗したら、退避した XML で元のタスクを戻す)。`-Mode LoggedOn`(既定。ログオン時に起動・サインイン中だけ動く)か `-Mode Always`(起動時に開始・サインアウト中も動く)。落ちたら 1 分後に 3 回まで再起動。作業フォルダは `qc-board/`。`-WithMonitor` で監視のタスクも登録する(下) |
 | `monitor.ps1` | 監視のタスク `QcBoardMonitor`(`install-task.ps1 -WithMonitor` が 5 分ごとに起動)が流す。`/api/health` が答えなければ `QcBoard` を起動する(下) |
 | `env-helper.ps1` | `run.ps1`・`monitor.ps1` が読み込む、`.env` の値の読み方と、データフォルダの決め方 |
 | `uninstall-task.ps1` | タスク(`QcBoardMonitor` があれば先に、次に `QcBoard`)を消す(動いていれば止めてから) |
@@ -93,8 +93,8 @@ Start-ScheduledTask -TaskName QcBoard
 ```
 
 - 登録せずに引数だけ確かめるときは `-WhatIf` を付ける
-- **起動の監視**: `QcBoard` の再起動は「1 分後に 3 回まで」で、4 回目以降は止まったまま通知も出ない(設定の誤り・ネットワーク断・gembase の障害が続いたときなど)。`-WithMonitor` で登録する `QcBoardMonitor` が、5 分ごとに `http://127.0.0.1:<PORT>/api/health` を読み、答えなければ起動し直す。`QcBoard` が止まっていれば `Start-ScheduledTask`、動いているのに答えないとき(起動中・処理中かもしれない)は 3 回続けて(約 15 分)答えなかったときだけ、止めて起動し直す。無効にしたタスク・未登録のときは何もしない。動いたときだけ `<QC_DATA_DIR>/logs/board-monitor-YYYYMMDD.log` に残す(答えているときは何も書かない)。
-  - **保守で手で止めるとき**(復旧・更新・`Stop-ScheduledTask`)は、監視が起動し直してしまうので、先に `Disable-ScheduledTask -TaskName QcBoardMonitor`(終わったら `Enable-ScheduledTask`)、または `<QC_DATA_DIR>/MAINTENANCE` という空のファイルを置く(終わったら消す)。
+- **起動の監視**: `QcBoard` の再起動は「1 分後に 3 回まで」で、4 回目以降は止まったまま通知も出ない(設定の誤り・ネットワーク断・gembase の障害が続いたときなど)。`-WithMonitor` で登録する `QcBoardMonitor` が、5 分ごとに `http://127.0.0.1:<PORT>/api/health` を読み、答えなければ起動し直す。`QcBoard` が止まっていれば `Start-ScheduledTask`、動いているのに答えないとき(起動中・処理中かもしれない)は 3 回続けて(約 15 分)答えなかったときだけ、止めて起動し直す。無効にしたタスク・未登録のときは何もしない。聞く先は `127.0.0.1` と、`QC_HOST`(環境変数、無ければ `.env`)が個別のアドレス・名前のときはそのアドレス(`0.0.0.0`・`::` なら `127.0.0.1` だけ)。ボードは `Host` を `127.0.0.1:<PORT>` か `localhost:<PORT>` に限るので、どこへ聞くときも `Host` ヘッダはそれにする。**どれか 1 つでも答えれば健全**で、動いているボードを止めることはない。起動し直しを 3 回続けても答えないときは、30 分は試さず(`board-monitor` のログに `backoff` と理由)、30 分後にもう 1 回試す(繰り返し)。繰り返しの期間は 3650 日と明示して登録する。動いたときだけ `<QC_DATA_DIR>/logs/board-monitor-YYYYMMDD.log` に残す(答えているときは何も書かない)。
+  - **保守で手で止めるとき**(復旧・更新・`Stop-ScheduledTask`)は、監視が起動し直してしまうので、先に `Disable-ScheduledTask -TaskName QcBoardMonitor`(終わったら `Enable-ScheduledTask`)、または保守中の印のファイルを置く。印は **`<QC_DATA_DIR>/MAINTENANCE`**(`QC_DATA_DIR` の直下、名前は大文字の `MAINTENANCE`、中身は何でもよい。空でよい)。**このファイルがあるあいだ、監視は何もしない**(止まっていても起動しない)。ただし**更新時刻が 2 時間より古い印は、消し忘れとして無視**して監視を続ける(ログに `ignoring a stale MAINTENANCE file`)。2 時間より長い保守なら、印を触り直す(`(Get-Item <ファイル>).LastWriteTime = Get-Date`)。入れ替えスクリプト(inspection-dx の `tools/rollout/qc-board-upgrade.ps1`)が、止める前に置き、終わったら消す。手で消すのは、保守が終わったとき。
   - **実機での確認はまだ**: 監視タスクの登録・5 分ごとの起動・止めた `QcBoard` を起動し直すことは、試験では `pwsh` の中でタスクスケジューラの命令を差し替えて確かめただけで、実機のタスクスケジューラでは確かめていない。同じく「node を強制終了すると 1 分後に起動し直す(最大 3 回)」の実機確認(受入確認 9)も済んでいない。実機で `node` を 4 回強制終了して、監視が起動し直すまでを確かめ、結果をここに書く
 - 動いているか: `<QC_DATA_DIR>/logs/board-YYYYMMDD.log`(既定は `data/logs/`)に `run start` と起動の表示(`host=`・`port=`)が出る。`http://127.0.0.1:<PORT>/api/health` が `{"ok":true,...}` を返す
 - 終了コード 2 で止まったときは、ログの 1 行目の指示に従う(`.env` に `PORT` を書く・`npm run build` を先に実行する)

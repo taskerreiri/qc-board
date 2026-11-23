@@ -41,6 +41,10 @@ test('deploy.md(③-A72): 監視のタスクの説明に、保守のとき止め
   assert.match(s4, /MAINTENANCE/)
   assert.match(s4, /Disable-ScheduledTask -TaskName QcBoardMonitor/)
   assert.match(s4, /実機での確認はまだ/)
+  assert.match(s4, /<QC_DATA_DIR>\/MAINTENANCE/)
+  assert.match(s4, /2 時間より古い/)
+  assert.match(s4, /backoff/)
+  assert.match(s4, /QC_HOST/)
 })
 
 test('deploy.md(③-A126): QC_ALLOW_NEW_CLIENT_KEY は 1 回限りで、印のファイル名と消し方を書く', () => {

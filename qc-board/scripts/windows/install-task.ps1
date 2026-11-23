@@ -51,10 +51,16 @@ function Set-TaskSafely([string]$Name, $Action, $Trigger, $Settings, $Principal)
         if ("$($existing.State)" -eq 'Running') {
             Stop-ScheduledTask -TaskName $Name
             # wait (up to 15 s) until it is really stopped, so the new definition does not start next to a still-running node
+            $stopped = $false
             for ($i = 0; $i -lt 30; $i++) {
                 $now = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue
-                if (-not $now -or "$($now.State)" -ne 'Running') { break }
+                if (-not $now -or "$($now.State)" -ne 'Running') { $stopped = $true; break }
                 Start-Sleep -Milliseconds 500
+            }
+            if (-not $stopped) {
+                # Unregistering now would leave the old node holding the port while the new task starts a second one (which then fails).
+                # Nothing has been changed yet, so the old task stays exactly as it was.
+                throw "$Name is still running 15 seconds after it was asked to stop, so it was NOT replaced (the old process would keep the port). The existing task was left as it was. Stop it ('Stop-ScheduledTask -TaskName $Name' and end a leftover node process), then run this script again."
             }
         }
         Unregister-ScheduledTask -TaskName $Name -Confirm:$false
@@ -78,7 +84,7 @@ if ($PSCmdlet.ShouldProcess($taskName, "register (mode=$Mode, working directory=
 
 if ($WithMonitor -and $PSCmdlet.ShouldProcess($monitorTaskName, 'register (every 5 minutes)')) {
     $mAction = New-ScheduledTaskAction -Execute $pwsh -Argument ('-NoProfile -WindowStyle Hidden -File "{0}"' -f $monitorPs1) -WorkingDirectory $boardDir
-    $mTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+    $mTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
     $mSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
     Set-TaskSafely $monitorTaskName $mAction $mTrigger $mSettings $principal
     Write-Host "registered $monitorTaskName (every 5 minutes; skips while <QC_DATA_DIR>/MAINTENANCE exists; Disable-ScheduledTask -TaskName $monitorTaskName to pause it)"
