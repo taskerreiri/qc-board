@@ -68,6 +68,16 @@ export function loadFailure(what: string, e: unknown): Error {
   return new Error(`${what}を読めませんでした。通信を確かめて、もう一度試してください`)
 }
 
+/**
+ * 再読み込みの前の送信が終わったか分からないまま(覚えが残っている)、添付つきで送り直すときの注意。
+ * 添付は上げ直すと id が変わり、中身の印も変わるので、同じ提出の印にならず、受け付け済みなら二重になりうる。
+ * 添付が無ければ同じ中身は同じ印になる(③-A168)ので、出さない。無ければ空
+ */
+export function resumeAttachNote(hasMemo: boolean, imageCount: number): string {
+  if (!hasMemo || imageCount === 0) return ''
+  return '前の送信が届いたか分からないまま、画面が読み込み直されました。添付のある依頼は、同じ依頼がもう受け付けられていても二重になることがあります。送る前に、統括に受け付けられていないか確認してください'
+}
+
 /** 送信する中身(欄と、添付の id の並び)の印。見た目の名前・大きさは含めない */
 export function formSignature(form: object, images: ReadonlyArray<{ id: string }>): string {
   return JSON.stringify({ form, images: images.map((i) => i.id) })

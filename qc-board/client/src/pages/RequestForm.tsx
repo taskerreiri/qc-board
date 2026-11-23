@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { INSP_METHODS, type SyncState } from '@shared/vocab'
 import { navigate } from '../App'
 import { UploadAbortedError, fetchCardState, listRooms, me, submitRequest, uploadImage, type CardState, type Me, type RequestInput } from '../api'
-import { attachProgressLabel, formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, clearSubmissionMemo, loadSubmissionMemo, saveSubmissionMemo, pollCardNumber, syncBadge, type AttachProgress } from '../cardView'
+import { attachProgressLabel, formSignature, isFatalPollError, isSyncStuck, missingAttachmentIds, networkFailureNote, newSubmissionId, pickSubmissionId, clearSubmissionMemo, loadSubmissionMemo, resumeAttachNote, saveSubmissionMemo, pollCardNumber, syncBadge, type AttachProgress } from '../cardView'
 import { loadImageSize } from '../canvas/useImage'
 import { expandFiles } from '../canvas/pdf'
 import { ErrorNote } from '../ErrorNote'
@@ -57,6 +57,8 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
   const submission = useRef(initial?.id ?? newSubmissionId())
   // 直前の送信が失敗したときの中身。そのあと欄や添付を直して送るなら新しい印にする(同じ印だと、前のカードの返事で済んでしまい、直しが届かない)
   const failedSig = useRef<string | null>(initial?.sig ?? null)
+  // 前の送信の覚えが残っていた(再読み込み)。成功するか「続けて依頼」までは、添付つきの送り直しに注意を出す
+  const [resumed, setResumed] = useState(initial !== null)
   const [done, setDone] = useState<{ id: string; no: string; syncState: string } | null>(null)
   // 完了画面: 番号がまだ付いていないときの、カードの今の状態と、読み取りの終わり方
   const [live, setLive] = useState<CardState | null>(null)
@@ -193,6 +195,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
       const r = await submitRequest(roomId, { ...form, images: images.map(({ id, name, w, h }) => ({ id, name, w, h })), submissionId: submission.current })
       failedSig.current = null
       clearSubmissionMemo(sessionStore(), roomId)
+      setResumed(false)
       setDone({ id: r.id, no: r.no, syncState: r.syncState })
     } catch (e) {
       failedSig.current = sig
@@ -213,6 +216,7 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
     submission.current = newSubmissionId()
     failedSig.current = null
     clearSubmissionMemo(sessionStore(), roomId)
+    setResumed(false)
   }
 
   if (!user) return <p className="muted center">読み込み中…</p>
@@ -410,6 +414,11 @@ export function RequestForm({ roomId }: { roomId: string }): JSX.Element {
           <button type="button" className="btn" onClick={cancelAttach} data-testid="form-attach-cancel">
             中止(待たずに送る)
           </button>
+        )}
+        {resumeAttachNote(resumed, images.length) !== '' && (
+          <p className="sheet__msg sheet__msg--warn" role="status" data-testid="form-resume-note">
+            {resumeAttachNote(resumed, images.length)}
+          </p>
         )}
         <button className="btn btn--primary btn--lg" type="submit" disabled={busy || attaching !== null} data-testid="form-submit">
           {busy ? '送信中…' : (attachProgressLabel(attaching) ?? '依頼を送る')}
