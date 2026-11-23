@@ -24,6 +24,15 @@ export interface UploadDirs {
   ownerDir: string
 }
 
+/** id の上げた人(upload-owners/<id> の中身)。覚えが無ければ null */
+export async function uploadOwnerOf(ownerDir: string, id: string): Promise<string | null> {
+  try {
+    return (await readFile(join(ownerDir, id), 'utf8')).trim() || null
+  } catch {
+    return null
+  }
+}
+
 /** 1 ファイルの大きさの上限(全員)。依頼者は、このうえ 1 時間あたりの回数と合計の上限がある(③-A51) */
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const MSG_QUOTA = 'アップロードの回数か容量が、1 時間あたりの上限を超えました。しばらくしてからやり直してください'
@@ -42,13 +51,7 @@ export function uploadRoutes(
   const { uploadDir, ownerDir } = dirs
   const quota = limits.quota ?? new HourlyQuota(REQUESTER_UPLOADS_PER_HOUR, REQUESTER_UPLOAD_MB_PER_HOUR * 1024 * 1024)
   /** id の上げた人。覚えが無ければ null */
-  const ownerOf = async (id: string): Promise<string | null> => {
-    try {
-      return (await readFile(join(ownerDir, id), 'utf8')).trim() || null
-    } catch {
-      return null
-    }
-  }
+  const ownerOf = (id: string): Promise<string | null> => uploadOwnerOf(ownerDir, id)
   const FORBIDDEN = { error: 'この操作の権限がありません' }
   /** 本体を読まずに断る。送りかけの本体は、応答のあと Node が読み捨てる(メモリにもディスクにも溜めない) */
   const refuse = (req: Request, res: Response, status: number, body: object): void => {

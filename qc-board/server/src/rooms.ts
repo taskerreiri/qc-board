@@ -922,8 +922,8 @@ export class RoomManager {
     let ix = 40 + 4 * (CARD_W + 30) + 40
     for (const img of images) {
       const k = Math.min(1, 300 / Math.max(img.w, img.h, 1))
-      const w = Math.round(img.w * k)
-      const h = Math.round(img.h * k)
+      const w = Math.max(1, Math.round(img.w * k))
+      const h = Math.max(1, Math.round(img.h * k))
       // 画像は、カードの右の列から順に、先に置かれた物に重ならない位置へ(重なったら、その物の右へ送る)
       // 右へしか動かないので、同じ障害物に 2 度は当たらない(障害物の数で打ち切る)
       for (let n = 0, hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o)); hit && n <= obstacles.length; n++, hit = obstacles.find((o) => intersects({ x: ix, y, w, h }, o))) ix = hit.x + hit.w + 20

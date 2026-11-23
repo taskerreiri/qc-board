@@ -5,11 +5,12 @@ import { validateCard } from '../gembase/mapping'
 import type { Room, RoomManager } from '../rooms'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { REQUESTER_REQUESTS_PER_HOUR, SAFE_ID, UPLOAD_DIR } from '../config'
+import { DATA_DIR, REQUESTER_REQUESTS_PER_HOUR, SAFE_ID, UPLOAD_DIR } from '../config'
 import { HourlyQuota } from '../quota'
 import { defaultsFor, type RequestCardShape } from '../../../shared/shapes'
 import { badBody } from './body'
 import { cardView } from './card-view'
+import { uploadOwnerOf } from './uploads'
 
 /** 番号を待つ時計。試験では、実時間ではなく作り物の時計を進める物に差し替える */
 export interface WaitClock {
@@ -32,6 +33,8 @@ export interface RoomRouteDeps {
   requestQuota?: HourlyQuota
   /** 添付の置き場(フォームの添付のファイルが、まだあるかを見る)。無ければ既定の置き場 */
   uploadDir?: string
+  /** 添付を上げた人の覚えの置き場(依頼者は、自分が上げた添付だけ紐付けられる)。無ければ既定の置き場 */
+  ownerDir?: string
 }
 
 export const MSG_ATTACHMENT_LOST = 'ファイルが失われました。もう一度添付してください'
@@ -41,6 +44,14 @@ export const MSG_SEND_LINKED = 'このカードは gembase に送ってありま
 export const MSG_SEND_LEGACY = '古い番号のカードは gembase へ送りません'
 export const MSG_SEND_ARCHIVED = 'ボードから外したカードは送れません。先にボードに戻してください'
 export const MSG_SEND_NOT_HELD = 'このカードは止めていません(送信は自動で進みます)'
+
+/** 添付の幅・高さ(px)。1〜10000 の整数に丸める。数でない物・無い物は既定値 */
+function imageSize(v: unknown, fallback: number): number {
+  if (v === null || v === undefined || v === '') return fallback
+  const n = Number(v)
+  if (Number.isNaN(n)) return fallback
+  return Math.min(10_000, Math.max(1, Math.round(n)))
+}
 
 /** 提出ごとの印の形(英数・_・-、8〜64 文字) */
 const SUBMISSION_ID = /^[A-Za-z0-9_-]{8,64}$/
@@ -69,6 +80,7 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
   const r = Router()
   const clock = deps.clock ?? realWaitClock
   const uploadDir = deps.uploadDir ?? UPLOAD_DIR
+  const ownerDir = deps.ownerDir ?? join(DATA_DIR, 'upload-owners')
   const requestQuota = deps.requestQuota ?? new HourlyQuota(REQUESTER_REQUESTS_PER_HOUR)
 
   // 部屋を開くものは、依頼者(requester)には断る(論点 B2。依頼者は /form/:roomId だけ)。部屋の一覧・カードの一覧・履歴・部屋の作成は管理者だけ
@@ -140,15 +152,28 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
       res.status(400).json({ errors })
       return
     }
-    const images = (Array.isArray(b.images) ? b.images : [])
+    const wanted: Array<{ id: string; name?: string; w?: unknown; h?: unknown }> = (Array.isArray(b.images) ? b.images : [])
       .filter((i: { id?: string }) => typeof i?.id === 'string' && SAFE_ID.test(i.id))
       .slice(0, 20)
-      .map((i: { id: string; name?: string; w?: number; h?: number }) => ({
-        src: `/api/uploads/${i.id}`,
-        name: str(i.name, 120),
-        w: Number(i.w) || 400,
-        h: Number(i.h) || 300
-      }))
+    // 紐付けてよいのは、依頼者は自分が上げた添付だけ(上げた人の覚えが自分の名前の物)。他人の物・上げた人の分からない物は、無視する(紐付けない。400 にもしない)。
+    // ファイルが無い id は誰の物でもないので残し、下の失われた添付の検査で画面に返す(掃除されて上げた人の覚えも消えた自分の添付も、付け直しを促せる)。
+    // 管理者は持ち主を問わない
+    const mayAttach = canOpenRooms(req.user!)
+      ? wanted
+      : (
+          await Promise.all(
+            wanted.map(async (i) => {
+              const owner = await uploadOwnerOf(ownerDir, i.id)
+              return owner === req.user!.name || (owner === null && !existsSync(join(uploadDir, i.id))) ? i : null
+            })
+          )
+        ).filter((i) => i !== null)
+    const images = mayAttach.map((i) => ({
+      src: `/api/uploads/${i.id}`,
+      name: str(i.name, 120),
+      w: imageSize(i.w, 400),
+      h: imageSize(i.h, 300)
+    }))
     // 提出ごとの印(フォームを開いたとき画面が作る)。応答が切れて再送されても、カードを重ねないために使う。無ければ(古い画面)従来どおり
     if (b.submissionId !== undefined && !(typeof b.submissionId === 'string' && SUBMISSION_ID.test(b.submissionId))) {
       res.status(400).json({ error: 'submissionId の形が正しくありません' })
