@@ -33,7 +33,8 @@ IAM ロール・S3 バケット・Docker 導入・起動・日次 S3 同期)ま�
 2. パラメータ:
    - `VpcId` / `SubnetId`(必須): 配置先。サブネットは**パブリック**(インターネットゲートウェイへの経路がある)ものを選ぶ
    - `DomainName`(必須): 証明書を取るドメイン
-   - `AllowIps`: アプリに入れる IP。社内の固定 IP に絞るのを推奨
+   - `AllowIps`(必須。既定は無い): アプリに入れる IP(空白区切りの CIDR)。社内の固定 IP を入れる。全開放にするときは `0.0.0.0/0 ::/0` を自分で入れる。
+     これは Caddy の IP 制限で、セキュリティグループの 80・443 はこの値に関わらず全開放(証明書の取得のため)
    - `ProjectTag`: 請求を切り分けるためのタグ(既定 `qc-board`)
    - `AdminCidr` / `KeyName`: SSH を開けたい時だけ。空なら SSM Session Manager で入る
    - 他は既定で可
@@ -83,7 +84,7 @@ EC2 側でビルドする代わりに使うには、`qc-board/deploy/docker-comp
 | 項目 | 例 | 備考 |
 |---|---|---|
 | ドメイン | `qc-board.example.com` | Route 53 か既存 DNS に A レコードを作る。証明書取得に必須 |
-| 公開範囲 | 社内の固定 IP だけ | `QC_ALLOW_IPS` に設定。VPN 経由なら VPN の出口 IP |
+| 公開範囲 | 社内の固定 IP だけ | `QC_ALLOW_IPS` に設定(必須。空だと起動しない。全開放は `0.0.0.0/0 ::/0` を自分で書いたときだけ)。VPN 経由なら VPN の出口 IP |
 | 地域 | 東京(ap-northeast-1) | 利用者に近い地域。データを国内に置く要件があるなら必須 |
 | インスタンス | Arm の小型(t4g 系)で開始 | 2 vCPU / 2GB 程度で十分。足りなければ後から大きくできる |
 | 保存容量 | EBS 20〜30GB | 図面画像の量で決める。増やすのは簡単、減らすのは大変 |
@@ -118,7 +119,7 @@ docker --version && docker compose version
 git clone <このリポジトリの URL> qc-board-repo
 cd qc-board-repo/qc-board/deploy   # リポジトリには他のプロジェクトも同居している
 cp .env.example .env
-nano .env        # QC_DOMAIN, QC_ALLOW_IPS, QC_GEMBASE_INTAKE_TOKEN, QC_GEMBASE_REQUEST_TOKEN などを埋める
+nano .env        # QC_DOMAIN, QC_ALLOW_IPS(必須), QC_GEMBASE_INTAKE_TOKEN, QC_GEMBASE_REQUEST_TOKEN などを埋める
 cp ../config/gembase.example.json ../config/gembase.json   # 接続先を埋める(config/README.md)
 ```
 
