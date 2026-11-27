@@ -1574,3 +1574,14 @@ test('③-A09: upgrade が取り直しを待つ間に相手が切れても(RST�
     await close(f.server)
   }
 })
+
+test('③-A54: 一時の失敗で聞き直しを控えている間でも、セッションの期限が切れたら null(待ちを終えて、受付の作成はボード用トークンへ)', async () => {
+  const s = setup()
+  const a = await loginAs(s, 'alice')
+  s.cognito.override = (c) => (c.body.AuthFlow === 'REFRESH_TOKEN_AUTH' ? rawReply(503, {}) : undefined)
+  s.clock.t += 12 * 60 * MIN - 30_000 // セッションの期限の 30 秒前
+  assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
+  s.clock.t += 30_000
+  assert.equal(await s.auth.credentialFor(a.user.sid), null)
+  assert.equal(s.auth.activeSessions(), 0)
+})

@@ -1404,3 +1404,21 @@ test('③-A52: createdBy の無い古いカードは、今までどおり by で
     admin.set('s_old', { note: '直した', by: 'admin1' })
     assert.equal((await f.get(cardPath(f, 's_old'), f.member)).status, 403, '古いカードは by が替わると読めない(今までどおり)')
   }))
+
+test('③-A54: フォーム: 依頼者の資格が今は取れない間は受付を作らず 送信待ち(管理者には待っている理由)。取れるようになったら依頼者の bearer で作る', () =>
+  withFixture(async (f) => {
+    const down = mock.method(f.auth, 'credentialFor', async () => ({ unavailable: true as const }))
+    const r = await f.post(formPath(f), f.member, FORM)
+    assert.equal(r.status, 201, r.text)
+    const { id, no, syncState } = r.json() as { id: string; no: string; syncState: string }
+    assert.deepEqual({ no, syncState }, { no: '', syncState: '送信待ち' })
+    assert.equal(f.gembase.calls.length, 0)
+    assert.equal(((await f.get(cardPath(f, id), f.admin)).json() as { syncError: string }).syncError, 'gembase に届かないので待っています')
+    down.mock.restore()
+    await f.clock.advance(30_000)
+    assert.equal(f.gembase.calls.length, 1)
+    const cred = f.gembase.calls[0]!.cred
+    assert.ok('bearer' in cred, 'ボード用トークンで作った')
+    assert.equal(JSON.parse(Buffer.from(cred.bearer.split('.')[1]!, 'base64url').toString('utf8')).username, 'member1')
+    assert.match(f.room.getCard(id)!.no, /^R-\d{4}$/)
+  }))
