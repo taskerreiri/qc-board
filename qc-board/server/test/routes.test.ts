@@ -12,6 +12,7 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as Y from 'yjs'
 import { Auth } from '../src/auth'
 import { GembaseError } from '../src/gembase/client'
 import { healthRoutes } from '../src/health'
@@ -88,6 +89,7 @@ async function fixture(over: { auth?: (a: Auth) => Auth; requestQuota?: HourlyQu
   const cognito = createFakeCognito()
   cognito.users.set('admin1', { password: PW, groups: ['inspection-admin'] })
   cognito.users.set('member1', { password: PW, groups: ['requester'] })
+  cognito.users.set('member2', { password: PW, groups: ['requester'] })
   const auth = Auth.init({
     secret: 'test-secret-0123456789abcdef',
     cognito: { region: REGION, userPoolId: POOL_ID, clientId: CLIENT_ID },
@@ -1303,3 +1305,120 @@ test('B2: 「gembase へ送る」は管理者だけ。依頼者は 403(止めた
     assert.equal((await f.post(sendPath(f, 's_nothing'), f.admin, {})).status, 404)
   })
 })
+
+// ---- ③-A52: 依頼者が自分のカードを読める条件は、作った人(createdBy。守る欄)。最後に触った人(by)ではない ----
+const adminClient = (f: Fixture): Client => new Client(f.room, user('admin1', f.sidOf(f.admin)))
+const member2 = async (f: Fixture): Promise<string> => (await f.auth.login('member2', PW)).cookie.split(';')[0]!
+
+test('③-A52: 依頼者がフォームで作ったカードは、管理者が備考を直して by が替わっても、依頼者が番号と状態を読める', () =>
+  withFixture(async (f) => {
+    // フォームの本文で作った人は決められない
+    const id = await createLinked(f, { createdBy: 'member2', by: 'member2' })
+    assert.equal(f.room.getCard(id)!.createdBy, 'member1')
+    adminClient(f).set(id, { note: '管理者が直した', by: 'admin1', updatedAt: Date.now() })
+    assert.equal(f.room.getCard(id)!.by, 'admin1')
+    const r = await f.get(cardPath(f, id), f.member)
+    assert.equal(r.status, 200, r.text)
+    assert.match((r.json() as { no: string }).no, /^R-\d{4}$/)
+    assert.equal((await f.get(cardPath(f, id), await member2(f))).status, 403, 'ほかの依頼者は読めない')
+  }))
+
+test('③-A52: createdBy は利用者の画面からは書き換えも削除もできない(欄ごと・図形の置き換え・削除と取り消し)。by を書いても読める人は増えない', () =>
+  withFixture(async (f) => {
+    const id = await createLinked(f)
+    const other = await member2(f)
+    const admin = adminClient(f)
+    const check = async (label: string): Promise<void> => {
+      assert.equal(f.room.getCard(id)!.createdBy, 'member1', label)
+      assert.equal(admin.json(id)['createdBy'], 'member1', `${label}(利用者の画面)`)
+      assert.equal((await f.get(cardPath(f, id), f.member)).status, 200, label)
+      assert.equal((await f.get(cardPath(f, id), other)).status, 403, label)
+    }
+    admin.set(id, { createdBy: 'member2', by: 'member2' })
+    await check('欄の書き換え')
+    admin.doc.transact(() => admin.shapes.get(id)!.delete('createdBy'))
+    await check('欄の削除')
+    const whole = { ...admin.json(id), createdBy: 'member2' }
+    admin.doc.transact(() => {
+      const m = new Y.Map<unknown>()
+      for (const [k, v] of Object.entries(whole)) m.set(k, v)
+      admin.shapes.set(id, m)
+    })
+    await check('図形の置き換え')
+    // 依頼カードでなくして戻す(受付に紐付いたカードは、同じカードが戻ったものとして扱う)
+    admin.set(id, { type: 'note' })
+    admin.set(id, { type: 'request-card', createdBy: 'member2' })
+    await check('種類を変えて戻す')
+    // 図形ごと消す(受付に紐付いたカードは archived で戻る)
+    admin.doc.transact(() => admin.shapes.delete(id))
+    assert.equal(f.room.getCard(id)!.archived, true)
+    await check('図形ごと削除')
+    // 同じ受付を指す 2 枚目があって守る欄を空に戻すときも、作った人は消さない
+    f.room.putShape({ ...f.room.getCard(id)!, id: 's_dup', createdBy: 'member2' } as never, 'x')
+    admin.set('s_dup', { title: '2 枚目' })
+    assert.equal(f.room.getCard('s_dup')!.gembaseId, '')
+    assert.equal(f.room.getCard('s_dup')!.createdBy, 'member2')
+    await check('重複の整理')
+  }))
+
+test('③-A52: 利用者の画面で現れたカード(貼り付け・複製・雛形)は、書かれた createdBy ではなく接続の利用者が作った人になる', () =>
+  withFixture(async (f) => {
+    const source = await createLinked(f)
+    const admin = adminClient(f)
+    admin.addCard('s_copy', { ...admin.json(source), id: 's_copy' }) // 全部の欄を写した複製
+    admin.addCard('s_claim', { createdBy: 'member1', by: 'member1' })
+    admin.addCard('s_none', {})
+    for (const id of ['s_copy', 's_claim', 's_none']) {
+      assert.equal(f.room.getCard(id)!.createdBy, 'admin1', id)
+      assert.equal(admin.json(id)['createdBy'], 'admin1', id)
+      assert.equal((await f.get(cardPath(f, id), f.member)).status, 403, id)
+    }
+    assert.equal(f.room.getCard(source)!.createdBy, 'member1', '元のカードは変わらない')
+  }))
+
+test('③-A52: 同じ submissionId の再送は作った人を変えない。別の人の同じ submissionId は、その人が作った人の別のカード', () =>
+  withFixture(async (f) => {
+    const other = await member2(f)
+    const body = { ...FORM, submissionId: 'sub-a52-000001' }
+    const first = (await f.post(formPath(f), f.member, body)).json() as { id: string }
+    adminClient(f).set(first.id, { note: '直した', by: 'admin1' })
+    const again = (await f.post(formPath(f), f.member, body)).json() as { id: string }
+    assert.equal(again.id, first.id)
+    assert.equal(f.room.getCard(first.id)!.createdBy, 'member1')
+    const theirs = (await f.post(formPath(f), other, body)).json() as { id: string }
+    assert.notEqual(theirs.id, first.id)
+    assert.equal(f.room.getCard(theirs.id)!.createdBy, 'member2')
+  }))
+
+test('③-A52: createdBy の無い古いカードは、今までどおり by で判定する。利用者の画面から createdBy は足せない', () =>
+  withFixture(async (f) => {
+    const { createdBy: _none, ...old } = defaultsFor('request-card') as unknown as Record<string, unknown>
+    f.room.putShape({ ...old, id: 's_old', x: 0, y: 0, z: 1, by: 'member1', updatedAt: 1 } as never, 'x')
+    const other = await member2(f)
+    assert.equal((await f.get(cardPath(f, 's_old'), f.member)).status, 200)
+    assert.equal((await f.get(cardPath(f, 's_old'), other)).status, 403)
+    const admin = adminClient(f)
+    admin.set('s_old', { createdBy: 'member2' })
+    assert.equal(f.room.getCard('s_old')!.createdBy, '')
+    assert.equal((await f.get(cardPath(f, 's_old'), other)).status, 403)
+    admin.set('s_old', { note: '直した', by: 'admin1' })
+    assert.equal((await f.get(cardPath(f, 's_old'), f.member)).status, 403, '古いカードは by が替わると読めない(今までどおり)')
+  }))
+
+test('③-A54: フォーム: 依頼者の資格が今は取れない間は受付を作らず 送信待ち(管理者には待っている理由)。取れるようになったら依頼者の bearer で作る', () =>
+  withFixture(async (f) => {
+    const down = mock.method(f.auth, 'credentialFor', async () => ({ unavailable: true as const }))
+    const r = await f.post(formPath(f), f.member, FORM)
+    assert.equal(r.status, 201, r.text)
+    const { id, no, syncState } = r.json() as { id: string; no: string; syncState: string }
+    assert.deepEqual({ no, syncState }, { no: '', syncState: '送信待ち' })
+    assert.equal(f.gembase.calls.length, 0)
+    assert.equal(((await f.get(cardPath(f, id), f.admin)).json() as { syncError: string }).syncError, 'gembase に届かないので待っています')
+    down.mock.restore()
+    await f.clock.advance(30_000)
+    assert.equal(f.gembase.calls.length, 1)
+    const cred = f.gembase.calls[0]!.cred
+    assert.ok('bearer' in cred, 'ボード用トークンで作った')
+    assert.equal(JSON.parse(Buffer.from(cred.bearer.split('.')[1]!, 'base64url').toString('utf8')).username, 'member1')
+    assert.match(f.room.getCard(id)!.no, /^R-\d{4}$/)
+  }))

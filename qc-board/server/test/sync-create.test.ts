@@ -9,6 +9,7 @@ import { boardUrl, clientKeyFor } from '../src/gembase/mapping'
 import { RoomManager, type Room } from '../src/rooms'
 import { PROTECTED_CARD_FIELDS, defaultsFor } from '../../shared/shapes'
 import { MSG_SEND_HELD } from '../src/rooms'
+import { MSG_WAITING } from '../src/gembase/sync-context'
 import { Client, HELD_PROTECTED, PUBLIC_URL, ROOM_NAME, SECRET, TOKEN, VALID, cardJson, linkedCard, protectedOf, user, withHarness } from './sync-harness'
 
 /** カードを置いて「gembase へ送る」を押す */
@@ -437,18 +438,97 @@ test('利用者の bearer が 403 で断られた作成も、この作成だけ�
   })
 })
 
-test('作った人の資格が今は取れない(unavailable・例外)だけでも、この作成はボード用トークンで送る(セッションの有無は変えない)', async () => {
+test('③-A54: 作った人の資格が今は取れない(unavailable・例外)間は、ボード用トークンに切り替えず 送信待ち のまま理由を出して待ち、取れるようになった定期の巡回で本人の bearer で 1 回だけ作る', async () => {
   for (const fault of ['unavailable', 'throw'] as const) {
     await withHarness(async (h) => {
       h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
       h.credentialFaults.set('sid-a', fault)
       const room = await h.newRoom()
-      sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
+      const c = new Client(room, user('試験者A', 'sid-a'))
+      sent(c, 's1', VALID)
       await h.settle(room)
-      assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ token: TOKEN }], fault)
+      assert.equal(h.gembase.calls.length, 0, `${fault}: 資格が取れないのに作った`)
+      assert.equal(room.getCard('s1')!.syncState, '送信待ち', fault)
+      assert.equal(room.getCard('s1')!.syncError, MSG_WAITING, fault)
+      assert.equal(room.getCard('s1')!.no, '')
+
+      // 図形を動かしても急がない
+      const asked = h.credentialCalls
+      c.set('s1', { x: 99 })
+      await h.settle(room)
+      assert.equal(h.credentialCalls, asked)
+      // 定期の巡回で待ちが続いても、カードは書き直さない(履歴を増やさない)
+      const before = (await room.history('s1')).length
+      await h.clock.advance(30_000)
+      await h.clock.advance(30_000)
+      assert.ok(h.credentialCalls > asked, '定期の巡回で聞き直していない')
+      assert.equal((await room.history('s1')).length, before)
+      assert.equal(h.gembase.calls.length, 0)
+      assert.equal(room.getCard('s1')!.syncError, MSG_WAITING)
+
+      h.credentialFaults.delete('sid-a')
+      await h.clock.advance(30_000)
+      await h.clock.advance(30_000 * 2)
+      assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }], fault)
+      assert.equal(h.gembase.stored.size, 1)
       assert.equal(room.getCard('s1')!.no, 'R-0001')
       assert.equal(room.getCard('s1')!.syncState, '')
+      assert.equal(room.getCard('s1')!.syncError, '')
       assert.deepEqual(h.errors, [])
+    })
+  }
+})
+
+test('③-A54: 待っている間にセッションが無くなったら(ログアウト・期限切れ)、次の定期の巡回でボード用トークンで作る', async () => {
+  await withHarness(async (h) => {
+    h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+    h.credentialFaults.set('sid-a', 'unavailable')
+    const room = await h.newRoom()
+    sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
+    await h.settle(room)
+    assert.equal(h.gembase.calls.length, 0)
+
+    h.credentialFaults.delete('sid-a')
+    h.sessions.delete('sid-a')
+    await h.clock.advance(30_000)
+    assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ token: TOKEN }])
+    assert.equal(room.getCard('s1')!.no, 'R-0001')
+    assert.equal(room.getCard('s1')!.syncState, '')
+    assert.equal(room.getCard('s1')!.syncError, '')
+  })
+})
+
+test('③-A54: 応答が届かなかった作成のあとで資格を待っても、同じ clientKey で送り直して受付は 1 件(待ちの途中で起動し直せば、ボード用トークンで同じ clientKey)', async () => {
+  for (const restart of [false, true]) {
+    await withHarness(async (h) => {
+      h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+      h.gembase.script = (n) => (n === 0 ? 'lost' : 'ok')
+      const room = await h.newRoom()
+      const roomId = room.id
+      sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
+      await h.settle(room)
+      assert.equal(h.gembase.stored.size, 1)
+
+      h.credentialFaults.set('sid-a', 'unavailable')
+      await h.clock.advance(30_000)
+      assert.equal(h.gembase.calls.length, 1)
+      assert.equal(room.getCard('s1')!.syncState, '送信待ち')
+
+      if (restart) {
+        await h.shutdown()
+        await h.open() // セッションの覚え(カードを書いた人)はメモリだけなので、ボード用トークンになる
+      } else {
+        h.credentialFaults.delete('sid-a')
+        await h.clock.advance(30_000)
+      }
+      assert.equal(h.gembase.calls.length, 2, `restart=${restart}`)
+      assert.deepEqual(h.gembase.calls[1]!.cred, restart ? { token: TOKEN } : { bearer: 'bearer-of-a' })
+      assert.equal(h.gembase.calls[1]!.clientKey, h.gembase.calls[0]!.clientKey)
+      assert.equal(h.gembase.stored.size, 1)
+      const again = (await h.rm.get(roomId))!
+      assert.equal(again.getCard('s1')!.no, 'R-0001')
+      assert.equal(again.getCard('s1')!.syncState, '')
+      assert.equal(again.getCard('s1')!.syncError, '')
     })
   }
 })

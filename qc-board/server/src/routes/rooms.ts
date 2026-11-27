@@ -113,11 +113,12 @@ export function roomRoutes(auth: Auth, rooms: RoomManager, deps: RoomRouteDeps):
   })
 
   // カード 1 枚の同期の状態(フォームの完了画面が、番号が付くのを待つのに読む)。
-  // 依頼者には、自分が作ったカード(by が自分)だけ返す。ほかのカード・無いカードは、存在も分からないよう同じ 403 で断る
+  // 依頼者には、自分が作ったカード(createdBy が自分。その欄の無い古いカードは by が自分)だけ返す。
+  // ほかのカード・無いカードは、存在も分からないよう同じ 403 で断る
   r.get('/api/rooms/:id/cards/:shapeId', auth.require('viewer'), async (req, res) => {
     const room = await rooms.get(String(req.params['id']))
     const card = room?.getCard(String(req.params['shapeId']))
-    if (!canOpenRooms(req.user!) && (!card || card.by !== req.user!.name)) {
+    if (!canOpenRooms(req.user!) && (!card || (card.createdBy || card.by) !== req.user!.name)) {
       res.status(403).json({ error: 'この操作の権限がありません' })
       return
     }

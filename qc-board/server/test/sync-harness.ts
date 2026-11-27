@@ -347,8 +347,8 @@ export class Client {
 export const protectedOf = (json: Record<string, unknown>): Record<string, unknown> => Object.fromEntries(PROTECTED_CARD_FIELDS.map((k) => [k, json[k]]))
 export const cardJson = (room: Room, id: string): Record<string, unknown> => room.shapes.get(id)!.toJSON() as Record<string, unknown>
 export const DEFAULT_PROTECTED = protectedOf(defaultsFor('request-card') as unknown as Record<string, unknown>)
-/** クライアントから現れたカードの守る欄(既定値に、送らずに止める印・下書き・案内を重ねた物) */
-export const HELD_PROTECTED = { ...DEFAULT_PROTECTED, sendHeld: true, syncState: '下書き', syncError: MSG_SEND_HELD }
+/** クライアントから現れたカードの守る欄(既定値に、送らずに止める印・下書き・案内を重ねた物)。作った人は接続の利用者(試験は「試験者」) */
+export const HELD_PROTECTED = { ...DEFAULT_PROTECTED, sendHeld: true, syncState: '下書き', syncError: MSG_SEND_HELD, createdBy: '試験者' }
 
 /** 受付を gembase に作らせて(カードを置いて「gembase へ送る」を押す)、カードが番号付きになるまで進める */
 export async function linkedCard(h: Harness, c: Client, id: string, over: Record<string, unknown> = {}): Promise<void> {

@@ -33,7 +33,8 @@ IAM ロール・S3 バケット・Docker 導入・起動・日次 S3 同期)ま�
 2. パラメータ:
    - `VpcId` / `SubnetId`(必須): 配置先。サブネットは**パブリック**(インターネットゲートウェイへの経路がある)ものを選ぶ
    - `DomainName`(必須): 証明書を取るドメイン
-   - `AllowIps`: アプリに入れる IP。社内の固定 IP に絞るのを推奨
+   - `AllowIps`(必須。既定は無い): アプリに入れる IP(空白区切りの CIDR)。社内の固定 IP を入れる。全開放にするときは `0.0.0.0/0 ::/0` を自分で入れる。
+     これは Caddy の IP 制限で、セキュリティグループの 80・443 はこの値に関わらず全開放(証明書の取得のため)
    - `ProjectTag`: 請求を切り分けるためのタグ(既定 `qc-board`)
    - `AdminCidr` / `KeyName`: SSH を開けたい時だけ。空なら SSM Session Manager で入る
    - 他は既定で可
@@ -46,7 +47,7 @@ IAM ロール・S3 バケット・Docker 導入・起動・日次 S3 同期)ま�
 - リポジトリが非公開の場合、EC2 からの `git clone` に認証が要る。`RepoUrl` に読み取り専用トークン付きの URL
   (`https://<トークン>@github.com/...`)を入れるか、リポジトリを公開にするか、CI が公開する Docker イメージ
   (`ghcr.io/reiri0135678/qc-board`)を pull する方式に切り替える(下記「GHCR のイメージを使う」)
-- 更新は接続後 `sudo qc-board-update`(git pull → 再ビルド → 入れ替え)
+- 更新は接続後 `sudo qc-board-update`(git pull → 再ビルド → 入れ替え)。`deploy/.env` に `QC_ALLOW_IPS` が無いと compose で止まる(3 節の直し方)
 - スタックを削除しても S3 バケットは残る(バックアップ保護のため)。不要なら手で削除する
 
 ### 同じ AWS アカウントを他システムと共有する場合
@@ -83,7 +84,7 @@ EC2 側でビルドする代わりに使うには、`qc-board/deploy/docker-comp
 | 項目 | 例 | 備考 |
 |---|---|---|
 | ドメイン | `qc-board.example.com` | Route 53 か既存 DNS に A レコードを作る。証明書取得に必須 |
-| 公開範囲 | 社内の固定 IP だけ | `QC_ALLOW_IPS` に設定。VPN 経由なら VPN の出口 IP |
+| 公開範囲 | 社内の固定 IP だけ | `QC_ALLOW_IPS` に設定(必須。空だと起動しない。全開放は `0.0.0.0/0 ::/0` を自分で書いたときだけ)。VPN 経由なら VPN の出口 IP |
 | 地域 | 東京(ap-northeast-1) | 利用者に近い地域。データを国内に置く要件があるなら必須 |
 | インスタンス | Arm の小型(t4g 系)で開始 | 2 vCPU / 2GB 程度で十分。足りなければ後から大きくできる |
 | 保存容量 | EBS 20〜30GB | 図面画像の量で決める。増やすのは簡単、減らすのは大変 |
@@ -118,7 +119,7 @@ docker --version && docker compose version
 git clone <このリポジトリの URL> qc-board-repo
 cd qc-board-repo/qc-board/deploy   # リポジトリには他のプロジェクトも同居している
 cp .env.example .env
-nano .env        # QC_DOMAIN, QC_ALLOW_IPS, QC_GEMBASE_INTAKE_TOKEN, QC_GEMBASE_REQUEST_TOKEN などを埋める
+nano .env        # QC_DOMAIN, QC_ALLOW_IPS(必須), QC_GEMBASE_INTAKE_TOKEN, QC_GEMBASE_REQUEST_TOKEN などを埋める
 cp ../config/gembase.example.json ../config/gembase.json   # 接続先を埋める(config/README.md)
 ```
 
@@ -130,6 +131,10 @@ docker compose --env-file .env up -d --build
 docker compose ps                 # qc-board が healthy、caddy が Up になる
 docker compose logs -f qc-board   # 起動ログ。httpsProxy=on と出ていること
 ```
+
+**`deploy/.env` に `QC_ALLOW_IPS` が無い(または空)と、`up` だけでなく `ps`・`logs`・`down`・`build` なども含め、この compose ファイルを読むコマンドが全部止まる**
+(compose はどのコマンドでも、先にファイル全体の `${...}` を読み込むため)。以前に作った `.env` にこの行が無い場合も同じ。
+直し方は 1 行: `deploy/.env` に `QC_ALLOW_IPS=203.0.113.10/32` の形の行を入れる(値は許す IP に置き換える。複数は空白区切り。全開放は `QC_ALLOW_IPS=0.0.0.0/0 ::/0`)。
 
 ブラウザで `https://qc-board.example.com/` を開く。初回は Caddy が証明書を取りに行くため数十秒かかる。
 
@@ -152,7 +157,7 @@ crontab -e
 
 - EBS スナップショット: AWS Backup か Data Lifecycle Manager で日次スナップショットを設定すると、OS ごと戻せる
 - 復旧: `docker compose down` → `./data` の中身をバックアップの世代フォルダの中身で置き換え → `docker compose up -d`。
-  `data/secret`(セッション署名鍵)は含まれないので、復旧後は全員が再ログインになる
+  `data/secret`(セッション署名鍵)は含まれないので、復旧後は全員が再ログインになる。`down` も `QC_ALLOW_IPS` が無いと止まる(3 節の直し方)
 
 ## 5. 更新(新しい版を入れる)
 
@@ -162,6 +167,7 @@ cd qc-board/deploy && docker compose --env-file .env up -d --build
 ```
 
 `./data` は触らないのでボードの内容は引き継がれる。ダウンタイムはコンテナの入れ替え数十秒。
+`deploy/.env` に `QC_ALLOW_IPS` が無いと、この更新も `ps`・`logs`・`down` も止まる(3 節の直し方)。
 
 ## 6. 運用のチェックリスト
 

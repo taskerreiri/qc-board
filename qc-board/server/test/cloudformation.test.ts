@@ -22,3 +22,30 @@ test('CloudFormation UserData: compose を up する前に config/gembase.json �
   assert.match(setup, /docker compose[^\n]* up -d/)
   assert.match(setup, /config\/gembase\.json/)
 })
+
+// ---- ③-A159: アクセスを許す IP に既定を置かない(全開放は、明示して入れたときだけ) ----
+const deployText = (name: string): string => readFileSync(resolve(import.meta.dirname, '..', '..', 'deploy', name), 'utf8').replace(/\r\n/g, '\n')
+
+test('③-A159 CloudFormation: AllowIps は必須(既定が無く、空・空白だけは入れられない)', () => {
+  const start = cfn.indexOf('\n  AllowIps:\n')
+  assert.ok(start >= 0)
+  const block = cfn.slice(start + 1, cfn.indexOf('\n  AdminCidr:', start))
+  assert.equal(/^\s+Default:/m.test(block), false, 'AllowIps に既定がある')
+  assert.match(block, /^\s+MinLength: 1$/m)
+  const pattern = /^\s+AllowedPattern: '(.*)'$/m.exec(block)?.[1]
+  assert.ok(pattern, '空白だけの値を断る型が無い')
+  // CloudFormation の AllowedPattern は値の全体に合う必要がある
+  const allowed = new RegExp(`^(?:${pattern})$`)
+  for (const bad of ['', ' ', '   ']) assert.equal(allowed.test(bad), false, JSON.stringify(bad))
+  for (const good of ['203.0.113.10/32', '203.0.113.10/32 198.51.100.0/24', '0.0.0.0/0 ::/0']) assert.equal(allowed.test(good), true, good)
+  assert.match(userData, /QC_ALLOW_IPS=\$\{AllowIps\}/)
+})
+
+test('③-A159 compose と .env.example: QC_ALLOW_IPS は必須で、全開放を既定にしない', () => {
+  const compose = deployText('docker-compose.yml')
+  const line = /^\s+QC_ALLOW_IPS: (.*)$/m.exec(compose)?.[1] ?? ''
+  assert.match(line, /^"\$\{QC_ALLOW_IPS:\?[^}"]+\}"$/, '未設定・空で compose が止まる書き方(:?)になっていない')
+  assert.equal(compose.includes('${QC_ALLOW_IPS:-'), false)
+  const example = deployText('.env.example')
+  assert.match(example, /^# [^\n]*必須[^\n]*\nQC_ALLOW_IPS=$/m)
+})

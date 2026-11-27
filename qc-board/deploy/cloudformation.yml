@@ -27,8 +27,10 @@ Parameters:
     AllowedPattern: '^[a-z0-9.-]+$'
   AllowIps:
     Type: String
-    Default: 0.0.0.0/0 ::/0
-    Description: アプリへのアクセスを許す IP(空白区切り CIDR)。社内の固定 IP だけにするのを推奨。全開放は "0.0.0.0/0 ::/0"
+    MinLength: 1
+    AllowedPattern: '.*\S.*'
+    ConstraintDescription: AllowIps にアクセスを許す IP を入れる(全開放にするときは 0.0.0.0/0 ::/0 を自分で入れる)
+    Description: (必須)アプリへのアクセスを許す IP(空白区切り CIDR)。社内の固定 IP だけにするのを推奨。全開放は "0.0.0.0/0 ::/0" を自分で入れたときだけ
   AdminCidr:
     Type: String
     Default: ''
