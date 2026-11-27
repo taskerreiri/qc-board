@@ -48,10 +48,11 @@ const trimSlashes = (s: string): string => s.replace(/\/+$/, '')
 const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]', 'localhost']
 
 /**
- * 環境変数で差し替える Cognito の窓口・JWKS の URL。パスワードを運ぶので https だけを許し、
- * 試験の作り物のためにループバックの http だけ例外にする。通れば null、断るなら理由(値は入れない)
+ * 秘密を運ぶ宛先の URL。gembase(apiBase・recordUrl。利用者のアクセストークンと 2 つの API トークン)と、
+ * 環境変数で差し替える Cognito の窓口・JWKS(パスワード)。https だけを許し、この端末の中(試験の作り物を含む)だけ http も通す。
+ * 通れば null、断るなら理由(値は入れない)
  */
-function unsafeCognitoUrl(raw: string): string | null {
+function unsafeDestination(raw: string): string | null {
   let u: URL
   try {
     u = new URL(raw)
@@ -92,10 +93,13 @@ export function readGembaseConfig(env: GembaseEnv = process.env, fsImpl: Gembase
   const requestToken = text(env['QC_GEMBASE_REQUEST_TOKEN'])
 
   const problems: string[] = []
+  const apiBaseProblem = apiBase ? unsafeDestination(apiBase) : null
   if (!apiBase) problems.push(`${path} の apiBase`)
-  else if (!isHttpUrl(apiBase)) problems.push(`${path} の apiBase(http か https の URL)`)
+  else if (apiBaseProblem) problems.push(`${path} の apiBase(${apiBaseProblem})`)
+  const recordUrlProblem = recordUrl ? unsafeDestination(recordUrl.replaceAll('{id}', '0')) : null
   if (!recordUrl) problems.push(`${path} の recordUrl`)
-  else if (!isHttpUrl(recordUrl.replaceAll('{id}', '0')) || !recordUrl.includes('{id}')) problems.push(`${path} の recordUrl(http か https の URL で {id} を含める)`)
+  else if (recordUrlProblem) problems.push(`${path} の recordUrl(${recordUrlProblem})`)
+  else if (!recordUrl.includes('{id}')) problems.push(`${path} の recordUrl({id} を含めてください)`)
   // publicUrl は省略できる(QC_PUBLIC_URL か既定の http://127.0.0.1:<PORT> になる)。書いたなら URL の形は守る
   if (publicUrl && !isHttpUrl(publicUrl)) problems.push(`${path} の publicUrl(http か https の URL)`)
   if (!region) problems.push(`${path} の cognito.region`)
@@ -105,7 +109,7 @@ export function readGembaseConfig(env: GembaseEnv = process.env, fsImpl: Gembase
   if (!requestToken) problems.push('環境変数(.env)の QC_GEMBASE_REQUEST_TOKEN')
   for (const name of ['QC_COGNITO_ENDPOINT', 'QC_COGNITO_JWKS_URI']) {
     const value = text(env[name])
-    const why = value ? unsafeCognitoUrl(value) : null
+    const why = value ? unsafeDestination(value) : null
     if (why) problems.push(`環境変数の ${name}(${why})`)
   }
   if (problems.length > 0) throw new Error(`gembase の設定が足りません: ${problems.join('、')}`)

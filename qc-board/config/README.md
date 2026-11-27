@@ -13,6 +13,8 @@
 |---|---|
 | `apiBase` | gembase の API の根(gembase の `GEMBASE_API_URL` と同じ値。例 `https://<ホスト>`)。`/k/v1/*` はこの根の直下にあるので、**`/api` は付けない**。末尾の `/` も付けない |
 | `recordUrl` | gembase の受付の画面のアドレス。`{id}` を受付の `$id` に置き換えて、カードの「gembase で開く」に使う |
+
+`apiBase` と `recordUrl` は **`https` だけ**(`http` はこの端末の `127.0.0.1`・`localhost`・`[::1]` だけ)。ほかの `http` は、トークンが平文で流れるので、起動時に欄の名前を出して止まる(終了コード 2)。
 | `publicUrl` | この図面ボードの公開 URL。省略できる(下の `QC_PUBLIC_URL`・既定値と合わせて決まる) |
 | `cognito.region` / `cognito.userPoolId` / `cognito.clientId` | ログインに使う Cognito。**gembase と同じユーザープール・アプリクライアント** |
 
