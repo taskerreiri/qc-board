@@ -13,6 +13,12 @@ export function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
   return { ...env, ...extra }
 }
 
+/**
+ * サーバーの起動を待つ上限(waitFor と、起動して終了を待つ spawnSync)。固まりを止めるための物で、速さの確かめではない。
+ * この PC では起動 1 回が混んでいない時でも数十秒かかることがある(2026-11-28 実測で最長 90 秒台の試験)(③-A183)
+ */
+export const SERVER_START_GUARD_MS = 300_000
+
 export async function freePort(): Promise<number> {
   const s = createServer()
   const port = await listen(s)
@@ -22,7 +28,7 @@ export async function freePort(): Promise<number> {
 
 /** 子プロセスの出力に marker が出るまで待つ。先に終わったら、出力を付けて投げる */
 export async function waitFor(child: ChildProcess, logs: string[], marker: string): Promise<void> {
-  const deadline = Date.now() + 60_000
+  const deadline = Date.now() + SERVER_START_GUARD_MS
   while (Date.now() < deadline) {
     if (logs.join('').includes(marker)) return
     if (child.exitCode !== null) throw new Error(`サーバーが先に終了した(${child.exitCode}): ${logs.join('')}`)
