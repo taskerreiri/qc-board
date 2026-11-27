@@ -11,6 +11,8 @@ import { badBody } from './body'
  * - 全体の合計。名前を変えながらの当てずっぽうを止める。成功しても忘れない
  * - IP ごと。HTTPS の前段があるときだけ(前段が無いこの端末の中の構成では、全員の IP が 127.0.0.1 になる)。成功しても忘れない
  * - Cognito の窓口の不調(unavailable)は利用者の失敗ではないので数えない
+ * - Cognito に聞いている最中の試行は、上のどの数にも取り置いて足す(同時に送られても上限を超えて Cognito に届かない)。
+ *   結果が出たら戻し、数える失敗だけを失敗にする
  * 断る文はどの数で止まっても同じ(利用者が居るかどうかを教えない)。
  */
 const STATUS: Record<AuthFailure, number> = { invalid: 401, forbidden: 403, challenge: 403, unavailable: 503 }
@@ -40,6 +42,8 @@ export function authRoutes(auth: Auth, options: { ipKey?: boolean } = {}): Route
       })
       return
     }
+    // check からここまで await が無いので、同時の要求は間に入れない
+    for (const [l, key] of counters) l.reserve(key)
     try {
       const { cookie, user } = await auth.login(username, password)
       byUser.reset(userKey)
@@ -58,6 +62,8 @@ export function authRoutes(auth: Auth, options: { ipKey?: boolean } = {}): Route
       }
       if (e.kind !== 'unavailable') for (const [l, key] of counters) l.fail(key)
       res.status(STATUS[e.kind]).json({ error: e.message })
+    } finally {
+      for (const [l, key] of counters) l.release(key)
     }
   })
 

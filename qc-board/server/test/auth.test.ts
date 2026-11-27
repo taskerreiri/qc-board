@@ -1856,3 +1856,143 @@ test('③-A129: 覚える鍵の数に上限がある(でたらめな名前で増
   assert.equal(full.size(), 2)
   assert.equal(full.check('c', 1).ok, false)
 })
+
+// ---- 同時に送られたログイン(③-A129 の追い)----------------------------------
+/** まとめて同時に送る。Cognito の返事は遅らせるので、どれかの返事が戻る前に全部がボードに着く */
+async function burst(s: Setup, f: Fixture, requests: Array<[string, string]>, headers: Record<string, string> = {}) {
+  s.cognito.delayMs = 600
+  try {
+    return await Promise.all(requests.map(([username, password]) => tryLogin(f, username, password, headers)))
+  } finally {
+    s.cognito.delayMs = 0
+  }
+}
+const many = (n: number, username: (i: number) => string, password = 'wrong'): Array<[string, string]> =>
+  Array.from({ length: n }, (_, i) => [username(i), password])
+/** 状態ごとの件数 */
+function tally(replies: Array<{ status: number }>): Record<number, number> {
+  const t: Record<number, number> = {}
+  for (const r of replies) t[r.status] = (t[r.status] ?? 0) + 1
+  return t
+}
+
+test('③-A129 追い: 1 つの名前への同時の誤りは、利用者の上限の数だけ Cognito に届き、残りは 429 + Retry-After', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    const replies = await burst(s, f, many(40, () => 'alice'))
+    assert.equal(s.cognito.initiate.length, 8)
+    assert.deepEqual(tally(replies), { 401: 8, 429: 32 })
+    const refused = replies.filter((r) => r.status === 429)
+    // 送っている最中の分で断るときは、短い待ち時間(まだ誰もロックしていない)
+    for (const r of refused) assert.ok(Number(r.headers['retry-after']) > 0 && Number(r.headers['retry-after']) <= 60, String(r.headers['retry-after']))
+    // 戻った 8 回は失敗として数えられ、10 分のロックになる
+    const after = await tryLogin(f, 'alice')
+    assert.equal(after.status, 429)
+    assert.ok(Number(after.headers['retry-after']) > 60)
+    assert.deepEqual(after.json(), { error: '試行回数が多すぎます。10 分ほど待ってからやり直してください' })
+    assert.equal(s.cognito.initiate.length, 8)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A129 追い: 名前を変えながらの同時の誤りは、全体の上限の数だけ Cognito に届き、残りは 429 + Retry-After', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    const replies = await burst(s, f, many(150, (i) => `burst-${i}`))
+    assert.equal(s.cognito.initiate.length, 100)
+    assert.deepEqual(tally(replies), { 401: 100, 429: 50 })
+    for (const r of replies.filter((x) => x.status === 429)) assert.ok(Number(r.headers['retry-after']) > 0)
+    assert.equal((await tryLogin(f, 'alice')).status, 429)
+    assert.equal(s.cognito.initiate.length, 100)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A129 追い: 前段があるとき、1 つの IP からの同時の誤りは IP の上限の数だけ Cognito に届き、ほかの IP は通る', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth, { behindProxy: true })
+  try {
+    const replies = await burst(s, f, many(50, (i) => `ip-burst-${i}`), { 'x-forwarded-for': '203.0.113.10' })
+    assert.equal(s.cognito.initiate.length, 30)
+    assert.deepEqual(tally(replies), { 401: 30, 429: 20 })
+    assert.equal((await tryLogin(f, 'carol', PW, { 'x-forwarded-for': '203.0.113.20' })).status, 200)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A129 追い: 送っている最中の分は、数え終わった失敗と合わせて上限を超えない', async () => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    for (let i = 0; i < 7; i++) assert.equal((await tryLogin(f, 'alice', 'wrong')).status, 401)
+    const replies = await burst(s, f, many(5, () => 'alice'))
+    assert.equal(s.cognito.initiate.length, 8)
+    assert.deepEqual(tally(replies), { 401: 1, 429: 4 })
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A129 追い: 数人が同時にログインしても止まらない(別々の 10 人と、同じ人の 2 回。前段ありで IP も同じ)', async () => {
+  const s = setup()
+  for (let i = 0; i < 10; i++) s.cognito.users.set(`user-${i}`, { password: PW, groups: ['requester'] })
+  const f = await appFixture(s.auth, { behindProxy: true })
+  try {
+    const requests: Array<[string, string]> = [...many(10, (i) => `user-${i}`, PW), ['alice', PW], ['alice', PW]]
+    // 何度繰り返しても通る(成功した分の取り置きが残らない)。12 件 × 10 回は、どの上限の数よりも多い
+    for (let round = 0; round < 10; round++) {
+      assert.deepEqual(tally(await burst(s, f, requests, { 'x-forwarded-for': '203.0.113.10' })), { 200: 12 }, `${round + 1} 回目`)
+    }
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A129 追い: 数えない結果(Cognito の不調)と想定外の失敗では、取り置きを戻し、失敗にも数えない', async (t) => {
+  const s = setup()
+  const f = await appFixture(s.auth)
+  try {
+    s.cognito.override = () => rawReply(503, {})
+    // 利用者の上限(8)ちょうどを同時に 2 回。戻し忘れがあれば 2 回目は 429
+    for (let round = 0; round < 2; round++) {
+      assert.deepEqual(tally(await burst(s, f, many(8, () => 'alice'))), { 503: 8 }, `${round + 1} 回目`)
+    }
+    s.cognito.override = undefined
+
+    t.mock.method(console, 'error', () => {})
+    const real = s.auth.login
+    s.auth.login = async () => {
+      throw new TypeError('想定外')
+    }
+    for (let i = 0; i < 110; i++) assert.equal((await tryLogin(f, 'alice')).status, 500, `${i + 1} 回目`)
+    s.auth.login = real
+
+    // 失敗にも取り置きにも残っていないので、ここから利用者の上限の数だけ Cognito に届く
+    const before = s.cognito.initiate.length
+    assert.deepEqual(tally(await burst(s, f, many(8, () => 'alice'))), { 401: 8 })
+    assert.equal(s.cognito.initiate.length - before, 8)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A129 追い: 成功が忘れるのは失敗の数だけで、送っている最中の取り置きは残る', () => {
+  const limiter = new AttemptLimiter(2, 60_000, 60_000, 3)
+  limiter.reserve('a')
+  limiter.reserve('a')
+  limiter.reset('a')
+  assert.equal(limiter.check('a', 0).ok, false)
+  limiter.release('a')
+  assert.equal(limiter.check('a', 0).ok, true)
+  limiter.release('a')
+  // 戻しすぎても負にならない
+  limiter.release('a')
+  limiter.reserve('a')
+  limiter.reserve('a')
+  assert.equal(limiter.check('a', 0).ok, false)
+})
