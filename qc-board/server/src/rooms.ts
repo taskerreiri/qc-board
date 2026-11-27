@@ -156,10 +156,10 @@ export class Room {
   /** 今の更新のまとまりでクライアントが触ったカード(shapeId → 触った人)。まとまりが終わったときに onClientUpdate へ渡す */
   private touched = new Map<string, SessionUser>()
   /**
-   * クライアントが消した(図形ごと消した・依頼カードでなくした)、受付に紐付いていたカードの id。
-   * 同じ id でまたクライアントから現れたとき(取り消し・やり直し)は止めずに送る(同じ clientKey なので gembase は同じ受付を返す)
+   * クライアントが消した(図形ごと消した・依頼カードでなくした)、受付に紐付いていたカードの id → 作った人(createdBy)。
+   * 同じ id でまたクライアントから現れたとき(取り消し・やり直し)は止めずに送り(同じ clientKey なので gembase は同じ受付を返す)、作った人も戻す
    */
-  private readonly relinkable = new Set<string>()
+  private readonly relinkable = new Map<string, string>()
   /** バックアップの間、.yjs と履歴の書込を待たせるための門(RoomManager.quiesce が張る)。無ければ待たない */
   writeGate: (() => Promise<void> | null) | null = null
   /**
@@ -466,7 +466,7 @@ export class Room {
   /**
    * クライアント起点の変更の検査。
    * 影の索引に無い依頼カード(新しく現れた: 作成・複製・貼り付け・雛形・CSV・番号付きのままの持ち込み)は、守る欄を既定値にし、
-   * 送らずに止める(sendHeld・下書き。人が「gembase へ送る」を押すまで送らない)。
+   * 作った人(createdBy)をその接続の利用者にして、送らずに止める(sendHeld・下書き。人が「gembase へ送る」を押すまで送らない)。
    * 影の索引にあるカードは、守る欄が最後のサーバー値と違えば戻す。戻しはサーバー起点の更新で行う
    */
   private guardClientChanges(ids: Iterable<string>, conn: Conn): void {
@@ -484,14 +484,18 @@ export class Room {
           restores.push([id, kept, known.values])
           continue
         }
-        if (known?.values.gembaseId) this.relinkable.add(id)
+        if (known?.values.gembaseId) this.relinkable.set(id, known.values.createdBy)
         this.shadow.delete(id)
         continue
       }
       this.touched.set(id, conn.user)
       const known = this.shadow.get(id)
       // 新しく現れたカードは送らずに止める。前に受付に紐付いていた同じ id(取り消しで戻った)だけは、今までどおり送って紐付け直す
-      const want = known ? known.values : this.relinkable.delete(id) ? PROTECTED_DEFAULTS : HELD_DEFAULTS
+      let want = known?.values
+      if (!want) {
+        const author = this.relinkable.get(id)
+        want = this.relinkable.delete(id) ? { ...PROTECTED_DEFAULTS, createdBy: author! } : { ...HELD_DEFAULTS, createdBy: conn.user.name }
+      }
       const now = readProtected(m)
       const diff = PROTECTED_CARD_FIELDS.filter((k) => now[k] !== want[k]).map((k) => [k, want[k]] as [string, unknown])
       if (known) known.sid = conn.user.sid
@@ -551,7 +555,8 @@ export class Room {
     }
     if (later.length === 0) return
     this.doc.transact(() => {
-      for (const m of later) for (const k of PROTECTED_CARD_FIELDS) m.set(k, HELD_DEFAULTS[k])
+      // 作った人は受付との結びつきではないので、残す
+      for (const m of later) for (const k of PROTECTED_CARD_FIELDS) if (k !== 'createdBy') m.set(k, HELD_DEFAULTS[k])
     }, { server: true, user: 'system', internal: true } satisfies ServerOrigin)
   }
 
@@ -1126,7 +1131,8 @@ export class RoomManager {
       requester: input.requester || user.name,
       requestedAt: input.requestedAt || jstToday(now),
       linkedShapeIds,
-      archived: false
+      archived: false,
+      createdBy: user.name
     } as RequestCardShape
     room.putShape(card, user.name)
     if (submissionKey) room.noteSubmission(submissionKey, card.id, now)

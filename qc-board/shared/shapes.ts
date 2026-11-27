@@ -208,11 +208,16 @@ export interface RequestCardShape extends ShapeBase {
   closedAt: number
   /** ボードで作った(クライアントから現れた)カード。人が「gembase へ送る」を押すまで gembase へ送らない */
   sendHeld: boolean
+  /**
+   * カードを作った人のユーザー名。作るときにサーバーが書き、あとから変わらない。依頼者が自分のカードを読めるかはこの欄で決める
+   * (この欄を足す前のカードは空で、by で決める)
+   */
+  createdBy: string
 }
 
 /**
  * 依頼カードの守る欄。クライアントが書いてもサーバーが戻す(書けるのはサーバー起点の更新だけ)。
- * 値の出どころは gembase か、サーバーの判断(受付番号・受付の状態・同期の状態・検査の判定)
+ * 値の出どころは gembase か、サーバーの判断(受付番号・受付の状態・同期の状態・検査の判定・作った人)
  */
 export const PROTECTED_CARD_FIELDS = [
   'no',
@@ -228,7 +233,8 @@ export const PROTECTED_CARD_FIELDS = [
   'judgedAt',
   'sortedAt',
   'closedAt',
-  'sendHeld'
+  'sendHeld',
+  'createdBy'
 ] as const satisfies readonly (keyof RequestCardShape)[]
 export type ProtectedCardField = (typeof PROTECTED_CARD_FIELDS)[number]
 
@@ -338,7 +344,8 @@ export function defaultsFor(type: ShapeType): ShapeDefaults {
         syncError: '',
         sortedAt: '',
         closedAt: 0,
-        sendHeld: false
+        sendHeld: false,
+        createdBy: ''
       }
   }
 }
