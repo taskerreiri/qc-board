@@ -148,7 +148,8 @@ sudo systemctl enable --now qc-board
 
 この PC の中だけで使うなら不要。前段(Caddy など)を置くなら:
 
-- `QC_PUBLIC_URL` を前段の公開アドレス(`https://…`)にし、`QC_BEHIND_HTTPS_PROXY=1` にする(Cookie に Secure、`X-Forwarded-*` を信用)
+- `QC_PUBLIC_URL` を前段の公開アドレス(`https://…`)にし、`QC_BEHIND_HTTPS_PROXY=1` にする(Cookie に Secure。ログインの失敗を IP でも数える)
+- `X-Forwarded-*` を読むのは、ボードに直に繋いでくる相手(前段)が端末内・LAN・コンテナのネットワークのアドレス(`127.0.0.0/8`・`::1`・`10/8`・`172.16/12`・`192.168/16`・`169.254/16`・`fc00::/7`・`fe80::/10`)のときだけ。前段はこの範囲に置く。範囲の外に置くと、全員が前段の 1 つの IP とみなされ、ログインの失敗の IP の上限(30 回)を全員で分け合う
 - ボードは `Host` を `127.0.0.1:<PORT>` か `localhost:<PORT>` に限る。前段で `Host` をそれに書き換える(Caddy なら `header_up Host 127.0.0.1:<PORT>`)
 - 前段が別のホスト・コンテナなら `QC_HOST` を前段から届く宛先にする(`0.0.0.0` など。LAN に開くので前段のアクセス制限が前提)
 

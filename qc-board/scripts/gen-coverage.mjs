@@ -15,9 +15,10 @@ let section = 'その他'
 for (const [i, line] of lines.entries()) {
   // ok('ラベル', 条件) を拾う。テンプレートリテラル・シングル・ダブルのいずれも。ok( で行が終わるときは、ラベルは次の行
   const target = /\bok\(\s*$/.test(line) ? `ok(${lines[i + 1] ?? ''}` : line
-  const hit = /\bok\(\s*[`'"](.+?)[`'"]/.exec(target)
+  // 閉じるのは、開きと同じ引用符だけ(ラベルの中の別の引用符で切らない)
+  const hit = /\bok\(\s*([`'"])((?:\\.|(?!\1).)+)\1/.exec(target)
   if (hit) {
-    items.push({ section, label: hit[1] })
+    items.push({ section, label: hit[2] })
     continue
   }
   // 直前のコメント行を見出しとして使う。実行時の注意書きは見出しにしない
