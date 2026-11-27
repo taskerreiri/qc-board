@@ -19,12 +19,27 @@ import { defaultsFor } from '../../shared/shapes'
 
 const card = (id: string, title: string) => ({ ...(defaultsFor('request-card') as object), id, type: 'request-card', title }) as never
 
+/** この試験で作った RoomManager。試験が途中で失敗しても withDir が閉じる(③-A183) */
+const managers = new Set<RoomManager>()
+function manager(dir: string): RoomManager {
+  const m = new RoomManager(dir)
+  managers.add(m)
+  return m
+}
+
+/**
+ * 一時フォルダで fn を走らせ、最後に片付ける。片付けの前に、作った RoomManager を全部 closeAll する(③-A183):
+ * 試験が closeAll の前で失敗すると、部屋の保存が後から一時フォルダ(消している最中)や次の試験の差し替えた fs に書き、
+ * 部屋の awareness の setInterval が残ってプロセスが終わらなくなるため。closeAll は走っている保存を待つ。2 回目の closeAll は何もしない
+ */
 async function withDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), 'qc-persist-'))
   const restores = (['log', 'error'] as const).map((k) => mock.method(console, k, () => undefined))
   try {
     return await fn(dir)
   } finally {
+    await Promise.all([...managers].map((m) => m.closeAll()))
+    managers.clear()
     restores.forEach((r) => r.mock.restore())
     await rm(dir, { recursive: true, force: true })
   }
@@ -32,7 +47,7 @@ async function withDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
 
 /** 部屋を 1 つ作り、カードを 3 枚入れて保存し、閉じる。返り値は部屋の id と .yjs の場所 */
 async function seed(dir: string): Promise<{ id: string; file: string }> {
-  const rm1 = new RoomManager(dir)
+  const rm1 = manager(dir)
   await rm1.init()
   const [meta] = await rm1.list()
   const room = (await rm1.get(meta!.id))!
@@ -49,7 +64,7 @@ test('壊れた(途中で切れた).yjs: 空の部屋として開かない・フ
     await truncate(file, Math.floor(full * 0.7))
     const broken = await readFile(file)
 
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     assert.equal(await rooms.get(id), null, '壊れた部屋は開かない')
     await new Promise((r) => setTimeout(r, 1300)) // 保存の待ち(1 秒)を過ぎても
     await rooms.closeAll()
@@ -68,13 +83,13 @@ test('壊れた .yjs でも良い控え(.yjs.bak)があれば、控えから開�
   await withDir(async (dir) => {
     const { id, file } = await seed(dir)
     // 起動のたびに、読めた .yjs を控えにする
-    const first = new RoomManager(dir)
+    const first = manager(dir)
     assert.equal((await first.get(id))!.shapes.size, 3)
     await first.closeAll()
     assert.ok(existsSync(`${file}.bak`), '読めたあとに .yjs.bak ができる')
     await writeFile(file, new Uint8Array([1, 2, 3, 4, 5]))
 
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     const room = (await rooms.get(id)) as Room
     assert.ok(room)
     assert.equal(room.shapes.size, 3, '控えの中身で開く')
@@ -92,11 +107,11 @@ test('createRequest: 同じ submissionId の再送は、サーバーを再起動
     const { id } = await seed(dir)
     const who = { name: '試験者', role: 'member' as const, sid: 'sid-1' }
     const input = { project: '試験工事', requester: '試験者' }
-    const first = new RoomManager(dir)
+    const first = manager(dir)
     const c1 = (await first.createRequest(id, who, input, [], 'sub_restart_0123456789'))!
     await first.closeAll()
 
-    const second = new RoomManager(dir)
+    const second = manager(dir)
     const c2 = (await second.createRequest(id, who, input, [], 'sub_restart_0123456789'))!
     assert.equal(c2.id, c1.id)
     const room = (await second.get(id))!
@@ -108,7 +123,7 @@ test('createRequest: 同じ submissionId の再送は、サーバーを再起動
 test('health: 何も壊れていなければ、失敗・復旧・保存の失敗は空', async () => {
   await withDir(async (dir) => {
     const { id } = await seed(dir)
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     assert.ok(await rooms.get(id))
     assert.deepEqual(rooms.health(), { failed: [], recovered: [], persistFailures: 0, persistFailing: false })
     await rooms.closeAll()
@@ -142,7 +157,7 @@ test('atomicWrite: 書込の途中で失敗しても元のファイルは無傷�
 
 test('部屋の保存・メタ・版は一時ファイル経由(途中の姿が正規の名前で見えない)', async () => {
   await withDir(async (dir) => {
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     await rooms.init()
     const [meta] = await rooms.list()
     const room = (await rooms.get(meta!.id))!
@@ -172,7 +187,7 @@ test('部屋の保存・メタ・版は一時ファイル経由(途中の姿が�
 const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code })
 
 /** fsp の関数を差し替える(builtin の名前付き import にも届くよう、差し替えのたびに syncBuiltinESMExports する) */
-function patchFs<K extends 'readFile' | 'rename'>(name: K, impl: (...a: never[]) => unknown): () => void {
+function patchFs<K extends 'readFile' | 'rename' | 'writeFile'>(name: K, impl: (...a: never[]) => unknown): () => void {
   const m = mock.method(fsp, name, impl as never)
   syncBuiltinESMExports()
   return () => {
@@ -191,7 +206,7 @@ test('一時の読込失敗(EBUSY): 短い待ちで再試行して開く。壊�
       if (String(p) === file && fails-- > 0) throw errno('EBUSY')
       return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
     }) as never)
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     try {
       const room = await rooms.get(id)
       assert.equal(room?.shapes.size, 3)
@@ -209,7 +224,7 @@ test('読み続けられない(EBUSY が続く)のは壊れではない: 開か�
   await withDir(async (dir) => {
     const { id, file } = await seed(dir)
     // 控え(.bak)を古い版にしておく: 3 枚の .yjs を控えにしてから、.yjs には 4 枚目を足す
-    const m1 = new RoomManager(dir)
+    const m1 = manager(dir)
     const r1 = (await m1.get(id))!
     r1.putShape(card('s_d', '試験d'), 'x')
     await m1.closeAll()
@@ -222,7 +237,7 @@ test('読み続けられない(EBUSY が続く)のは壊れではない: 開か�
       if (broken && String(p) === file) throw errno('EBUSY')
       return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
     }) as never)
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     rooms.retryAfterMs = 0
     try {
       assert.equal(await rooms.get(id), null, '開かない')
@@ -273,7 +288,7 @@ test('atomicWrite: rename の一時の失敗(EPERM)は再試行して置き換�
 
 test('保存の失敗を数える: 失敗するたびに persistFailures が増え、次の保存が成功すると persistFailing は戻る(回数は残る)', async () => {
   await withDir(async (dir) => {
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     await rooms.init()
     const [meta] = await rooms.list()
     const room = (await rooms.get(meta!.id))!
@@ -313,7 +328,7 @@ test('sweepTemp・RoomManager.init: 取り残された .tmp-* を消す(部屋�
     for (const f of leftovers) await writeFile(f, 'half')
     await writeFile(join(dir, 'keep.tmp-notes'), 'x') // 形が違う物は消さない
     assert.equal(await sweepTemp(join(dir, 'nothing-here')), 0)
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     await rooms.init()
     for (const f of leftovers) assert.equal(existsSync(f), false, f)
     assert.ok(existsSync(join(dir, `${id}.yjs`)))
@@ -330,13 +345,13 @@ test('同じ壊れたファイルの写しは 1 つだけ(再起動のたびに�
     await rm(`${file}.bak`, { force: true })
     await truncate(file, 20)
     for (let i = 0; i < 3; i++) {
-      const rooms = new RoomManager(dir)
+      const rooms = manager(dir)
       assert.equal(await rooms.get(id), null)
       await rooms.closeAll()
     }
     assert.equal((await readdir(dir)).filter((f) => f.includes('.corrupt-')).length, 1)
     await writeFile(file, new Uint8Array([9, 9, 9, 9]))
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     assert.equal(await rooms.get(id), null)
     await rooms.closeAll()
     assert.equal((await readdir(dir)).filter((f) => f.includes('.corrupt-')).length, 2)
@@ -349,7 +364,7 @@ test('existsSync が false を返す(stat が EPERM など)でも、空の部屋
     const { id } = await seed(dir)
     const m = mock.method(fs, 'existsSync', () => false)
     syncBuiltinESMExports()
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     try {
       const room = await rooms.get(id)
       assert.equal(room?.shapes.size, 3, '良い .yjs の中身で開く(空ではない)')
@@ -363,7 +378,7 @@ test('existsSync が false を返す(stat が EPERM など)でも、空の部屋
 
 test('ファイルが本当に無い(ENOENT)ときだけ「まだ無い」: 空の部屋として開く。EPERM が続くときは開かない', async () => {
   await withDir(async (dir) => {
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     await rooms.init()
     const [meta] = await rooms.list()
     assert.equal((await rooms.get(meta!.id))?.shapes.size, 0, '保存前の新しい部屋')
@@ -376,7 +391,7 @@ test('ファイルが本当に無い(ENOENT)ときだけ「まだ無い」: 空�
       if (String(p) === file) throw errno('EPERM')
       return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
     }) as never)
-    const again = new RoomManager(dir)
+    const again = manager(dir)
     try {
       assert.equal(await again.get(id), null)
       assert.match(again.health().failed[0]!.reason, /EPERM/)
@@ -391,7 +406,7 @@ test('ファイルが本当に無い(ENOENT)ときだけ「まだ無い」: 空�
 test('控え(.bak)の読込も一時の失敗は再試行する。続けて読めないときは壊れ扱いにせず、あとでやり直す', async () => {
   await withDir(async (dir) => {
     const { id, file } = await seed(dir)
-    const first = new RoomManager(dir)
+    const first = manager(dir)
     await first.get(id) // 読めた .yjs を控えにする
     await first.closeAll()
     await writeFile(file, new Uint8Array([1, 2, 3, 4, 5])) // .yjs は壊れ
@@ -403,7 +418,7 @@ test('控え(.bak)の読込も一時の失敗は再試行する。続けて読�
       if (String(p) === `${file}.bak` && busy-- > 0) throw errno('EBUSY')
       return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
     }) as never)
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     try {
       assert.equal((await rooms.get(id))?.shapes.size, 3, '再試行して控えから開く')
     } finally {
@@ -417,7 +432,7 @@ test('控え(.bak)の読込も一時の失敗は再試行する。続けて読�
       if (String(p) === `${file}.bak`) throw errno('EBUSY')
       return (realRead as (...a: unknown[]) => Promise<unknown>)(p, ...rest)
     }) as never)
-    const stuck = new RoomManager(dir)
+    const stuck = manager(dir)
     stuck.retryAfterMs = 0
     try {
       assert.equal(await stuck.get(id), null)
@@ -440,7 +455,7 @@ test('壊れた物の写し: 途中までしか無い .corrupt-<印> は受け�
     const bytes = await readFile(file)
     const copy = join(dir, `${id}.yjs.corrupt-${createHash('sha1').update(bytes).digest('hex').slice(0, 12)}`)
     await writeFile(copy, bytes.subarray(0, 10)) // 前回、写しの途中で止まった
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     assert.equal(await rooms.get(id), null)
     assert.deepEqual(await readFile(copy), bytes, '写しは完全')
     assert.deepEqual((await readdir(dir)).filter((f) => f.includes('.tmp-')), [])
@@ -450,67 +465,105 @@ test('壊れた物の写し: 途中までしか無い .corrupt-<印> は受け�
 
 test('closeAll: 保存の一時の失敗が続いても、部屋の数に比例して長くならない(並行して保存する)', async () => {
   await withDir(async (dir) => {
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     await rooms.init()
     for (let i = 0; i < 5; i++) await rooms.create(`部屋${i}`)
-    for (const meta of await rooms.list()) (await rooms.get(meta.id))!.putShape(card('s_a', 'a'), 'x')
-    transient.delaysMs = [100, 100, 100] // 保存 1 回の再試行で 300ms
-    const undo = patchFs('rename', (async () => {
+    const metas = await rooms.list()
+    for (const meta of metas) {
+      const room = (await rooms.get(meta.id))!
+      room.putShape(card('s_a', 'a'), 'x')
+      await room.persist() // 保存の待ち(1 秒)のタイマーを消しておく。closeAll の途中でタイマーの保存が走ると、順に保存していても揃ってしまう
+    }
+    // 時間の閾値ではなく「全部屋の保存が同時に走っている」ことを確かめる(③-A183。壁時計の閾値は、端末が混んでいると外れた)。
+    // どの部屋の rename も、全部屋の 1 回目の rename が揃うまで待ってから一時の失敗(EPERM)を返す。順に保存すると、1 部屋目が揃いを待ったまま進まない
+    transient.delaysMs = [1, 1, 1]
+    const arrived = new Set<string>()
+    const calls = new Map<string, number>()
+    let allArrived!: () => void
+    const together = new Promise<void>((r) => (allArrived = r))
+    const undo = patchFs('rename', (async (_from: string, to: string) => {
+      calls.set(to, (calls.get(to) ?? 0) + 1)
+      arrived.add(to)
+      if (arrived.size === metas.length) allArrived()
+      await together
       throw errno('EPERM')
     }) as never)
-    const t0 = Date.now()
+    let guard: NodeJS.Timeout | undefined
+    let closing: Promise<void> | undefined
     try {
-      await rooms.closeAll()
+      closing = rooms.closeAll()
+      const met = await Promise.race([together.then(() => true), new Promise<boolean>((r) => (guard = setTimeout(() => r(false), 20_000)))])
+      assert.ok(met, `全部屋の保存が同時に走らなかった(順に保存している): 揃ったのは ${arrived.size}/${metas.length} 部屋`)
+      await closing
     } finally {
+      clearTimeout(guard)
+      allArrived() // 失敗しても止めたままにしない
+      await closing
       undo()
       transient.delaysMs = [20, 50, 100, 200, 400]
     }
-    const took = Date.now() - t0
-    assert.ok(took < 1000, `6 部屋で ${took}ms(順に保存すると 1800ms 以上)`)
+    assert.equal(arrived.size, metas.length)
+    for (const [to, n] of calls) assert.equal(n, 4, `${to}: 一時の失敗は再試行を使い切るまで続く(1 回 + 再試行 3 回)`)
   })
 })
 
 test('persist は部屋ごとに 1 つずつ: 保存が走っている間に来た要求は 1 回にまとめ、終わった後に最新の状態を書く。古い状態が後から上書きしない(③-A165)', async () => {
   await withDir(async (dir) => {
-    const rooms = new RoomManager(dir)
+    const rooms = manager(dir)
     await rooms.init()
     const [meta] = await rooms.list()
     const room = (await rooms.get(meta!.id))!
     const file = join(dir, `${meta!.id}.yjs`)
     room.putShape(card('s_1', '1'), 'x')
     const realRename = fsp.rename
+    const realWrite = fsp.writeFile
     let running = 0
     let overlapped = false
+    let started = 0
     const writes: Uint8Array[] = []
     let release!: () => void
     const stall = new Promise<void>((r) => (release = r))
+    let stalled!: () => void
+    const atRename = new Promise<void>((r) => (stalled = r))
     let first = true
-    const undo = patchFs('rename', (async (from: string, to: string) => {
+    // 一時ファイルへの書込の始まりを数える(2 本目が 1 本目と重なって始まれば、ここで 2 になる)
+    const undoWrite = patchFs('writeFile', (async (p: unknown, ...rest: unknown[]) => {
+      if (String(p).startsWith(`${file}.tmp-`)) started++
+      return (realWrite as (...a: unknown[]) => Promise<void>)(p, ...rest)
+    }) as never)
+    const undoRename = patchFs('rename', (async (from: string, to: string) => {
       if (to !== file) return realRename(from, to)
       running++
       if (running > 1) overlapped = true
       writes.push(new Uint8Array(await readFile(from)))
       if (first) {
         first = false
+        stalled()
         await stall // 1 本目の rename が遅れている間
       }
       running--
       return realRename(from, to)
     }) as never)
+    const pending: Promise<void>[] = []
     try {
-      const p1 = room.persist()
-      await new Promise((r) => setTimeout(r, 30)) // 1 本目が rename で止まるまで
+      pending.push(room.persist())
+      // 1 本目が rename で止まるまで待つ(③-A183: 30ms の待ちでは、fsync(③-A166)の入った書込が rename に届く前に見てしまうことがあった)
+      await atRename
       room.putShape(card('s_2', '2'), 'x')
-      const p2 = room.persist()
+      pending.push(room.persist())
       room.putShape(card('s_3', '3'), 'x')
-      const p3 = room.persist()
-      await new Promise((r) => setTimeout(r, 30))
-      assert.equal(writes.length, 1, '走っている間に 2 本目が始まった')
-      release()
-      await Promise.all([p1, p2, p3])
+      pending.push(room.persist())
+      // 重なって始まる 2 本目なら、persist() の呼び出しから数回のマイクロタスクで一時ファイルへ書き始める。その分を流し切ってから見る
+      for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r))
+      assert.equal(started, 1, '1 本目が終わる前に 2 本目の書込が始まった')
+      assert.equal(writes.length, 1, '走っている間に 2 本目が rename に届いた')
     } finally {
-      undo()
+      release() // 途中で失敗しても、止めた rename を必ず放す(放さないと保存が終わらず、後片付けの closeAll が待ち続ける)
+      await Promise.all(pending)
+      undoRename()
+      undoWrite()
     }
+    assert.equal(started, 2, `一時ファイルへの書込は 2 回: ${started}`)
     assert.equal(overlapped, false, '同じファイルへ rename が重なった')
     assert.equal(writes.length, 2, `走っている間の 2 件の要求は 1 回の書込にまとまる: ${writes.length}`)
     const latest = Y.encodeStateAsUpdate(room.doc)
