@@ -7,13 +7,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { createFakeCognito } from './cognito-fake'
-import { call, close, listen, wsAttempt } from './http-helper'
+import { cleanEnv, fakeCognitoOverHttp, freePort, waitFor } from './boot-helper'
+import { call, close, wsAttempt } from './http-helper'
 
 const ROOT = resolve(import.meta.dirname, '..', '..')
 const PW = 'Pw-SECRET-do-not-leak-1'
@@ -23,12 +22,8 @@ const GOOD_JSON = {
   cognito: { region: 'ap-northeast-1', userPoolId: 'ap-northeast-1_TESTPOOL', clientId: 'testclientid' }
 }
 
-/** 周りの環境変数(QC_*・PORT など)に左右されない、起動用の環境 */
-function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
-  for (const k of Object.keys(env)) if (k.startsWith('QC_') || k.startsWith('KINTONE') || k === 'PORT') delete env[k]
-  return { ...env, ...extra }
-}
+/** 作り物の Cognito の利用者(管理者の alice と、どのグループにも入っていない nogroup) */
+const USERS = { alice: { password: PW, groups: ['inspection-admin'] }, nogroup: { password: PW } }
 
 function workDir(): string {
   return mkdtempSync(join(tmpdir(), 'qc-startup-'))
@@ -137,38 +132,6 @@ test('npm start は .env を読み込んで起動する(node --env-file-if-exist
   }
 })
 
-/** 作り物の Cognito を localhost の HTTP で立てる(窓口 = / への POST、JWKS = /jwks.json)。起動したサーバーが本物の fetch で叩く */
-async function fakeCognitoOverHttp() {
-  const server = createServer()
-  const port = await listen(server)
-  const base = `http://127.0.0.1:${port}`
-  const cognito = createFakeCognito({ endpoint: `${base}/`, jwksUri: `${base}/jwks.json` })
-  cognito.users.set('alice', { password: PW, groups: ['inspection-admin'] })
-  cognito.users.set('nogroup', { password: PW })
-  server.on('request', (req, res) => {
-    const chunks: Buffer[] = []
-    req.on('data', (c: Buffer) => chunks.push(c))
-    req.on('end', async () => {
-      const init: RequestInit = { method: req.method ?? 'GET', headers: req.headers as Record<string, string> }
-      if (req.method === 'POST') init.body = Buffer.concat(chunks).toString('utf8')
-      try {
-        const reply = await cognito.fetchImpl(`${base}${req.url}`, init)
-        res.writeHead(reply.status, { 'content-type': reply.headers.get('content-type') ?? 'application/json' }).end(await reply.text())
-      } catch {
-        res.writeHead(500).end('{}')
-      }
-    })
-  })
-  return { server, base, cognito }
-}
-
-async function freePort(): Promise<number> {
-  const s = createServer()
-  const port = await listen(s)
-  await close(s)
-  return port
-}
-
 /** その宛先へ TCP で繋がるか(Host の検査より前の、待ち受け先の確認) */
 function tcpReachable(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -181,19 +144,9 @@ function tcpReachable(host: string, port: number): Promise<boolean> {
   })
 }
 
-async function waitFor(child: ChildProcess, logs: string[], marker: string): Promise<void> {
-  const deadline = Date.now() + 60_000
-  while (Date.now() < deadline) {
-    if (logs.join('').includes(marker)) return
-    if (child.exitCode !== null) throw new Error(`サーバーが先に終了した(${child.exitCode}): ${logs.join('')}`)
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  throw new Error(`起動の表示が出なかった: ${logs.join('')}`)
-}
-
 test('起動: 設定が揃えば立ち上がり、Cognito でログインでき、Host・Origin の検査が全部の口に掛かっている', async () => {
   const dir = workDir()
-  const fake = await fakeCognitoOverHttp()
+  const fake = await fakeCognitoOverHttp(USERS)
   const port = await freePort()
   const config = writeConfig(dir, GOOD_JSON)
   mkdirSync(join(dir, 'data'), { recursive: true })
@@ -370,7 +323,7 @@ test('起動: 数の環境変数(QC_BACKUP_KEEP・QC_BACKUP_INTERVAL_HOURS・QC_
 
 test('起動: バックアップ先に書けないと、失敗が管理者の /api/health/detail に出る(認証なしの /api/health は件数・degraded だけ)(③-A56)', async () => {
   const dir = workDir()
-  const fake = await fakeCognitoOverHttp()
+  const fake = await fakeCognitoOverHttp(USERS)
   const port = await freePort()
   const config = writeConfig(dir, GOOD_JSON)
   mkdirSync(join(dir, 'data'), { recursive: true })
@@ -457,7 +410,7 @@ test('起動: PORT が無い(未設定・空)と、既定のポートで動か�
 
 test('起動: ログインの失敗の鍵の配線。前段なしは IP を鍵にしない / QC_BEHIND_HTTPS_PROXY=1 は X-Forwarded-For の IP も鍵(③-A129)', async () => {
   const dir = workDir()
-  const fake = await fakeCognitoOverHttp()
+  const fake = await fakeCognitoOverHttp(USERS)
   const config = writeConfig(dir, GOOD_JSON)
   mkdirSync(join(dir, 'data'), { recursive: true })
   const start = async (extra: Record<string, string>) => {
