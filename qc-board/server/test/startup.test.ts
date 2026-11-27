@@ -7,13 +7,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { createFakeCognito } from './cognito-fake'
-import { call, close, listen, wsAttempt } from './http-helper'
+import { cleanEnv, fakeCognitoOverHttp, freePort, waitFor } from './boot-helper'
+import { call, close, wsAttempt } from './http-helper'
 
 const ROOT = resolve(import.meta.dirname, '..', '..')
 const PW = 'Pw-SECRET-do-not-leak-1'
@@ -23,12 +22,8 @@ const GOOD_JSON = {
   cognito: { region: 'ap-northeast-1', userPoolId: 'ap-northeast-1_TESTPOOL', clientId: 'testclientid' }
 }
 
-/** 周りの環境変数(QC_*・PORT など)に左右されない、起動用の環境 */
-function cleanEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
-  for (const k of Object.keys(env)) if (k.startsWith('QC_') || k.startsWith('KINTONE') || k === 'PORT') delete env[k]
-  return { ...env, ...extra }
-}
+/** 作り物の Cognito の利用者(管理者の alice と、どのグループにも入っていない nogroup) */
+const USERS = { alice: { password: PW, groups: ['inspection-admin'] }, nogroup: { password: PW } }
 
 function workDir(): string {
   return mkdtempSync(join(tmpdir(), 'qc-startup-'))
@@ -40,8 +35,9 @@ function writeConfig(dir: string, json: unknown): string {
   return path
 }
 
+// 時間切れは固まりを止めるための物で、速さの確かめではない。この PC では起動 1 回が混んでいない時でも数十秒かかることがある(2026-11-28 実測で最長 90 秒台の試験)(③-A183)
 function runToExit(env: NodeJS.ProcessEnv) {
-  return spawnSync(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { cwd: ROOT, env, encoding: 'utf8', timeout: 60_000 })
+  return spawnSync(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { cwd: ROOT, env, encoding: 'utf8', timeout: 300_000 })
 }
 
 test('起動: gembase.json が無ければ、文を出して終了コード 2 で止まる', () => {
@@ -137,38 +133,6 @@ test('npm start は .env を読み込んで起動する(node --env-file-if-exist
   }
 })
 
-/** 作り物の Cognito を localhost の HTTP で立てる(窓口 = / への POST、JWKS = /jwks.json)。起動したサーバーが本物の fetch で叩く */
-async function fakeCognitoOverHttp() {
-  const server = createServer()
-  const port = await listen(server)
-  const base = `http://127.0.0.1:${port}`
-  const cognito = createFakeCognito({ endpoint: `${base}/`, jwksUri: `${base}/jwks.json` })
-  cognito.users.set('alice', { password: PW, groups: ['inspection-admin'] })
-  cognito.users.set('nogroup', { password: PW })
-  server.on('request', (req, res) => {
-    const chunks: Buffer[] = []
-    req.on('data', (c: Buffer) => chunks.push(c))
-    req.on('end', async () => {
-      const init: RequestInit = { method: req.method ?? 'GET', headers: req.headers as Record<string, string> }
-      if (req.method === 'POST') init.body = Buffer.concat(chunks).toString('utf8')
-      try {
-        const reply = await cognito.fetchImpl(`${base}${req.url}`, init)
-        res.writeHead(reply.status, { 'content-type': reply.headers.get('content-type') ?? 'application/json' }).end(await reply.text())
-      } catch {
-        res.writeHead(500).end('{}')
-      }
-    })
-  })
-  return { server, base, cognito }
-}
-
-async function freePort(): Promise<number> {
-  const s = createServer()
-  const port = await listen(s)
-  await close(s)
-  return port
-}
-
 /** その宛先へ TCP で繋がるか(Host の検査より前の、待ち受け先の確認) */
 function tcpReachable(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -181,19 +145,9 @@ function tcpReachable(host: string, port: number): Promise<boolean> {
   })
 }
 
-async function waitFor(child: ChildProcess, logs: string[], marker: string): Promise<void> {
-  const deadline = Date.now() + 60_000
-  while (Date.now() < deadline) {
-    if (logs.join('').includes(marker)) return
-    if (child.exitCode !== null) throw new Error(`サーバーが先に終了した(${child.exitCode}): ${logs.join('')}`)
-    await new Promise((r) => setTimeout(r, 100))
-  }
-  throw new Error(`起動の表示が出なかった: ${logs.join('')}`)
-}
-
 test('起動: 設定が揃えば立ち上がり、Cognito でログインでき、Host・Origin の検査が全部の口に掛かっている', async () => {
   const dir = workDir()
-  const fake = await fakeCognitoOverHttp()
+  const fake = await fakeCognitoOverHttp(USERS)
   const port = await freePort()
   const config = writeConfig(dir, GOOD_JSON)
   mkdirSync(join(dir, 'data'), { recursive: true })
@@ -370,7 +324,7 @@ test('起動: 数の環境変数(QC_BACKUP_KEEP・QC_BACKUP_INTERVAL_HOURS・QC_
 
 test('起動: バックアップ先に書けないと、失敗が管理者の /api/health/detail に出る(認証なしの /api/health は件数・degraded だけ)(③-A56)', async () => {
   const dir = workDir()
-  const fake = await fakeCognitoOverHttp()
+  const fake = await fakeCognitoOverHttp(USERS)
   const port = await freePort()
   const config = writeConfig(dir, GOOD_JSON)
   mkdirSync(join(dir, 'data'), { recursive: true })
@@ -451,6 +405,61 @@ test('起動: PORT が無い(未設定・空)と、既定のポートで動か�
       assert.equal(r.stdout.includes('3000') || r.stderr.includes('port=3000'), false, '既定の 3000 で待ち受けた')
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('起動: ログインの失敗の鍵の配線。前段なしは IP を鍵にしない / QC_BEHIND_HTTPS_PROXY=1 は X-Forwarded-For の IP も鍵(③-A129)', async () => {
+  const dir = workDir()
+  const fake = await fakeCognitoOverHttp(USERS)
+  const config = writeConfig(dir, GOOD_JSON)
+  mkdirSync(join(dir, 'data'), { recursive: true })
+  const start = async (extra: Record<string, string>) => {
+    const port = await freePort()
+    const logs: string[] = []
+    const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], {
+      cwd: ROOT,
+      env: cleanEnv({
+        PORT: String(port),
+        QC_DATA_DIR: join(dir, 'data'),
+        QC_GEMBASE_CONFIG: config,
+        QC_GEMBASE_INTAKE_TOKEN: 'a',
+        QC_GEMBASE_REQUEST_TOKEN: 'b',
+        QC_COGNITO_ENDPOINT: `${fake.base}/`,
+        QC_COGNITO_JWKS_URI: `${fake.base}/jwks.json`,
+        ...extra
+      }),
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    child.stdout!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+    child.stderr!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+    await waitFor(child, logs, 'auth=cognito')
+    const login = async (username: string, password: string, ip: string): Promise<number> =>
+      (await call(port, { method: 'POST', path: '/api/auth/login', body: { username, password }, headers: { origin: `http://127.0.0.1:${port}`, 'x-forwarded-for': ip } })).status
+    return { child, login }
+  }
+  const stop = async (child: ChildProcess): Promise<void> => {
+    child.kill()
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  try {
+    const direct = await start({})
+    try {
+      for (let i = 0; i < 31; i++) assert.equal(await direct.login(`d-${i}`, 'wrong', '203.0.113.10'), 401, `前段なし ${i + 1} 回目`)
+      assert.equal(await direct.login('alice', PW, '203.0.113.10'), 200)
+    } finally {
+      await stop(direct.child)
+    }
+    const proxied = await start({ QC_BEHIND_HTTPS_PROXY: '1' })
+    try {
+      for (let i = 0; i < 30; i++) assert.equal(await proxied.login(`p-${i}`, 'wrong', '203.0.113.10'), 401, `前段あり ${i + 1} 回目`)
+      assert.equal(await proxied.login('alice', PW, '203.0.113.10'), 429)
+      assert.equal(await proxied.login('alice', PW, '203.0.113.20'), 200)
+    } finally {
+      await stop(proxied.child)
+    }
+  } finally {
+    await close(fake.server)
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })

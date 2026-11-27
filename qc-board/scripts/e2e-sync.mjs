@@ -8,7 +8,7 @@
 // ポート: ボードも作り物も OS が選んだ空きポート(固定の値は台帳に無く、ほかのサーバーや同時に流した E2E と取り合う)。ボードの公開 URL(Origin の検査に使う)は、起動前に決めたそのポートから作る。
 import { spawn, spawnSync } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -106,11 +106,32 @@ let browser = null
 let serverLog = ''
 /** open() で開いたページ。落ちたときに画面の写真を残す */
 const livePages = []
+/**
+ * 終わり方を 1 行ずつ残す(③-A181。終了コードだけが残る失敗を、あとから調べられるように)。
+ * 入れるのは、どの子か・終了コード・シグナル・このスクリプトが止めを頼んだか、だけ(トークン・パスワード・環境変数の値は入れない)
+ */
+const endLine = (text) => {
+  try {
+    writeSync(1, `[e2e] end: ${text}\n`)
+  } catch {
+    /* 出力先が閉じていても、終わり方は変えない */
+  }
+}
+const childText = (name, code, signal, asked) => `child=${name} exit=${code} signal=${signal} asked-to-stop=${asked ? 'yes' : 'no'}`
+const stopAsked = new WeakSet()
+let browserStopAsked = false
+let serverStarts = 0
+/** 今(最後に起こした)サーバーの様子。動いていれば exit も signal も null */
+const serverText = () => (server ? childText(`server#${serverStarts}`, server.exitCode, server.signalCode, stopAsked.has(server)) : 'child=server not-started')
+process.on('uncaughtExceptionMonitor', (e) => endLine(`script failing (uncaught ${e?.name ?? typeof e}) ${serverText()}`))
+process.on('exit', (code) => endLine(`script exit=${code} ${serverText()}`))
 const killServer = () => {
   if (!server || server.exitCode !== null) return
+  stopAsked.add(server)
   if (process.platform === 'win32') {
     // 子孫プロセスまで含めて終了する(ポートを握ったまま孤児化しない)
-    spawnSync('taskkill', ['/pid', String(server.pid), '/t', '/f'])
+    const r = spawnSync('taskkill', ['/pid', String(server.pid), '/t', '/f'])
+    endLine(childText('taskkill', r.status, r.signal, false))
   } else {
     server.kill('SIGKILL')
   }
@@ -170,6 +191,9 @@ try {
       },
       stdio: ['ignore', 'pipe', 'pipe']
     })
+    const child = server
+    const number = ++serverStarts
+    child.on('exit', (code, signal) => endLine(childText(`server#${number}`, code, signal, stopAsked.has(child))))
     const onServerOutput = (d) => {
       serverLog += d
       process.stdout.write(`[server] ${d}`)
@@ -209,6 +233,8 @@ try {
 
   // CHROMIUM_PATH が無ければ `npx playwright-core install chromium` で入れたブラウザを使う
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ['--no-sandbox'] })
+  // playwright はブラウザの終了コードを渡さないので、切れたことと、こちらが閉じたのかだけ残す
+  browser.on('disconnected', () => endLine(childText('browser', 'unknown', 'unknown', browserStopAsked)))
   const open = async (username, { viewport = { width: 1400, height: 900 }, hasTouch = false } = {}) => {
     const ctx = await browser.newContext({ viewport, hasTouch })
     const page = await ctx.newPage()
@@ -1854,6 +1880,7 @@ trailer << /Root 1 0 R >>
 } catch (e) {
   console.error('[e2e] FAILED', e)
   console.error(`[e2e] ここまでに通った検査: ${checks.length} 件`)
+  endLine(`script failing (a check or step threw) ${serverText()}`)
   for (const [i, p] of livePages.entries()) {
     try {
       await p.screenshot({ path: join(shotDir, `e2e-failure-${i}.png`) })
@@ -1861,6 +1888,7 @@ trailer << /Root 1 0 R >>
   }
 } finally {
   try {
+    browserStopAsked = true
     await browser?.close()
   } catch {}
   killServer()

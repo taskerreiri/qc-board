@@ -13,6 +13,8 @@
 |---|---|
 | `apiBase` | gembase の API の根(gembase の `GEMBASE_API_URL` と同じ値。例 `https://<ホスト>`)。`/k/v1/*` はこの根の直下にあるので、**`/api` は付けない**。末尾の `/` も付けない |
 | `recordUrl` | gembase の受付の画面のアドレス。`{id}` を受付の `$id` に置き換えて、カードの「gembase で開く」に使う |
+
+`apiBase` と `recordUrl` は **`https` だけ**(`http` はこの端末の `127.0.0.1`・`localhost`・`[::1]` だけ)。ほかの `http` は、トークンが平文で流れるので、起動時に欄の名前を出して止まる(終了コード 2)。
 | `publicUrl` | この図面ボードの公開 URL。省略できる(下の `QC_PUBLIC_URL`・既定値と合わせて決まる) |
 | `cognito.region` / `cognito.userPoolId` / `cognito.clientId` | ログインに使う Cognito。**gembase と同じユーザープール・アプリクライアント** |
 
@@ -21,7 +23,7 @@
 | 変数 | 意味 |
 |---|---|
 | `PORT` | 待ち受けポート。**固定の値を決め打ちしない**。`~/.claude/PORTS.md` から採番して台帳に書く(`. C:/dev/tools/ports.ps1; Get-FreePort -Band proj`)。常駐(`run.ps1`)は `.env` に `PORT` が無ければ終了コード 2 で止まる |
-| `QC_GEMBASE_INTAKE_TOKEN` | ボード用トークン(`intake` の view / add / edit)。受付の読み戻し・`board_url` の書込・作成の再送に使う |
+| `QC_GEMBASE_INTAKE_TOKEN` | ボード用トークン(`intake` の view / add / edit)。受付の読み戻し・`board_url` の書込と、送った人のセッションが無いとき(ログアウト・期限切れ・起動し直し)の受付の作成に使う。人の権限で断られた作成には使わない |
 | `QC_GEMBASE_REQUEST_TOKEN` | 依頼の状態を読むトークン(`request` の view) |
 | `QC_PUBLIC_URL` | この図面ボードの公開 URL。**本番では設定する**。既定は `http://127.0.0.1:<PORT>`。書込の `Origin` 検査と、gembase へ書く `board_url` の元になる |
 | `QC_HOST` | 待ち受け先。既定は `127.0.0.1`(この端末の中だけ)。変えるのは前段(逆プロキシ・コンテナ)を置くときだけ |

@@ -579,6 +579,29 @@ test('readGembaseConfig は欠けた欄・形の違う欄を全部並べて投�
   assert.equal(e.message.includes('SECRET'), false)
 })
 
+test('③-A132: apiBase・recordUrl は https だけ(http はこの端末の 127.0.0.1・localhost・::1 だけ)。欄の名前を出し、値とトークンは出さない', () => {
+  const files = (over: Record<string, string>) => ({ 'config/gembase.json': JSON.stringify({ ...GOOD_JSON, ...over }) })
+  const hosts = {
+    bad: ['http://gembase.example', 'HTTP://gembase.example', 'http://192.168.0.5:7001', 'http://127.0.0.2:7001', 'http://127.0.0.1.evil.test', 'http://localhost.evil.test', 'http://127.0.0.1@evil.test', 'ftp://127.0.0.1', 'not a url'],
+    good: ['https://gembase.example', 'http://127.0.0.1:7001', 'http://[::1]:7001', 'http://localhost:7001']
+  }
+  for (const [field, tail] of [['apiBase', ''], ['recordUrl', '/app/intake/{id}']] as const) {
+    for (const bad of hosts.bad) {
+      const e = configError(GOOD_ENV, files({ [field]: `${bad}${tail}` }))
+      assert.ok(e.message.includes(`config/gembase.json の ${field}`), `${field} ${bad}: ${e.message}`)
+      assert.ok(e.message.includes(bad === 'not a url' ? 'URL として読めません' : 'https の URL にしてください'), e.message)
+      for (const other of ['apiBase', 'recordUrl'].filter((n) => n !== field)) assert.equal(e.message.includes(other), false, `${bad}: ${e.message}`)
+      for (const secret of ['SECRET', 'gembase.example', 'evil.test', '192.168.0.5']) assert.equal(e.message.includes(secret), false, `${bad}: ${e.message}`)
+    }
+    for (const good of hosts.good) readGembaseConfig(GOOD_ENV, fakeFs(files({ [field]: `${good}${tail}` })))
+  }
+  // {id} の無い recordUrl は、https でも断る
+  const noId = configError(GOOD_ENV, files({ recordUrl: 'https://gembase.test/app/intake/' }))
+  assert.ok(noId.message.includes('recordUrl') && noId.message.includes('{id}'), noId.message)
+  // publicUrl はこのボード自身のアドレス(gembase の宛先ではない)。ここの規則は掛けない
+  readGembaseConfig(GOOD_ENV, fakeFs(files({ publicUrl: 'http://board.example:7001' })))
+})
+
 test('readGembaseConfig は cognito の欄ごと無い設定も投げる', () => {
   const { cognito: _drop, ...rest } = GOOD_JSON
   const e = configError(GOOD_ENV, { 'config/gembase.json': JSON.stringify(rest) })

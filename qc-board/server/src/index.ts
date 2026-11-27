@@ -15,6 +15,7 @@ import { healthRoutes } from './health'
 import { backup } from './maintenance'
 import { originGuard } from './origin'
 import { HourlyQuota } from './quota'
+import { trustFrontProxy } from './ratelimit'
 import { RoomManager } from './rooms'
 import { securityHeaders } from './security'
 import { sweepOrphanUploads } from './upload-sweep'
@@ -132,7 +133,8 @@ const app = express()
 // Windows の常駐(run.ps1・npm start)は NODE_ENV を設定しない。既定の development のままだと、万一の例外応答にスタックトレースが出る
 app.set('env', 'production')
 app.disable('x-powered-by')
-if (BEHIND_HTTPS_PROXY) app.set('trust proxy', 1)
+// 前段があるとき: X-Forwarded-* を読むのは、直前の相手が端末内・LAN のアドレス(前段)のときだけ
+if (BEHIND_HTTPS_PROXY) app.set('trust proxy', trustFrontProxy)
 // Host と Origin の検査(同じ端末の別の頁から Cookie 付きで届く操作を断つ)。静的配信を含む全部の要求に掛けるので一番手前に置く
 app.use(originGuard(publicUrl, PORT))
 // CSP などのセキュリティヘッダ。前段(Caddy)が居ない社内 LAN 構成でも効くよう、アプリ自身が付ける
@@ -140,7 +142,8 @@ app.use(securityHeaders(BEHIND_HTTPS_PROXY))
 // 死活監視用(ロードバランサ・Docker の HEALTHCHECK が叩く。認証不要で、ok は「プロセスが生きている」。
 // 壊れた部屋・gembase の不調は degraded と件数で知らせ、ok は落とさない。詳細は管理者だけの /api/health/detail)
 app.use(healthRoutes(auth, { rooms, sync, backup: backupStatus, version: VERSION }))
-app.use(authRoutes(auth))
+// ログインの失敗を IP でも数えるのは、前段があるときだけ(前段が無ければ、全員が 127.0.0.1)
+app.use(authRoutes(auth, { ipKey: BEHIND_HTTPS_PROXY }))
 app.use(roomRoutes(auth, rooms, { sync, recordUrl: gembase.recordUrl, requestQuota: new HourlyQuota(REQUESTER_REQUESTS_PER_HOUR) }))
 app.use(intakeStateRoutes(auth, rooms, { gembase: gembaseClient, sync }))
 app.use(templateRoutes(auth))
