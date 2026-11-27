@@ -1,5 +1,6 @@
 # AWS(EC2 / Lightsail)の 1 台で動かす構成: Caddy が HTTPS(Let's Encrypt)を終端し、qc-board へ中継する。
 # 使い方: cp deploy/.env.example deploy/.env → 値を埋める → docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+# QC_ALLOW_IPS が無い・空だと、up だけでなく ps / logs / down も止まる。直し方: deploy/.env に QC_ALLOW_IPS=<許す IP の CIDR> の 1 行を入れる(docs/aws.md の 3 節)
 # データはホストの ./data と ./backups(compose ファイルからの相対)に置かれる。S3 へは cron で aws s3 sync する(docs/aws.md)
 services:
   qc-board:

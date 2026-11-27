@@ -47,7 +47,7 @@ IAM ロール・S3 バケット・Docker 導入・起動・日次 S3 同期)ま�
 - リポジトリが非公開の場合、EC2 からの `git clone` に認証が要る。`RepoUrl` に読み取り専用トークン付きの URL
   (`https://<トークン>@github.com/...`)を入れるか、リポジトリを公開にするか、CI が公開する Docker イメージ
   (`ghcr.io/reiri0135678/qc-board`)を pull する方式に切り替える(下記「GHCR のイメージを使う」)
-- 更新は接続後 `sudo qc-board-update`(git pull → 再ビルド → 入れ替え)
+- 更新は接続後 `sudo qc-board-update`(git pull → 再ビルド → 入れ替え)。`deploy/.env` に `QC_ALLOW_IPS` が無いと compose で止まる(3 節の直し方)
 - スタックを削除しても S3 バケットは残る(バックアップ保護のため)。不要なら手で削除する
 
 ### 同じ AWS アカウントを他システムと共有する場合
@@ -132,6 +132,10 @@ docker compose ps                 # qc-board が healthy、caddy が Up にな�
 docker compose logs -f qc-board   # 起動ログ。httpsProxy=on と出ていること
 ```
 
+**`deploy/.env` に `QC_ALLOW_IPS` が無い(または空)と、`up` だけでなく `ps`・`logs`・`down`・`build` なども含め、この compose ファイルを読むコマンドが全部止まる**
+(compose はどのコマンドでも、先にファイル全体の `${...}` を読み込むため)。以前に作った `.env` にこの行が無い場合も同じ。
+直し方は 1 行: `deploy/.env` に `QC_ALLOW_IPS=203.0.113.10/32` の形の行を入れる(値は許す IP に置き換える。複数は空白区切り。全開放は `QC_ALLOW_IPS=0.0.0.0/0 ::/0`)。
+
 ブラウザで `https://qc-board.example.com/` を開く。初回は Caddy が証明書を取りに行くため数十秒かかる。
 
 ### ログイン
@@ -153,7 +157,7 @@ crontab -e
 
 - EBS スナップショット: AWS Backup か Data Lifecycle Manager で日次スナップショットを設定すると、OS ごと戻せる
 - 復旧: `docker compose down` → `./data` の中身をバックアップの世代フォルダの中身で置き換え → `docker compose up -d`。
-  `data/secret`(セッション署名鍵)は含まれないので、復旧後は全員が再ログインになる
+  `data/secret`(セッション署名鍵)は含まれないので、復旧後は全員が再ログインになる。`down` も `QC_ALLOW_IPS` が無いと止まる(3 節の直し方)
 
 ## 5. 更新(新しい版を入れる)
 
@@ -163,6 +167,7 @@ cd qc-board/deploy && docker compose --env-file .env up -d --build
 ```
 
 `./data` は触らないのでボードの内容は引き継がれる。ダウンタイムはコンテナの入れ替え数十秒。
+`deploy/.env` に `QC_ALLOW_IPS` が無いと、この更新も `ps`・`logs`・`down` も止まる(3 節の直し方)。
 
 ## 6. 運用のチェックリスト
 
