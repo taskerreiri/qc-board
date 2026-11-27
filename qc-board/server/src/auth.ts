@@ -76,6 +76,10 @@ const COOKIE_RE = new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`)
 const SESSION_TTL_MS = 12 * 3600_000
 /** アクセストークンの残りがこれを切ったら、使う前に取り直す */
 const REFRESH_MARGIN_MS = 5 * 60_000
+/** 取り直しが一時的に失敗したら、そのセッションではこの時間 Cognito に聞き直さない(要求のたびに応答を待たせない) */
+const RETRY_BACKOFF_MS = 60_000
+/** 役の見直しの巡回の間隔(startRoleSweep) */
+export const ROLE_SWEEP_MS = 5 * 60_000
 const DEFAULT_TIMEOUT_MS = 15_000
 /** 一時的な失敗の知らせは、同じ種類なら 1 分に 1 行(窓口が落ちている間にログを埋めない) */
 const LOG_INTERVAL_MS = 60_000
@@ -117,6 +121,8 @@ interface Session {
   exp: number
   /** 取り直しの最中ならその Promise。同時の呼び出しはこれを分け合う */
   refreshing?: Promise<RefreshOutcome> | undefined
+  /** 直近の取り直しが一時的に失敗した時刻。取り直せたら消す */
+  failedAt?: number | undefined
 }
 
 /** ok: 新しいトークンに替えた / revoked: Cognito が断った・別人・グループ外れ(セッションを消した)/ transient: 繋がらないだけ(セッションは残す) */
@@ -171,6 +177,8 @@ export class Auth {
   private readonly roleListeners = new Set<(sid: string, role: Role) => void>()
   /** 一時的な失敗の知らせを最後に出した時刻(種類ごと) */
   private readonly lastNotice = new Map<string, number>()
+  /** 役の見直しの巡回が走っていればその Promise */
+  private sweeping: Promise<void> | undefined
 
   private constructor(
     private readonly secret: string,
@@ -286,7 +294,8 @@ export class Auth {
   /**
    * その人のアクセストークン。残りが 5 分を切っていれば取り直す(同時の呼び出しは 1 回の取り直しを分け合う)。
    * セッションが無い・取り直しを Cognito に断られた(失効・グループ外れ)なら、セッションを消して null。
-   * 繋がらないだけの失敗は { unavailable: true } を返し、セッションは残す(次に呼ばれたときに取り直す)。
+   * 繋がらないだけの失敗は { unavailable: true } を返し、セッションは残す。そのあと RETRY_BACKOFF_MS は聞き直さずに同じ答えを返し、
+   * その先の呼び出しで取り直す。
    * 呼び手は null(セッションが無い)と unavailable(待てば取れる)を区別する。
    */
   async credentialFor(sid: string): Promise<GembaseCredential> {
@@ -296,7 +305,12 @@ export class Auth {
       this.endSession(sid)
       return null
     }
-    if (s.accessExp - this.now() >= REFRESH_MARGIN_MS) return { bearer: s.access }
+    if (!this.refreshDue(s)) return { bearer: s.access }
+    if (!s.refreshing && s.failedAt !== undefined) {
+      // 時計が戻ったとき(経過が負)は、待ち続けないように聞き直す
+      const waited = this.now() - s.failedAt
+      if (waited >= 0 && waited < RETRY_BACKOFF_MS) return { unavailable: true }
+    }
     s.refreshing ??= this.refresh(s).finally(() => {
       s.refreshing = undefined
     })
@@ -307,8 +321,41 @@ export class Auth {
     return outcome === 'transient' ? { unavailable: true } : null
   }
 
+  // ---- 役の見直し(グループの変化・失効の反映) ---------------------------
+  /**
+   * その要求のセッションが取り直しの時期(アクセストークンの残りが 5 分未満)なら、その sid。require と WebSocket の upgrade は、
+   * 役を見る前に credentialFor を待つ。Cookie の署名が合わない・セッションが無いときは null(Cognito への問い合わせの元にしない)
+   */
+  sidDueForRefresh(req: HasHeaders): string | null {
+    const s = this.sessionFromRequest(req)
+    return s && this.refreshDue(s) ? s.user.sid : null
+  }
+
+  /**
+   * 生きている全部のセッションを credentialFor に通す(gembase を呼ぶ操作をしない人・WebSocket を開いたままの人の、役の変化・失効を拾う)。
+   * 取り直すのは時期の来たセッションだけ。前の回が終わっていなければ重ねず、その回を返す。失敗は投げない
+   */
+  recheckAll(): Promise<void> {
+    this.sweeping ??= Promise.allSettled([...this.sessions.keys()].map((sid) => this.credentialFor(sid))).then(() => {
+      this.sweeping = undefined
+    })
+    return this.sweeping
+  }
+
+  /** recheckAll を一定の間隔で回し始める(この時計はプロセスを止めない)。返す関数で止める */
+  startRoleSweep(intervalMs: number = ROLE_SWEEP_MS): () => void {
+    const timer = setInterval(() => void this.recheckAll(), intervalMs)
+    timer.unref()
+    return () => clearInterval(timer)
+  }
+
+  private refreshDue(s: Session): boolean {
+    return s.accessExp - this.now() < REFRESH_MARGIN_MS
+  }
+
   private async refresh(s: Session): Promise<RefreshOutcome> {
     const outcome = await this.refreshOnce(s).catch((): RefreshOutcome => 'transient')
+    s.failedAt = outcome === 'transient' ? this.now() : undefined
     if (outcome === 'revoked') this.endSession(s.user.sid)
     return outcome
   }
@@ -493,20 +540,25 @@ export class Auth {
     return s ? { ...s.user } : null
   }
 
-  /** express ミドルウェア: 指定ロール以上を要求 */
+  /** express ミドルウェア: 指定ロール以上を要求。取り直しの時期なら、取り直してから(グループの変化・失効を反映してから)役を見る */
   require(minRole: Role = 'viewer') {
-    return (req: Request, res: Response, next: NextFunction) => {
-      const user = this.userFromRequest(req)
-      if (!user) {
-        res.status(401).json({ error: 'ログインが必要です' })
-        return
+    return (req: Request, res: Response, next: NextFunction): void => {
+      const judge = (): void => {
+        const user = this.userFromRequest(req)
+        if (!user) {
+          res.status(401).json({ error: 'ログインが必要です' })
+          return
+        }
+        if (ROLE_RANK[user.role] < ROLE_RANK[minRole]) {
+          res.status(403).json({ error: 'この操作の権限がありません' })
+          return
+        }
+        req.user = user
+        next()
       }
-      if (ROLE_RANK[user.role] < ROLE_RANK[minRole]) {
-        res.status(403).json({ error: 'この操作の権限がありません' })
-        return
-      }
-      req.user = user
-      next()
+      const due = this.sidDueForRefresh(req)
+      if (due === null) judge()
+      else void this.credentialFor(due).then(judge).catch(next)
     }
   }
 }

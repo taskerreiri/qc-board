@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import express from 'express'
 import { createHmac } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
+import { connect } from 'node:net'
 import { once } from 'node:events'
 import { inspect } from 'node:util'
 import { WebSocket } from 'ws'
-import { Auth, AuthError, canWrite, type SessionUser } from '../src/auth'
+import { Auth, AuthError, ROLE_SWEEP_MS, canWrite, type SessionUser } from '../src/auth'
 import { originGuard } from '../src/origin'
 import { authRoutes } from '../src/routes/auth'
+import { roomRoutes } from '../src/routes/rooms'
 import type { RoomManager } from '../src/rooms'
 import { attachWebSocket } from '../src/ws'
 import {
@@ -25,7 +27,7 @@ import {
   newPasswordRequired,
   rawReply
 } from './cognito-fake'
-import { call, close, listen } from './http-helper'
+import { call, close, listen, wsAttempt } from './http-helper'
 
 const SECRET = 'test-secret-0123456789abcdef'
 /** 漏れてはいけない値(パスワード)。文・ログ・応答のどこにも出ないことを確かめる */
@@ -563,14 +565,17 @@ test('credentialFor: Cognito に繋がらないだけなら { unavailable: true 
     s.cognito.override = make
     assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
     assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice', '一時の失敗でログアウトさせた')
+    s.clock.t += 61_000 // 一時の失敗のあと 60 秒は聞き直さない(③-A09)
   }
   s.cognito.override = () => {
     throw new TypeError('fetch failed')
   }
   assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
   assert.equal(s.auth.activeSessions(), 1)
+  s.clock.t += 61_000
   s.cognito.override = undefined
   const back = await credential(s, a.user.sid)
+  assert.equal(s.cognito.initiate.length, 7, '失敗の種類ごとに 1 回ずつ聞き直している')
   assert.ok(back && bearerClaims(back.bearer)['username'] === 'alice')
 })
 
@@ -600,9 +605,11 @@ test('credentialFor: 取り直し中の一時の失敗も全員が { unavailable
   const got = await Promise.all(Array.from({ length: 8 }, () => s.auth.credentialFor(a.user.sid)))
   assert.deepEqual(got, Array(8).fill({ unavailable: true }))
   assert.equal(s.cognito.initiate.filter((c) => c.body.AuthFlow === 'REFRESH_TOKEN_AUTH').length, 1)
+  s.clock.t += 61_000 // 一時の失敗のあと 60 秒は聞き直さない(③-A09)
   const pending = s.auth.credentialFor(a.user.sid)
   s.auth.logout(reqWith(a.cookie))
   assert.equal(await pending, null)
+  assert.equal(s.cognito.initiate.filter((c) => c.body.AuthFlow === 'REFRESH_TOKEN_AUTH').length, 2)
 })
 
 test('credentialFor: 取り直しの最中にログアウトされたら、セッションを生き返らせない', async () => {
@@ -904,6 +911,7 @@ test('credentialFor: 取り直しが HTTP 408・429 なら { unavailable: true }
     s.cognito.override = make
     assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
     assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice')
+    s.clock.t += 61_000 // 一時の失敗のあと 60 秒は聞き直さない(③-A09)
   }
   s.cognito.override = undefined
   assert.ok(await credential(s, a.user.sid))
@@ -1016,7 +1024,8 @@ test('credentialFor: 回転した更新トークンは、新しいアクセス�
   assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
   assert.equal(s.auth.userFromRequest(reqWith(a.cookie))?.name, 'alice', '一時の失敗でセッションが消えた')
 
-  // JWKS が戻れば、回転した更新トークンで取り直せる(古い物で取り直して断られない)
+  // JWKS が戻れば、回転した更新トークンで取り直せる(古い物で取り直して断られない)。聞き直すのは 60 秒のあと(③-A09)
+  s.clock.t += 61_000
   s.cognito.override = undefined
   s.cognito.jwksOverride = undefined
   const next = await credential(s, a.user.sid)
@@ -1335,6 +1344,233 @@ test('WebSocket: 役が管理者でなくなったら(取り直しでグルー�
   } finally {
     // 開いたままの接続を待たない(待つと、サーバーを閉じる所で止まる)
     for (const x of opened) x.ws.terminate()
+    await close(f.server)
+  }
+})
+
+// ---- 役の見直し(③-A09): グループの変更は、取り直しの時期の要求・upgrade・巡回で反映する ----
+/** 部屋の一覧(REST)と WebSocket を、同じサーバーに載せる */
+async function boardFixture(auth: Auth): Promise<WsFixture> {
+  const connects: string[] = []
+  const rooms = {
+    async list() {
+      return []
+    },
+    async get(roomId: string) {
+      return {
+        connect(_ws: unknown, user: { name: string }) {
+          connects.push(`${roomId}:${user.name}`)
+        }
+      }
+    }
+  } as unknown as RoomManager
+  const server = createServer()
+  const port = await listen(server)
+  const publicUrl = `http://127.0.0.1:${port}`
+  const app = express()
+  app.use(originGuard(publicUrl, port))
+  app.use(authRoutes(auth))
+  app.use(roomRoutes(auth, rooms, { sync: { kick: async () => undefined }, recordUrl: '' }))
+  server.on('request', app)
+  attachWebSocket(server, auth, rooms, { port, publicUrl })
+  return { server, port, publicUrl, connects, gate: { wait: null } }
+}
+
+const refreshCalls = (s: Setup): number => s.cognito.initiate.filter((c) => c.body.AuthFlow === 'REFRESH_TOKEN_AUTH').length
+const roomsStatus = async (f: WsFixture, cookie: string): Promise<number> => (await call(f.port, { path: '/api/rooms', headers: { cookie } })).status
+const upgrade = (f: WsFixture, cookie: string | undefined, origin = f.publicUrl) => wsAttempt(f.port, { origin, ...(cookie === undefined ? {} : { cookie }) })
+const closeCode = (p: Promise<number>, ms = 3000): Promise<number | 'timeout'> => Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))])
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+const setGroups = (s: Setup, name: string, groups: string[]): void => void s.cognito.users.set(name, { password: PW, groups })
+
+test('③-A09: 管理者から依頼者に外された人は、gembase を呼ぶ操作をしなくても、取り直しの時期の次の要求で 403 になり、開いていた WebSocket が閉じる', async () => {
+  const s = setup()
+  const f = await boardFixture(s.auth)
+  const opened: WebSocket[] = []
+  try {
+    const a = await loginAs(s, 'alice')
+    const sock = await openSocket(f, a.cookie)
+    opened.push(sock.ws)
+    setGroups(s, 'alice', ['requester'])
+    assert.equal(await roomsStatus(f, a.cookie), 200, '取り直しの時期の前は、今の役のまま')
+    assert.equal(refreshCalls(s), 0)
+    s.clock.t += 56 * MIN
+    assert.equal(await roomsStatus(f, a.cookie), 403)
+    assert.equal(await closeCode(sock.closed), 4001)
+    assert.equal(await roomsStatus(f, a.cookie), 403)
+    assert.equal(refreshCalls(s), 1, '取り直したあとは、次の時期まで聞き直さない')
+  } finally {
+    for (const ws of opened) ws.terminate()
+    await close(f.server)
+  }
+})
+
+test('③-A09: 全部のグループから外された人・無効にされた人は、気づいたその要求で 401 になり、接続が切れる', async () => {
+  const s = setup()
+  const f = await boardFixture(s.auth)
+  const opened: WebSocket[] = []
+  try {
+    const a = await loginAs(s, 'alice')
+    const c = await loginAs(s, 'carol')
+    const sa = await openSocket(f, a.cookie)
+    const sc = await openSocket(f, c.cookie)
+    opened.push(sa.ws, sc.ws)
+    s.clock.t += 56 * MIN
+    setGroups(s, 'alice', [])
+    assert.equal(await roomsStatus(f, a.cookie), 401)
+    assert.equal(await closeCode(sa.closed), 4001)
+    // carol は無効にされた(取り直しが断られる)
+    for (const [token, name] of [...s.cognito.refreshTokens]) if (name === 'carol') s.cognito.refreshTokens.delete(token)
+    assert.equal((await call(f.port, { path: '/api/auth/me', headers: { cookie: c.cookie } })).status, 401)
+    assert.equal(await closeCode(sc.closed), 4001)
+    assert.equal(s.auth.activeSessions(), 0)
+  } finally {
+    for (const ws of opened) ws.terminate()
+    await close(f.server)
+  }
+})
+
+test('③-A09: WebSocket の upgrade でも、取り直しの時期なら役を見直してから通す(外れた人は 403・401 で、部屋に渡さない)', async () => {
+  const s = setup()
+  const f = await boardFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    const c = await loginAs(s, 'carol')
+    const a2 = await loginAs(s, 'alice')
+    s.clock.t += 56 * MIN
+    setGroups(s, 'alice', ['requester'])
+    assert.deepEqual(await upgrade(f, a.cookie), { kind: 'rejected', status: 403 })
+    setGroups(s, 'alice', [])
+    assert.deepEqual(await upgrade(f, a2.cookie), { kind: 'rejected', status: 401 })
+    assert.deepEqual(f.connects, [])
+    assert.deepEqual(await upgrade(f, c.cookie), { kind: 'open' }, '管理者のままの人は通る')
+    assert.equal(refreshCalls(s), 3)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A09: 5 分ごとの巡回だけで(要求が無くても)、外された人の接続が閉じる。管理者のままの人は切れず、前の回の途中の巡回は重ねない', async () => {
+  assert.equal(ROLE_SWEEP_MS, 5 * MIN)
+  const s = setup()
+  const f = await boardFixture(s.auth)
+  const opened: WebSocket[] = []
+  let stop: (() => void) | undefined
+  try {
+    const a = await loginAs(s, 'alice')
+    const c = await loginAs(s, 'carol')
+    const sa = await openSocket(f, a.cookie)
+    const sc = await openSocket(f, c.cookie)
+    opened.push(sa.ws, sc.ws)
+    stop = s.auth.startRoleSweep(20)
+    await pause(80)
+    assert.equal(refreshCalls(s), 0, '取り直しの時期でないのに聞いた')
+    setGroups(s, 'alice', ['requester'])
+    s.clock.t += 56 * MIN
+    assert.equal(await closeCode(sa.closed), 4001)
+    assert.equal(await stillOpen(sc.closed), true, '管理者のままの人が切れた')
+    stop()
+    s.clock.t += 56 * MIN
+    s.cognito.delayMs = 30
+    const first = s.auth.recheckAll()
+    assert.equal(s.auth.recheckAll(), first, '前の回の途中で、もう 1 回始めた')
+    await first
+    const next = s.auth.recheckAll()
+    assert.notEqual(next, first, '終わったあとの巡回は新しく始まる')
+    await next
+  } finally {
+    stop?.()
+    for (const ws of opened) ws.terminate()
+    await close(f.server)
+  }
+})
+
+test('③-A09: Cognito が一時的に使えない間は役のまま通し、60 秒は聞き直さない(要求を待たせない)。戻れば次の機会に反映する', async () => {
+  const s = setup()
+  const f = await boardFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    s.cognito.override = (c) => (c.body.AuthFlow === 'REFRESH_TOKEN_AUTH' ? rawReply(503, {}) : undefined)
+    setGroups(s, 'alice', ['requester'])
+    s.clock.t += 56 * MIN
+    assert.equal(await roomsStatus(f, a.cookie), 200)
+    assert.equal(refreshCalls(s), 1)
+    s.clock.t += 59_000
+    assert.equal(await roomsStatus(f, a.cookie), 200)
+    assert.deepEqual(await upgrade(f, a.cookie), { kind: 'open' })
+    await s.auth.recheckAll()
+    assert.deepEqual(await s.auth.credentialFor(a.user.sid), { unavailable: true })
+    assert.equal(refreshCalls(s), 1, '一時の失敗の直後に聞き直した')
+    s.clock.t += 2_000
+    assert.equal(await roomsStatus(f, a.cookie), 200)
+    assert.equal(refreshCalls(s), 2, '60 秒たったら聞き直す')
+    s.cognito.override = undefined
+    s.clock.t += 61_000
+    assert.equal(await roomsStatus(f, a.cookie), 403)
+    assert.equal(refreshCalls(s), 3)
+    assert.equal(
+      s.logs.some((line) => line.includes('eyJ') || line.includes('refresh.')),
+      false,
+      'ログにトークンが出た'
+    )
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A09: Cookie の無い・偽の Cookie・別の Origin や Host の要求と upgrade では、Cognito に問い合わせない', async () => {
+  const s = setup()
+  const f = await boardFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    s.clock.t += 56 * MIN
+    for (const cookie of [undefined, 'qc_session=garbage.sig']) {
+      assert.equal(await roomsStatus(f, cookie ?? ''), 401)
+      assert.deepEqual(await upgrade(f, cookie), { kind: 'dropped' })
+    }
+    assert.deepEqual(await upgrade(f, a.cookie, 'http://evil.example'), { kind: 'rejected', status: 403 })
+    assert.equal((await postJson(f, '/api/rooms', { name: 'x' }, { cookie: a.cookie, origin: 'http://evil.example' })).status, 403)
+    assert.notEqual((await call(f.port, { path: '/api/rooms', headers: { cookie: a.cookie, host: 'evil.example' } })).status, 200)
+    assert.equal(refreshCalls(s), 0)
+  } finally {
+    await close(f.server)
+  }
+})
+
+test('③-A09: upgrade が取り直しを待つ間に相手が切れても(RST・中断)落ちず、接続も残さない', async () => {
+  const s = setup()
+  const f = await boardFixture(s.auth)
+  try {
+    const a = await loginAs(s, 'alice')
+    s.clock.t += 56 * MIN
+    s.cognito.delayMs = 150
+    const raw = connect(f.port, '127.0.0.1')
+    raw.on('error', () => undefined)
+    await once(raw, 'connect')
+    const lines = [
+      'GET /api/connect/r1 HTTP/1.1',
+      `Host: 127.0.0.1:${f.port}`,
+      `Origin: ${f.publicUrl}`,
+      `Cookie: ${a.cookie}`,
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Version: 13',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='
+    ]
+    raw.write(lines.concat('', '').join(String.fromCharCode(13, 10)))
+    const aborted = new WebSocket(`ws://127.0.0.1:${f.port}/api/connect/r1`, { headers: { Cookie: a.cookie }, origin: f.publicUrl })
+    aborted.on('error', () => undefined)
+    await pause(50)
+    assert.equal(refreshCalls(s), 1, '2 本の upgrade は 1 回の取り直しを分け合う')
+    assert.deepEqual(f.connects, [], '取り直しの前に部屋へ渡した')
+    raw.resetAndDestroy()
+    aborted.terminate()
+    await pause(300)
+    const left = await new Promise<number>((resolve, reject) => f.server.getConnections((e, n) => (e ? reject(e) : resolve(n))))
+    assert.equal(left, 0, '切れた接続が残っている')
+    s.cognito.delayMs = 0
+    assert.deepEqual(await upgrade(f, a.cookie), { kind: 'open' })
+  } finally {
     await close(f.server)
   }
 })

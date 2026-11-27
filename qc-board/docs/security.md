@@ -49,7 +49,8 @@
 | 署名鍵 | 起動時に 32 byte を乱数生成し `data/secret` へ。**ファイル権限 0o600** | `auth.ts:loadOrCreateSecret` |
 | clientKey の鍵 | 署名鍵とは別に、初回の起動で 32 byte を乱数生成し `data/client-key` へ(0o600、作り直さない)。受付の作成の clientKey(HMAC)に使う。署名鍵と違ってバックアップに入る(失うと送信待ちのカードが二重に作られうる) | `gembase/client-key.ts:loadClientKey` |
 | セッション期限 | 12 時間。期限は Cookie の署名対象に含むため延長できない。1 分ごとに期限切れを捨て、その人の WebSocket も切る | `auth.ts:SESSION_TTL_MS` / `sweepExpired` |
-| トークンの取り直し | アクセストークンの残りが 5 分を切ると、更新トークンで取り直す。断られた・別人・グループが外れた場合はセッションを終わらせる。繋がらないだけならセッションは残す | `auth.ts:credentialFor` |
+| トークンの取り直し | アクセストークンの残りが 5 分を切ると、更新トークンで取り直す。断られた・別人・グループが外れた場合はセッションを終わらせる。繋がらないだけならセッションは残し、60 秒は聞き直さない | `auth.ts:credentialFor` |
+| 役の見直し | gembase を呼ぶときに加え、REST の要求と WebSocket の upgrade(残りが 5 分未満なら役を見る前に取り直す)と、5 分ごとの全セッションの巡回で取り直す。役が下がった人の WebSocket は切る。グループの変更・無効化の反映の遅れは、アクセストークンの有効期間が上限。**Cognito に繋がらない間は反映されず、今の役のまま**(最長でセッションの 12 時間) | `auth.ts:require` / `startRoleSweep` / `ws.ts` |
 | 再ログイン | 有効な Cookie を持ったままのログインは、**成功したあとで**古いセッションを終わらせる(打ち間違いで別の画面のセッションを巻き込まない) | `routes/auth.ts` |
 | WebSocket の生存確認・上限 | 30 秒ごとに ping を送り、2 回続けて pong が無い接続は切る(電源を落とした・スリープした端末の接続が残らない)。1 通の受信は 16MiB まで(超えると 1009 で切れる) | `ws.ts:HEARTBEAT_MS` / `WS_MAX_PAYLOAD` |
 | 権限の強制 | REST は `auth.require(role)` ミドルウェア。**WebSocket も接続時に判定**し、読み取り専用の接続の書き込みはサーバーが破棄 | `auth.ts:require` / `ws.ts` / `rooms.ts:connect` |

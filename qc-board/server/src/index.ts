@@ -67,6 +67,8 @@ const auth = Auth.init({
 })
 // 期限が切れたセッションを定期に捨てる(その人の WebSocket もここで切れる)
 setInterval(() => auth.sweepExpired(), 60_000).unref()
+// 要求を出さない人・WebSocket を開いたままの人の役も見直す(5 分ごと。取り直しの時期の来たセッションだけ Cognito に聞く)
+auth.startRoleSweep()
 
 // ---- gembase との同期: 受付を作る・変更を送る・状態を読み戻す(開始は、待ち受けを始めたあと)----
 const gembaseClient = createGembaseClient({ apiBase: gembase.apiBase })

@@ -82,43 +82,65 @@ export function attachWebSocket(
       socket.destroy()
       return
     }
-    const user = auth.userFromRequest(req)
-    if (!user) {
-      socket.destroy()
-      return
-    }
-    // 依頼者は部屋の文書(Yjs)を受け取れない(論点 B2)。依頼はフォームの HTTP だけ
-    if (!canOpenRooms(user)) {
-      rejectUpgrade(socket, 403, 'Forbidden')
-      return
-    }
-    wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
-      ws.on('pong', () => unanswered.set(ws, 0))
-      // 上限を超える受信などで ws が error を出す。部屋が開くまでの間に聞き手が居ないとプロセスごと落ちるので、ここで受ける(接続は ws が閉じる)
-      ws.on('error', () => undefined)
-      // 部屋を開く前に名簿へ入れる(待っている間にセッションが終わっても、取りこぼさず切れる)
-      let mine = sockets.get(user.sid)
-      if (!mine) sockets.set(user.sid, (mine = new Set()))
-      mine.add(ws)
-      ws.once('close', () => {
-        const set = sockets.get(user.sid)
-        set?.delete(ws)
-        if (set?.size === 0) sockets.delete(user.sid)
+    /** セッションと役を(今の値で)見て、通すか断る。rechecked は、役の取り直しを待ったあと */
+    const admit = (rechecked: boolean): void => {
+      const user = auth.userFromRequest(req)
+      if (!user) {
+        // 取り直しで失効・グループ外れと分かった(待つ間のログアウトも)ら 401 を返す。もともとセッションの無い要求は黙って切る
+        if (rechecked) rejectUpgrade(socket, 401, 'Unauthorized')
+        else socket.destroy()
+        return
+      }
+      // 依頼者は部屋の文書(Yjs)を受け取れない(論点 B2)。依頼はフォームの HTTP だけ
+      if (!canOpenRooms(user)) {
+        rejectUpgrade(socket, 403, 'Forbidden')
+        return
+      }
+      wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+        ws.on('pong', () => unanswered.set(ws, 0))
+        // 上限を超える受信などで ws が error を出す。部屋が開くまでの間に聞き手が居ないとプロセスごと落ちるので、ここで受ける(接続は ws が閉じる)
+        ws.on('error', () => undefined)
+        // 部屋を開く前に名簿へ入れる(待っている間にセッションが終わっても、取りこぼさず切れる)
+        let mine = sockets.get(user.sid)
+        if (!mine) sockets.set(user.sid, (mine = new Set()))
+        mine.add(ws)
+        ws.once('close', () => {
+          const set = sockets.get(user.sid)
+          set?.delete(ws)
+          if (set?.size === 0) sockets.delete(user.sid)
+        })
+        rooms
+          .get(roomId)
+          .then((room) => {
+            if (ws.readyState !== ws.OPEN) return // 待っている間にセッションが終わった(切られた)・相手が切った
+            if (!room) {
+              ws.close(4004, 'NOT_FOUND')
+              return
+            }
+            room.connect(ws, user, !canWrite(user))
+          })
+          .catch((err) => {
+            console.error('[ws] connect failed', err)
+            ws.close(1011, 'INTERNAL')
+          })
       })
-      rooms
-        .get(roomId)
-        .then((room) => {
-          if (ws.readyState !== ws.OPEN) return // 待っている間にセッションが終わった(切られた)・相手が切った
-          if (!room) {
-            ws.close(4004, 'NOT_FOUND')
-            return
-          }
-          room.connect(ws, user, !canWrite(user))
-        })
-        .catch((err) => {
-          console.error('[ws] connect failed', err)
-          ws.close(1011, 'INTERNAL')
-        })
-    })
+    }
+    // 取り直しの時期なら、役を見直してから通す(Host・Origin の検査と、Cookie の署名・セッションの確認より後)
+    const due = auth.sidDueForRefresh(req)
+    if (due === null) {
+      admit(false)
+      return
+    }
+    // 待つ間に相手が切れても、聞き手の無い error でプロセスを落とさない
+    socket.on('error', () => undefined)
+    auth
+      .credentialFor(due)
+      .then(() => {
+        if (!socket.destroyed) admit(true)
+      })
+      .catch((err) => {
+        console.error(`[ws] upgrade failed (${err instanceof Error ? err.name : typeof err})`)
+        socket.destroy()
+      })
   })
 }
