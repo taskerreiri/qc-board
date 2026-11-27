@@ -803,6 +803,9 @@ export class Room {
   }
 
   private onMessage(conn: Conn, data: Uint8Array): void {
+    // 閉じると決めた接続(役が下がった・セッションが終わった)の通は、何も適用しない。ws は close() を呼んだ時点で OPEN でなくなるが、
+    // 相手が閉じる知らせを読まないと、閉じ切るまで(約 30 秒)通は届き続ける(③-A09)
+    if (conn.ws.readyState !== conn.ws.OPEN) return
     const dec = decoding.createDecoder(data)
     const type = decoding.readVarUint(dec)
     if (type === MSG_SYNC) {

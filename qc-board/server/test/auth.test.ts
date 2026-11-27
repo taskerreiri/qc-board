@@ -6,12 +6,19 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { connect } from 'node:net'
 import { once } from 'node:events'
 import { inspect } from 'node:util'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { WebSocket } from 'ws'
+import * as Y from 'yjs'
+import * as syncProtocol from 'y-protocols/sync'
+import * as awarenessProtocol from 'y-protocols/awareness'
+import * as encoding from 'lib0/encoding'
 import { Auth, AuthError, ROLE_SWEEP_MS, canWrite, type SessionUser } from '../src/auth'
 import { originGuard } from '../src/origin'
 import { authRoutes } from '../src/routes/auth'
 import { roomRoutes } from '../src/routes/rooms'
-import type { RoomManager } from '../src/rooms'
+import { RoomManager, type Room } from '../src/rooms'
 import { attachWebSocket } from '../src/ws'
 import {
   CLIENT_ID,
@@ -1574,6 +1581,97 @@ test('③-A09: upgrade が取り直しを待つ間に相手が切れても(RST�
     await close(f.server)
   }
 })
+
+/** y-websocket 互換の 1 通: ページ表に key を 1 つ足す更新(sync の update) */
+function pageUpdateMessage(key: string): Uint8Array {
+  const doc = new Y.Doc()
+  doc.getMap('pages').set(key, 1)
+  const enc = encoding.createEncoder()
+  encoding.writeVarUint(enc, 0) // MSG_SYNC
+  syncProtocol.writeUpdate(enc, Y.encodeStateAsUpdate(doc))
+  doc.destroy()
+  return encoding.toUint8Array(enc)
+}
+
+/** y-websocket 互換の 1 通: 在席(awareness)。clientID も返す */
+function presenceMessage(): { clientID: number; data: Uint8Array } {
+  const doc = new Y.Doc()
+  const awareness = new awarenessProtocol.Awareness(doc)
+  awareness.setLocalState({ name: 'after-close' })
+  const enc = encoding.createEncoder()
+  encoding.writeVarUint(enc, 1) // MSG_AWARENESS
+  encoding.writeVarUint8Array(enc, awarenessProtocol.encodeAwarenessUpdate(awareness, [doc.clientID]))
+  awareness.destroy()
+  doc.destroy()
+  return { clientID: doc.clientID, data: encoding.toUint8Array(enc) }
+}
+
+async function until(done: () => boolean, label: string, ms = 3000): Promise<void> {
+  const end = Date.now() + ms
+  while (!done()) {
+    assert.ok(Date.now() < end, label)
+    await pause(5)
+  }
+}
+
+for (const [how, drop] of [
+  [
+    '役が下がった(管理者から依頼者に外れた)',
+    async (s: Setup, a: { cookie: string; user: SessionUser }) => {
+      setGroups(s, 'alice', ['requester'])
+      s.clock.t += 56 * MIN
+      assert.ok(await s.auth.credentialFor(a.user.sid), '取り直しは通る(セッションは残る)')
+    }
+  ],
+  ['セッションが終わった(ログアウト)', async (s: Setup, a: { cookie: string; user: SessionUser }) => void s.auth.logout(reqWith(a.cookie))]
+] as const) {
+  test(`③-A09: サーバーが閉じると決めた接続からの更新は、相手が閉じる知らせを読む前でも適用しない — ${how}`, async () => {
+    const s = setup()
+    const dir = await mkdtemp(join(tmpdir(), 'qc-ws-close-'))
+    const rooms = new RoomManager(dir)
+    const server = createServer()
+    let client: WebSocket | undefined
+    let room: Room | undefined
+    try {
+      await rooms.init()
+      const [meta] = await rooms.list()
+      const port = await listen(server)
+      const publicUrl = `http://127.0.0.1:${port}`
+      attachWebSocket(server, s.auth, rooms, { port, publicUrl })
+      const a = await loginAs(s, 'alice')
+      const f: WsFixture = { server, port, publicUrl, connects: [], gate: { wait: null } }
+      client = (await openSocket(f, a.cookie, meta!.id)).ws
+      const opened = (await rooms.get(meta!.id))!
+      room = opened
+      await until(() => opened.conns.size === 1, '部屋に繋がらない')
+      const [conn] = [...opened.conns]
+      // 部屋の聞き手のあとに登録するので、数えた時点でその 1 通の処理は終わっている
+      let received = 0
+      conn!.ws.on('message', () => received++)
+      client.send(pageUpdateMessage('before'))
+      await until(() => received === 1, '閉じる前の更新が届かない')
+      assert.equal(room.doc.getMap('pages').get('before'), 1, '開いている接続の更新は適用される')
+
+      client.pause() // 閉じる知らせ(close フレーム)を読まないクライアント
+      await drop(s, a)
+      assert.notEqual(conn!.ws.readyState, conn!.ws.OPEN, 'サーバーは閉じると決めている')
+      assert.equal(client.readyState, client.OPEN, 'クライアントはまだ知らない')
+      const presence = presenceMessage()
+      client.send(pageUpdateMessage('after'))
+      client.send(presence.data)
+      await until(() => received === 3, '閉じたあとの 2 通がサーバーに届かない')
+      assert.equal(room.doc.getMap('pages').has('after'), false, '閉じると決めた接続の更新が適用された')
+      assert.equal(room.awareness.getStates().has(presence.clientID), false, '閉じると決めた接続の在席が適用された')
+    } finally {
+      client?.terminate()
+      // 接続の close の処理(最後の 1 本なら保存する)が走ってから、部屋を閉じて消す
+      await until(() => (room?.conns.size ?? 0) === 0, '接続が部屋に残った')
+      await close(server)
+      await rooms.closeAll()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+}
 
 test('③-A54: 一時の失敗で聞き直しを控えている間でも、セッションの期限が切れたら null(待ちを終えて、受付の作成はボード用トークンへ)', async () => {
   const s = setup()
