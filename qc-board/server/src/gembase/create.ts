@@ -5,9 +5,11 @@
  * clientKey はカード(部屋 id と図形 id)と data/client-key の鍵から決まる値で、サーバーを作り直しても同じ(clientKeyFor)。
  * 送信待ちの印はカードの syncState に残るので、落ちたあとの起動時にも同じ clientKey で送り直せる。
  *
- * 作る人の資格は、カードを最後に直した人のセッション。セッションが無い(ログアウト・期限切れ・起動し直し)・gembase に断られた(401・403)ときは、
+ * 作る人の資格は、カードを最後に直した人のセッション。セッションが無い(ログアウト・期限切れ・起動し直し)ときは、
  * この作成だけボード用トークンで送る(変更の送信はしない)。セッションはあるが今は資格が取れないだけ(unavailable)なら、
  * 送信待ち のまま待って定期の巡回で送り直す。
+ * その人の資格を gembase が断った(401・403)ときは、ボード用トークンへ切り替えず、「確認が必要」(エラー + sendHeld)で止める。
+ * 送り直すのは、人が「gembase へ送る」を押したときだけ(押した人の資格)。
  *
  * ボードで作ったカード(sendHeld。キャンバス・「+ 依頼」・複製・貼り付け・雛形・取り消し)は、人が「gembase へ送る」を押すまで送らない
  * (下書き のまま、足りない欄か押す案内を出す)。依頼フォームのカードは押さなくても送る。
@@ -18,7 +20,7 @@ import { GembaseError, type Credential } from './client'
 import { boardUrl, cardToIntake, changedFields, clientKeyFor, twoWayOf, validateCard } from './mapping'
 import { armDebounce } from './push'
 import { MSG_SEND_HELD } from '../rooms'
-import { MSG_TOKEN_UNUSABLE, MSG_WAITING, describeErrors, errName, msgRefused, sigOf, type SyncContext } from './sync-context'
+import { MSG_TOKEN_UNUSABLE, MSG_WAITING, describeErrors, errName, msgCreatorRefused, msgRefused, sigOf, type SyncContext } from './sync-context'
 
 /** 受付を作る対象か。gembaseId が空・ボードに出ている・古い QC- の番号でない(送れたカードは外れるので、巡回は終わる) */
 const needsCreate = (card: RequestCardShape): boolean => card.gembaseId === '' && !card.archived && card.syncState !== '旧番号'
@@ -62,10 +64,16 @@ function failed(ctx: SyncContext, room: Room, shapeId: string, key: string, body
     return
   }
   // rejected(権限・ロック・見つからない)・conflict(作成では来ないはずだが、同じ扱い)
-  if (isBoard && (e.status === 401 || e.status === 403)) {
-    ctx.mark(room, shapeId, 'エラー', MSG_TOKEN_UNUSABLE)
-    st.createWait = ctx.deps.now() + ctx.retryMs
-    ctx.logOnce('create-token', `[sync] ボード用トークンが使えません(HTTP ${e.status})。.env の QC_GEMBASE_INTAKE_TOKEN を確かめてください`)
+  if (e.status === 401 || e.status === 403) {
+    if (isBoard) {
+      ctx.mark(room, shapeId, 'エラー', MSG_TOKEN_UNUSABLE)
+      st.createWait = ctx.deps.now() + ctx.retryMs
+      ctx.logOnce('create-token', `[sync] ボード用トークンが使えません(HTTP ${e.status})。.env の QC_GEMBASE_INTAKE_TOKEN を確かめてください`)
+      return
+    }
+    // 作った人の資格を gembase が断った。別の資格(ボード用トークン)へは切り替えず、送り直しもせずに止める。
+    // 止めの印(sendHeld)はカードに残るので、起動し直しても送らない。「gembase へ送る」を押した人の資格で送り直す
+    room.setServerFields(shapeId, { sendHeld: true, syncState: 'エラー', syncError: msgCreatorRefused(e.status) })
     return
   }
   ctx.mark(room, shapeId, 'エラー', msgRefused(e.message))
@@ -79,6 +87,11 @@ async function processCard(ctx: SyncContext, room: Room, shapeId: string, force:
   if (st.creating) return
   const card = room.getCard(shapeId)
   if (!card || !needsCreate(card)) {
+    ctx.resetCreate(key)
+    return
+  }
+  // 作った人の資格を断られて止めたカードは、「gembase へ送る」を押すまで、直されても「確認が必要」の印を変えない
+  if (card.sendHeld && card.syncState === 'エラー') {
     ctx.resetCreate(key)
     return
   }
@@ -105,50 +118,40 @@ async function processCard(ctx: SyncContext, room: Room, shapeId: string, force:
     const keepMark = (card.syncState === 'エラー' && card.syncError === MSG_TOKEN_UNUSABLE) || (card.syncState === '送信待ち' && card.syncError === MSG_WAITING)
     if (!keepMark) ctx.mark(room, shapeId, '送信待ち', '')
     const clientKey = clientKeyFor(ctx.deps.clientKey, room.id, shapeId)
-    const first = await creatorCredential(ctx, room, shapeId)
-    if (first === 'unavailable') {
+    const who = await creatorCredential(ctx, room, shapeId)
+    if (who === 'unavailable') {
       st.createWait = ctx.deps.now() + ctx.retryMs
       ctx.mark(room, shapeId, '送信待ち', MSG_WAITING)
       return
     }
-    let who = first
-    for (;;) {
-      try {
-        const res = await ctx.deps.gembase.create('intake', body.record, clientKey, who.cred)
-        // 作成が返ったら、番号と受付の id をカードに写す(再送で既にあった受付でも同じ番号が返る)
-        const patch: Parameters<Room['setServerFields']>[1] = {
-          gembaseId: res.id,
-          gembaseRevision: res.revision,
-          intakeState: '確定',
-          status: '受付',
-          syncState: '',
-          syncError: ''
-        }
-        if (res.receiptNo !== undefined) patch.no = res.receiptNo
-        // 作成の間に直された分は、送った中身との差で見つける。あれば 更新待ち にして、直した人のセッションで送る
-        const current = room.getCard(shapeId)
-        const dirty = current !== null && changedFields(twoWayOf(current), sent).length > 0
-        if (dirty) patch.syncState = '更新待ち'
-        st.base = sent
-        st.rows = undefined
-        st.archivedSeen = current?.archived === true
-        room.setServerFields(shapeId, patch)
-        linked = true
-        // 作成が飛んでいる間にボードから外された。作った受付の board_url は、外れたものとして空にする
-        if (current?.archived) st.urlPending = true
-        if (dirty) armDebounce(ctx, room, shapeId)
-        ctx.resetCreate(key)
-        ctx.clearLog('create-token')
-        return
-      } catch (e) {
-        // 作った人のセッションが無くなっていた(401)・その人の権限で断られた(403)。この作成だけボード用トークンで送る(変更の送信はしない)
-        if (e instanceof GembaseError && (e.status === 401 || e.status === 403) && !who.isBoard) {
-          who = boardWho(ctx)
-          continue
-        }
-        failed(ctx, room, shapeId, key, text, e, who.isBoard)
-        return
+    try {
+      const res = await ctx.deps.gembase.create('intake', body.record, clientKey, who.cred)
+      // 作成が返ったら、番号と受付の id をカードに写す(再送で既にあった受付でも同じ番号が返る)
+      const patch: Parameters<Room['setServerFields']>[1] = {
+        gembaseId: res.id,
+        gembaseRevision: res.revision,
+        intakeState: '確定',
+        status: '受付',
+        syncState: '',
+        syncError: ''
       }
+      if (res.receiptNo !== undefined) patch.no = res.receiptNo
+      // 作成の間に直された分は、送った中身との差で見つける。あれば 更新待ち にして、直した人のセッションで送る
+      const current = room.getCard(shapeId)
+      const dirty = current !== null && changedFields(twoWayOf(current), sent).length > 0
+      if (dirty) patch.syncState = '更新待ち'
+      st.base = sent
+      st.rows = undefined
+      st.archivedSeen = current?.archived === true
+      room.setServerFields(shapeId, patch)
+      linked = true
+      // 作成が飛んでいる間にボードから外された。作った受付の board_url は、外れたものとして空にする
+      if (current?.archived) st.urlPending = true
+      if (dirty) armDebounce(ctx, room, shapeId)
+      ctx.resetCreate(key)
+      ctx.clearLog('create-token')
+    } catch (e) {
+      failed(ctx, room, shapeId, key, text, e, who.isBoard)
     }
   } finally {
     st.creating = false

@@ -9,7 +9,8 @@ import { boardUrl, clientKeyFor } from '../src/gembase/mapping'
 import { RoomManager, type Room } from '../src/rooms'
 import { PROTECTED_CARD_FIELDS, defaultsFor } from '../../shared/shapes'
 import { MSG_SEND_HELD } from '../src/rooms'
-import { MSG_WAITING } from '../src/gembase/sync-context'
+import { MSG_WAITING, msgCreatorRefused } from '../src/gembase/sync-context'
+import { MSG_REQUESTER_SYNC_ERROR, cardView } from '../src/routes/card-view'
 import { Client, HELD_PROTECTED, PUBLIC_URL, ROOM_NAME, SECRET, TOKEN, VALID, cardJson, linkedCard, protectedOf, user, withHarness } from './sync-harness'
 
 /** カードを置いて「gembase へ送る」を押す */
@@ -348,16 +349,79 @@ test('作った人 = 「gembase へ送る」を押した人(置いた人・満�
   })
 })
 
-test('利用者の bearer が 401 なら(セッション切れ)、この作成だけボード用トークンで送る', async () => {
+test('③-A54 の続き: 資格の生きている作った人を gembase が 401・403 で断ったら、ボード用トークンに切り替えず「確認が必要」で止める。巡回・直し・起動し直しでも送り直さない', async () => {
+  for (const status of [401, 403]) {
+    await withHarness(async (h) => {
+      h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
+      h.gembase.script = () => new GembaseError('rejected', status, 'DENIED', 'gembase-internal FIELD_X', ['gembase-internal items[0]'])
+      const room = await h.newRoom()
+      const roomId = room.id
+      const c = new Client(room, user('試験者A', 'sid-a'))
+      sent(c, 's1', VALID)
+      await h.settle(room)
+      assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }], `${status}: ほかの資格で送った`)
+      const card = room.getCard('s1')!
+      assert.deepEqual([card.syncState, card.sendHeld, card.gembaseId, card.no], ['エラー', true, '', ''], String(status))
+      assert.equal(card.syncError, msgCreatorRefused(status))
+      assert.ok(card.syncError.startsWith('確認が必要') && card.syncError.includes(`HTTP ${status}`), card.syncError)
+      for (const leak of ['gembase-internal', 'FIELD_X', 'bearer-of-a', TOKEN]) assert.equal(card.syncError.includes(leak), false, leak)
+      assert.equal(cardView(card, 'requester').syncError, MSG_REQUESTER_SYNC_ERROR)
+      assert.equal(cardView(card, 'admin').syncError, card.syncError)
+
+      // 定期の巡回
+      const history = (await room.history('s1')).length
+      await h.clock.advance(30_000 * 3)
+      assert.equal(h.gembase.calls.length, 1, '定期の巡回で送り直した')
+      assert.equal((await room.history('s1')).length, history)
+      // 画面の直し(送る欄を変える・必須の欄を消す)でも、送り直さず「確認が必要」のまま
+      for (const patch of [{ x: 50 }, { partNo: 'Z9-M0002' }, { partNo: '' }, { partNo: 'Z9-M0003' }]) {
+        c.set('s1', patch)
+        await h.settle(room)
+      }
+      await h.clock.advance(30_000 * 2)
+      assert.equal(h.gembase.calls.length, 1, '直しで送り直した')
+      assert.deepEqual([room.getCard('s1')!.syncState, room.getCard('s1')!.syncError], ['エラー', msgCreatorRefused(status)])
+      // 起動し直し(セッションは消える)。止まったままで、ボード用トークンでも送らない
+      await h.shutdown()
+      h.sessions.clear()
+      await h.open()
+      await h.clock.advance(30_000 * 2)
+      assert.equal(h.gembase.calls.length, 1, '起動し直したら送った')
+      const again = (await h.rm.get(roomId))!.getCard('s1')!
+      assert.deepEqual([again.syncState, again.syncError, again.sendHeld], ['エラー', msgCreatorRefused(status), true])
+      assert.deepEqual(h.errors, [])
+    })
+  }
+})
+
+test('③-A54 の続き: 「確認が必要」のカードは「gembase へ送る」を押すと、押した人の資格で 1 回だけ送り直す(同じ clientKey)。また断られたらまた止まる', async () => {
   await withHarness(async (h) => {
-    h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
-    h.gembase.script = (_n, call) => ('bearer' in call.cred ? new GembaseError('rejected', 401, 'UNAUTHORIZED', 'expired') : 'ok')
+    h.sessions.set('sid-r', { bearer: 'bearer-of-requester' })
+    h.sessions.set('sid-b', { bearer: 'bearer-of-b' })
+    let allow = false
+    h.gembase.script = (_n, call) => (allow && 'bearer' in call.cred && call.cred.bearer === 'bearer-of-b' ? 'ok' : new GembaseError('rejected', 403, 'FORBIDDEN', 'forbidden'))
     const room = await h.newRoom()
-    sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
+    // 依頼フォームのカード(依頼者の資格で送る)
+    const form = (await h.rm.createRequest(room.id, user('依頼者', 'sid-r'), VALID, []))!
     await h.settle(room)
-    assert.deepEqual(h.gembase.calls.map((c) => c.cred), [{ bearer: 'bearer-of-a' }, { token: TOKEN }])
-    assert.equal(room.getCard('s1')!.no, 'R-0001')
-    assert.equal(room.getCard('s1')!.syncState, '')
+    assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-requester' }])
+    assert.deepEqual([room.getCard(form.id)!.syncState, room.getCard(form.id)!.sendHeld], ['エラー', true])
+
+    const admin = new Client(room, user('試験者B', 'sid-b'))
+    assert.equal(admin.send(form.id), true)
+    await h.settle(room)
+    await h.clock.advance(30_000 * 3)
+    assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-requester' }, { bearer: 'bearer-of-b' }])
+    assert.deepEqual([room.getCard(form.id)!.syncState, room.getCard(form.id)!.sendHeld], ['エラー', true])
+
+    allow = true
+    assert.equal(admin.send(form.id), true)
+    await h.settle(room)
+    assert.equal(h.gembase.calls.length, 3)
+    assert.deepEqual(h.gembase.calls[2]!.cred, { bearer: 'bearer-of-b' })
+    assert.equal(new Set(h.gembase.calls.map((x) => x.clientKey)).size, 1)
+    const card = room.getCard(form.id)!
+    assert.deepEqual([card.no, card.syncState, card.syncError, card.sendHeld], ['R-0001', '', '', false])
   })
 })
 
@@ -421,20 +485,6 @@ test('invalid は エラー(errors を つないだ文)で止め、中身が直�
     assert.equal(h.gembase.calls.length, 2)
     assert.equal(room.getCard('s1')!.syncState, '')
     assert.equal(room.getCard('s1')!.no, 'R-0001')
-  })
-})
-
-test('利用者の bearer が 403 で断られた作成も、この作成だけボード用トークンで 1 回送る(作成のときだけ。変更の送信は決してトークンに切り替えない)', async () => {
-  await withHarness(async (h) => {
-    h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
-    h.gembase.script = (_n, call) => ('bearer' in call.cred ? new GembaseError('rejected', 403, 'FORBIDDEN', 'forbidden') : 'ok')
-    const room = await h.newRoom()
-    sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
-    await h.settle(room)
-    assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }, { token: TOKEN }])
-    assert.equal(room.getCard('s1')!.no, 'R-0001')
-    assert.equal(room.getCard('s1')!.syncState, '')
-    assert.deepEqual(h.errors, [])
   })
 })
 
@@ -533,17 +583,7 @@ test('③-A54: 応答が届かなかった作成のあとで資格を待って�
   }
 })
 
-test('bearer も ボード用トークンも 403 なら エラー(ボード用トークンが使えません)。bearer の 404 などは切り替えず エラー(gembase が変更を断りました)で、直すまで送らない', async () => {
-  await withHarness(async (h) => {
-    h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
-    h.gembase.script = () => new GembaseError('rejected', 403, 'FORBIDDEN', 'forbidden')
-    const room = await h.newRoom()
-    sent(new Client(room, user('試験者A', 'sid-a')), 's1', VALID)
-    await h.settle(room)
-    assert.deepEqual(h.gembase.calls.map((x) => x.cred), [{ bearer: 'bearer-of-a' }, { token: TOKEN }]) // 切り替えは 1 回だけ
-    assert.equal(room.getCard('s1')!.syncState, 'エラー')
-    assert.equal(room.getCard('s1')!.syncError, 'ボード用トークンが使えません')
-  })
+test('作った人の bearer の 404 などは切り替えず エラー(gembase が変更を断りました)で、直すまで送らない', async () => {
   await withHarness(async (h) => {
     h.sessions.set('sid-a', { bearer: 'bearer-of-a' })
     h.gembase.script = () => new GembaseError('rejected', 404, 'NOT_FOUND', 'no app')

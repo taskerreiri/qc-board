@@ -58,6 +58,9 @@ export const MSG_WAITING = 'gembase に届かないので待っています'
 export const MSG_NOT_FOUND = 'gembase に受付が見つかりません'
 export const MSG_SORTED = '仕分け後は朝の画面で直してください'
 export const msgRefused = (message: string): string => `gembase が変更を断りました: ${message}`.slice(0, MAX_ERROR_TEXT)
+/** 作った人の資格での受付の作成を断られた。管理者に見せる固定の文と HTTP の状態だけ(gembase の返した文は入れない。依頼者には card-view.ts の固定の文) */
+export const msgCreatorRefused = (status: number): string =>
+  `確認が必要: 送った人の権限では、gembase が受付を作れませんでした(HTTP ${status})。アカウントと権限を確かめて『gembase へ送る』を押してください`
 
 export const errName = (e: unknown): string => (e instanceof Error ? e.name : typeof e)
 export const sigOf = (t: TwoWay): string => JSON.stringify(t)
