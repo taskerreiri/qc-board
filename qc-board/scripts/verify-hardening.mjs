@@ -193,9 +193,17 @@ head('③ ログイン試行回数の制限')
   const after = await login('alice', PW)
   ok('遮断中は正しいパスワードでも通さない', after.status === 429, `status=${after.status}`)
 
-  // 別アカウントは巻き込まれない…わけではない(同一 IP も数えているため)ことの明示
-  const other = await login('bob', 'whatever')
-  ok('同一 IP からの他アカウント試行も遮断される(IP 単位の防御が効いている)', other.status === 429, `status=${other.status}`)
+  // 失敗の数は利用者ごと。この構成(前段なし)では全員が 127.0.0.1 なので、IP は鍵にしない
+  const other = await login('bob', PW)
+  ok('ほかの利用者は巻き込まれない(失敗の数は利用者ごと)', other.status === 200, `status=${other.status}`)
+
+  // 名前を変えながらの当てずっぽうは、全体の合計(100 回)で止まる。ここまでの失敗は alice の 8 回
+  let allBlockedAt = 0
+  for (let i = 1; i <= 120; i++) {
+    const r = await login(`guess-${i}`, 'wrong-password')
+    if (r.status === 429) { allBlockedAt = i; break }
+  }
+  ok('利用者名を変えながらの総当たりも、全体の上限で止まる', allBlockedAt === 93, `名前を変えて ${allBlockedAt} 回目で遮断(失敗の合計 100 回)`)
 }
 
 // ---- ④ 代理ログインの口が無いこと -------------------------------------------

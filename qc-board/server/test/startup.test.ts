@@ -454,3 +454,58 @@ test('起動: PORT が無い(未設定・空)と、既定のポートで動か�
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
+
+test('起動: ログインの失敗の鍵の配線。前段なしは IP を鍵にしない / QC_BEHIND_HTTPS_PROXY=1 は X-Forwarded-For の IP も鍵(③-A129)', async () => {
+  const dir = workDir()
+  const fake = await fakeCognitoOverHttp()
+  const config = writeConfig(dir, GOOD_JSON)
+  mkdirSync(join(dir, 'data'), { recursive: true })
+  const start = async (extra: Record<string, string>) => {
+    const port = await freePort()
+    const logs: string[] = []
+    const child = spawn(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], {
+      cwd: ROOT,
+      env: cleanEnv({
+        PORT: String(port),
+        QC_DATA_DIR: join(dir, 'data'),
+        QC_GEMBASE_CONFIG: config,
+        QC_GEMBASE_INTAKE_TOKEN: 'a',
+        QC_GEMBASE_REQUEST_TOKEN: 'b',
+        QC_COGNITO_ENDPOINT: `${fake.base}/`,
+        QC_COGNITO_JWKS_URI: `${fake.base}/jwks.json`,
+        ...extra
+      }),
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    child.stdout!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+    child.stderr!.on('data', (c: Buffer) => logs.push(c.toString('utf8')))
+    await waitFor(child, logs, 'auth=cognito')
+    const login = async (username: string, password: string, ip: string): Promise<number> =>
+      (await call(port, { method: 'POST', path: '/api/auth/login', body: { username, password }, headers: { origin: `http://127.0.0.1:${port}`, 'x-forwarded-for': ip } })).status
+    return { child, login }
+  }
+  const stop = async (child: ChildProcess): Promise<void> => {
+    child.kill()
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  try {
+    const direct = await start({})
+    try {
+      for (let i = 0; i < 31; i++) assert.equal(await direct.login(`d-${i}`, 'wrong', '203.0.113.10'), 401, `前段なし ${i + 1} 回目`)
+      assert.equal(await direct.login('alice', PW, '203.0.113.10'), 200)
+    } finally {
+      await stop(direct.child)
+    }
+    const proxied = await start({ QC_BEHIND_HTTPS_PROXY: '1' })
+    try {
+      for (let i = 0; i < 30; i++) assert.equal(await proxied.login(`p-${i}`, 'wrong', '203.0.113.10'), 401, `前段あり ${i + 1} 回目`)
+      assert.equal(await proxied.login('alice', PW, '203.0.113.10'), 429)
+      assert.equal(await proxied.login('alice', PW, '203.0.113.20'), 200)
+    } finally {
+      await stop(proxied.child)
+    }
+  } finally {
+    await close(fake.server)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
