@@ -46,6 +46,15 @@ test('test:unit は、タイマー・サーバー・子プロセスを開けた�
   for (const left of ['Timeout +1', 'TCPServerWrap +1', 'ProcessWrap +1', 'PipeWrap +1', 'sample.test.mjs']) assert.ok(r.output.includes(left), `${left}: ${r.output}`)
 })
 
+test('閉じかけの物を待つ上限は 30 秒の 1 つの定数。少し遅れて消える物(6 秒の時計)は失敗にしない(③-A183 R6-121)', () => {
+  assert.match(readFileSync(join(import.meta.dirname, 'leak-check.ts'), 'utf8'), /^export const SETTLE_MS = 30_000$/m)
+  const r = runAsTestUnit(`
+    import { test } from 'node:test'
+    test('6 秒後に自分で消える時計を残して終わる', () => { setTimeout(() => {}, 6000) })
+  `)
+  assert.equal(r.status, 0, r.output)
+})
+
 test('試験ファイルの after で閉じた物は、閉じ終わるまで待ってから数える(失敗にしない)(③-A183 R6-119)', () => {
   const r = runAsTestUnit(`
     import { after, test } from 'node:test'

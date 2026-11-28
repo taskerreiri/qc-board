@@ -9,8 +9,11 @@ import { after } from 'node:test'
 
 /** 見張る物(process.getActiveResourcesInfo の名前)。実行中の読み書きの要求(FSReqCallback・WriteWrap など)は数えない */
 const WATCHED = new Set(['Timeout', 'Immediate', 'TCPServerWrap', 'TCPSocketWrap', 'PipeWrap', 'TTYWrap', 'UDPWrap', 'TLSWrap', 'ProcessWrap'])
-/** 閉じている途中の物(kill した子・close したサーバー)が消えるのを待つ上限 */
-const SETTLE_MS = 5_000
+/**
+ * 閉じている途中の物(kill した子・close したサーバー)が消えるのを待つ上限。きれいに閉じていれば、その場で抜ける(待つのは残っている間だけ)。
+ * 重い Windows では kill した子や fetch の keep-alive のソケット(約 4 秒残る)が消えきらないことがあるので、長めに取る(③-A183 R6-121)
+ */
+export const SETTLE_MS = 30_000
 
 function countWatched(): Map<string, number> {
   const counts = new Map<string, number>()
