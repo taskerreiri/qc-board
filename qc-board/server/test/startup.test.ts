@@ -11,7 +11,7 @@ import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { cleanEnv, fakeCognitoOverHttp, freePort, waitFor } from './boot-helper'
+import { SERVER_START_GUARD_MS, cleanEnv, fakeCognitoOverHttp, freePort, waitFor } from './boot-helper'
 import { call, close, wsAttempt } from './http-helper'
 
 const ROOT = resolve(import.meta.dirname, '..', '..')
@@ -35,9 +35,8 @@ function writeConfig(dir: string, json: unknown): string {
   return path
 }
 
-// 時間切れは固まりを止めるための物で、速さの確かめではない。この PC では起動 1 回が混んでいない時でも数十秒かかることがある(2026-11-28 実測で最長 90 秒台の試験)(③-A183)
 function runToExit(env: NodeJS.ProcessEnv) {
-  return spawnSync(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { cwd: ROOT, env, encoding: 'utf8', timeout: 300_000 })
+  return spawnSync(process.execPath, ['--import', 'tsx', 'server/src/index.ts'], { cwd: ROOT, env, encoding: 'utf8', timeout: SERVER_START_GUARD_MS })
 }
 
 test('起動: gembase.json が無ければ、文を出して終了コード 2 で止まる', () => {

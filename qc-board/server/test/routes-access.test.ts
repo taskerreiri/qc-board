@@ -14,7 +14,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { WebSocket } from 'ws'
 import { startFakeGembase } from '../../scripts/fake-gembase.mjs'
-import { cleanEnv, fakeCognitoOverHttp, freePort, waitFor } from './boot-helper'
+import { SERVER_START_GUARD_MS, cleanEnv, fakeCognitoOverHttp, freePort, waitFor } from './boot-helper'
 import { close, wsAttempt } from './http-helper'
 
 const ROOT = resolve(import.meta.dirname, '..', '..')
@@ -127,7 +127,7 @@ test('③-A137: 一覧の書き出しは、前の道を付けて載せたルー�
       cwd: ROOT,
       env: cleanEnv({ QC_TEST_ROUTE_DUMP: file }),
       encoding: 'utf8',
-      timeout: 60_000
+      timeout: SERVER_START_GUARD_MS
     })
     assert.equal(r.status, 0, r.stderr)
     const dump = JSON.parse(readFileSync(file, 'utf8')) as Dump
